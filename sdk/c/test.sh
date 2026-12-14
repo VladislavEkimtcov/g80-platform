@@ -4,12 +4,12 @@
 # protocol tests, test_rng.py, and checks that the target build links (build.sh target: xlink + symcheck).
 set -euo pipefail
 SDK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APPS="$(dirname "$SDK")"
-# shellcheck source=../tools/toolchain.sh
-source "$APPS/tools/toolchain.sh"
+REPO="$(cd "$SDK/../.." && pwd)"
+# shellcheck source=../../tools/toolchain.sh
+source "$REPO/tools/toolchain.sh"
 exec 3<&-   # never pass an inherited fd 3 to the apps under test
 
-OUT="$APPS/build/host/sdk"
+OUT="$REPO/build/host/sdk"
 "$SDK/build.sh" host
 # shellcheck disable=SC2046
 hcc -o "$OUT/t_unit" "$SDK/tests/t_unit.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs)
