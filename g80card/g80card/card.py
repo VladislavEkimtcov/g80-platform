@@ -431,13 +431,11 @@ def install_card(
         raise CardError("more than one .ver at the card root")
 
     # Pre-check re-arm stash integrity and update-dir availability before writing anything.
-    resolved_update_dir = Path(
-        os.path.expanduser(
-            str(update_dir)
-            if update_dir is not None
-            else (os.environ.get("G80_UPDATE_DIR") or DEFAULT_UPDATE_DIR)
-        )
-    )
+    # Root files for a card with nothing to stash: an explicit --update-dir (or $G80_UPDATE_DIR) is used as the
+    # frozen builder does; otherwise our own templates (T1.3, templates.py), made from the core's SUPPORTED line.
+    explicit_update = update_dir if update_dir is not None else os.environ.get("G80_UPDATE_DIR")
+    template_tmp: Optional[str] = None
+    resolved_update_dir = Path(os.path.expanduser(str(explicit_update) if explicit_update else DEFAULT_UPDATE_DIR))
     if arm is not None:
         if card_st in ("", "disarmed"):
             will_have_xml = (root / ".lge.upgrade.xml").is_file()
@@ -462,6 +460,16 @@ def install_card(
             will_have_xml = ".lge.upgrade.xml" in stash_names
             will_have_ver = any(fn.endswith(".ver") for fn in stash_names)
 
+        if (not will_have_xml or not will_have_ver) and not explicit_update:
+            import atexit
+            import tempfile
+            from .templates import TemplateError, write_templates
+            template_tmp = tempfile.mkdtemp(prefix="g80card_tpl")
+            atexit.register(shutil.rmtree, template_tmp, True)     # also when a later step refuses the card
+            try:
+                resolved_update_dir = write_templates(core_path, template_tmp)
+            except (TemplateError, KeyError, zipfile.BadZipFile) as exc:
+                raise CardError(f"no root-file templates from the core package: {exc}") from exc
         if not will_have_xml and not (resolved_update_dir / ".lge.upgrade.xml").is_file():
             raise CardError(f"missing {resolved_update_dir / '.lge.upgrade.xml'}")
         if not will_have_ver and not (resolved_update_dir / DEFAULT_VER_NAME).is_file():
@@ -603,4 +611,6 @@ def install_card(
         print("removed g80cp_off (Apps no longer forced off by this card)")
 
     _sync_fs()
+    if template_tmp:
+        shutil.rmtree(template_tmp, ignore_errors=True)
     return card_state(root)

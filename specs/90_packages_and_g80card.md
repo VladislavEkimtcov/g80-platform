@@ -83,8 +83,12 @@ same functions).
     plus `payload/` (not for stock), `tree/` + `launcher.list` (install only), `guide/`, `tools/`;
     `AppUpgrade` at the root comes from `payload/AppUpgrade`;
   * without `--arm`, an earlier arm's `.installer/` payload is carried across unchanged (frozen §4);
-  * root files when the card has nothing to stash: from `--update-dir` (default: the frozen builder's
-    `G80_UPDATE_DIR` default); T1.3 replaces this with templates;
+  * root files when the card has nothing to stash (a blank USB stick): from `--update-dir` or
+    `$G80_UPDATE_DIR` when given (the frozen builder's way); otherwise from our own templates
+    (`g80card/templates.py`, T1.3): a minimal `.lge.upgrade.xml` (`upgrade-mode`, `build-date`, `version`,
+    `versionCountry`, CRLF) with the core package's SUPPORTED build and date, and a minimal `.ver` in the
+    factory line format; the arm step bumps the version and fills in the CRCs as for any card. Emulator
+    2026-12-14: UISM gives such a stick `Compare Result:[3]`, the same as the factory files;
   * no build step, no eject (the caller ejects; the desktop app does its own verify + eject).
 * `state <card-root>`: one `key value` line each: `state`, `action`, `apps`, `stash`, `root`, `g80cp_off`.
 

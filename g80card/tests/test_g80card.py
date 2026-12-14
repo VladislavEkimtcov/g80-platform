@@ -665,6 +665,37 @@ class TestCoreAndCardInstall(unittest.TestCase):
         install_card(card, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app1_pkg])
         self.assertFalse((card / "g80cp_off").exists())
 
+    def test_blank_card_gets_template_root_files(self):
+        import zlib
+        from g80card.templates import supported_from_core
+        blank = self.tmp / "blank_stick"
+        blank.mkdir()
+        saved = os.environ.pop("G80_UPDATE_DIR", None)
+        try:
+            install_card(blank, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app1_pkg])
+            version, date = supported_from_core(self.core_pkg)
+            xml = (blank / ".lge.upgrade.xml").read_bytes()
+            head, last = version.rsplit(".", 1)
+            bumped = "%s.%0*d" % (head, len(last), int(last) + 1)
+            self.assertIn(("<version>%s</version>" % bumped).encode(), xml)
+            self.assertIn(("<versionCountry>%s</versionCountry>" % bumped).encode(), xml)
+            self.assertIn(("<build-date>%s</build-date>" % date).encode(), xml)
+            self.assertIn(b"\r\n", xml)
+            ver = (blank / "2017_G80_9_2_in_touch_USA.ver").read_text()
+            au = (blank / "AppUpgrade").read_bytes()
+            crc = zlib.crc32(au)
+            crc = crc - 0x100000000 if crc > 0x7FFFFFFF else crc
+            self.assertIn("|AppUpgrade|2|%d|%d|1" % (crc, len(au)), ver)
+            state = (blank / "g80apps" / ".installer" / "STATE").read_text()
+            self.assertNotIn("\nstash ", state)
+            # re-arm of a card with no stash lines works (the frozen script aborts here)
+            install_card(blank, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app1_pkg])
+            self.assertIn("state armed", (blank / "g80apps" / ".installer" / "STATE").read_text())
+            self.assertEqual([p.name for p in blank.glob("*.ver")], ["2017_G80_9_2_in_touch_USA.ver"])
+        finally:
+            if saved is not None:
+                os.environ["G80_UPDATE_DIR"] = saved
+
     def test_card_with_nothing_to_stash_uses_update_dir(self):
         usb = self.tmp / "usb_card"
         usb.mkdir()
