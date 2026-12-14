@@ -15,7 +15,11 @@
 # installed, card left armed; power cut after disarm step 1, 2, 3 -> the next run finishes the disarm;
 # restore (+ already factory) and stock (+ not installed), each disarming the card; lock busy / stale /
 # unclear; markers removed; path rules; factory backup written atomically.
-# G80_CARTRIDGE=<card armed by make_cartridge.sh --arm install> adds T19 (check with the real card).
+# The label files are PATCH lines (no .qm on the card): the installer makes them from the unit's factory
+# file with the card's tools/qm_patch.py, run by $G80CP_PYTHON (python3 here; T23 also runs Python 2.7, as
+# the unit has 2.6). T23: PATCH paths (made from the file in place / from the backup / already patched,
+# wrong result, tool missing, Python 2.7, nothing of it left in /tmp).
+# G80_CARTRIDGE=<card armed by make_cartridge.sh --arm install> adds T21 (check with the real card).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -23,6 +27,10 @@ FW=${G80_FW_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked}/rootfs
 INST=$here/AppUpgrade
 CARDGEN=$repo/tools/cardgen.py
 QM=$repo/tools/qm_patch.py
+PYI=${G80CP_PYTHON:-python3}
+PY2=${G80_PY2:-$HOME/.pyenv/versions/2.7.18/bin/python2.7}
+KV=$here/known_versions.txt
+patched_sha() { awk -v t="$1" '$1=="PATCHED" && $2==t {print $3; exit}' "$KV"; }
 [ -f "$FW/app/bin/AppXMData" ] || { echo "SKIP: factory rootfs missing at $FW"; exit 0; }
 W=$(mktemp -d "${TMPDIR:-/tmp}/g80inst.XXXXXX")
 trap 'rm -rf "$W"' EXIT
@@ -70,7 +78,8 @@ make_card() {
     local c=$1 action=$2 sp=$3 tr=$4 t name I f
     shift 4
     I=$c/g80apps/.installer
-    rm -rf "${c:?}"; mkdir -p "$I/payload" "$I/tree" "$I/stash" "$c/g80apps/durak/bin" "$c/Documents/durak"
+    rm -rf "${c:?}"; mkdir -p "$I/payload" "$I/tree" "$I/stash" "$I/tools" "$c/g80apps/durak/bin" "$c/Documents/durak"
+    cp "$QM" "$I/tools/qm_patch.py"
     echo app > "$c/g80apps/durak/bin/durak"; echo save > "$c/Documents/durak/save.txt"
     cp "$INST" "$c/AppUpgrade"
     printf '<?xml version="1.0"?><upgrade version="10.032" date="20230627"/>\n' > "$c/.lge.upgrade.xml"
@@ -93,6 +102,7 @@ make_card() {
         if [ "$action" = install ] || [ "$action" = restore ] || [ "$action" = check ]; then
             for t in $TARGETS; do
                 name=$(basename "$t")
+                case "$name" in *.qm) echo "PATCH $t $(patched_sha "$t") STR_HOME_XMDATA Apps"; continue ;; esac
                 if [ "$name" = AppXMData ]; then cp "$sp/AppXMData" "$I/payload/"; else cp "$P/$name" "$I/payload/"; fi
                 echo "FILE $t payload/$name $(sha "$I/payload/$name")"
                 [ "$name" = AppXMData ] && echo "SELFTEST /app/bin/AppXMData --selftest"
@@ -138,7 +148,7 @@ run() {
     rm -rf "$r/navi"; mkdir -p "$r/navi"; cp -R "$c/." "$r/navi/"
     rm -f "$r/kill.log" "$W/status"
     cp "$r/navi/AppUpgrade" "$W/AppUpgrade.run"   # UISM runs a copy in /tmp; the disarm replaces the card's file
-    ( env G80_ROOT="$r" G80_TEST_NOSU=1 G80CP_CHILD=1 G80CP_STATUS="$W/status" "$@" bash "$W/AppUpgrade.run" -SD > "$W/stdout" 2>&1 ) 2>/dev/null
+    ( env G80_ROOT="$r" G80_TEST_NOSU=1 G80CP_CHILD=1 G80CP_STATUS="$W/status" G80CP_PYTHON="$PYI" "$@" bash "$W/AppUpgrade.run" -SD > "$W/stdout" 2>&1 ) 2>/dev/null
     CODE=$(sed -n 's/^code=//p' "$W/status" | tail -1)
     OUTD=$(sed -n 's/^out=//p' "$W/status" | tail -1)
     REP="$OUTD/REPORT.txt"
@@ -148,7 +158,7 @@ run_here() {
     local r=$1
     shift
     rm -f "$r/kill.log" "$W/status"
-    ( env G80_ROOT="$r" G80_TEST_NOSU=1 G80CP_CHILD=1 G80CP_STATUS="$W/status" "$@" bash "$W/AppUpgrade.copy" -SD > "$W/stdout" 2>&1 ) 2>/dev/null
+    ( env G80_ROOT="$r" G80_TEST_NOSU=1 G80CP_CHILD=1 G80CP_STATUS="$W/status" G80CP_PYTHON="$PYI" "$@" bash "$W/AppUpgrade.copy" -SD > "$W/stdout" 2>&1 ) 2>/dev/null
     CODE=$(sed -n 's/^code=//p' "$W/status" | tail -1)
     OUTD=$(sed -n 's/^out=//p' "$W/status" | tail -1)
     REP="$OUTD/REPORT.txt"
@@ -429,7 +439,7 @@ echo "T22 USB sticks: a label with a space (\\040 in /proc/mounts); a disarmed c
 run_usb() {
     local r=$1; shift
     rm -f "$r/kill.log" "$W/status"
-    ( env G80_ROOT="$r" G80_TEST_NOSU=1 G80CP_CHILD=1 G80CP_STATUS="$W/status" "$@" bash "$W/AppUpgrade.copy" -SD > "$W/stdout" 2>&1 ) 2>/dev/null
+    ( env G80_ROOT="$r" G80_TEST_NOSU=1 G80CP_CHILD=1 G80CP_STATUS="$W/status" G80CP_PYTHON="$PYI" "$@" bash "$W/AppUpgrade.copy" -SD > "$W/stdout" 2>&1 ) 2>/dev/null
     CODE=$(sed -n 's/^code=//p' "$W/status" | tail -1)
     OUTD=$(sed -n 's/^out=//p' "$W/status" | tail -1)
     REP="$OUTD/REPORT.txt"
@@ -455,6 +465,63 @@ cp -R "$C/." "$R/navi/"
 run_usb "$R" G80_TEST_RELAUNCH=1 G80CP_SRC_MP="/rw_data/media/NO NAME"; code_is installed
 t 'grep -q "^state disarmed$" "$U/g80apps/.installer/STATE" && grep -q "^state armed$" "$R/navi/g80apps/.installer/STATE"' \
   "two armed cards: the guide's pick (G80CP_SRC_MP) is the one run and disarmed" "$(why)"
+
+echo "T23 PATCH lines: the label files are made on the unit from its own factory files (no .qm on the card)"
+labels_patched() { local l; for l in en es-na fr-na; do [ "$(sha "$1$LOC/DHAVN_AppHomeScreen_$l.qm")" = "$(patched_sha "$LOC/DHAVN_AppHomeScreen_$l.qm")" ] || return 1; done; }
+no_gen() { ! ls -d "$1"/tmp/g80cp_gen_* >/dev/null 2>&1; }
+for l in en es-na fr-na; do
+    t '[ "$(patched_sha "$LOC/DHAVN_AppHomeScreen_$l.qm")" = "$(sha "$P/DHAVN_AppHomeScreen_$l.qm")" ]' \
+      "known_versions PATCHED $l = what qm_patch.py makes of the factory file"
+done
+fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"
+t '[ -z "$(find "$C" -name "*.qm")" ] && ! grep -q "^FILE .*\.qm " "$C/g80apps/.installer/manifest"' "the card carries no .qm file"
+run "$R" "$C" G80_TEST_RELAUNCH=1; code_is installed
+t 'labels_patched "$R"' "labels installed = the PATCHED hashes" "$(why)"
+t '[ "$(grep -c "PATCH .*made from this unit.s factory file (/app/share" "$REP")" = 3 ]' "made from the factory files in place (3)" "$(grep PATCH "$REP")"
+t 'grep -q "DHAVN_AppHomeScreen_en.qm" "$R/app/g80cp/state" && [ "$(sha "$R/app/g80cp/backup/_app_share_AppHomeMenu_localization_DHAVN_AppHomeScreen_en.qm")" = "$(sha "$FW$LOC/DHAVN_AppHomeScreen_en.qm")" ]' \
+  "state file lists the labels; the factory backup verifies"
+t 'no_gen "$R"' "nothing of the PATCH files left in /tmp"
+# the unit already patched and its backup factory: the patched file in place is used as is (re-arm)
+make_card "$C" install "$P/v2" "$P/tree2"; fresh_proc
+run "$R" "$C" G80_TEST_RELAUNCH=1; code_is installed
+t '[ "$(grep -c "is already the patched file" "$REP")" = 3 ] && labels_patched "$R"' "already patched: used as is, labels unchanged" "$(why)"
+# the file in place unknown but the backup factory: refused (the FILE check stays binding)
+echo tampered >> "$R$LOC/DHAVN_AppHomeScreen_fr-na.qm"; before=$(snap "$R")
+make_card "$C" install "$P/v1" "$P/tree1"; fresh_proc; run "$R" "$C"; code_is nochange
+t '[ "$before" = "$(snap "$R")" ] && armed "$R"' "unknown label in place: nothing changed, card armed" "$(why)"
+t 'grep -q "fr-na.qm: made from this unit.s factory file (/app/g80cp/backup" "$REP"' "the patch itself is made from the verified backup" "$(grep PATCH "$REP")"
+# a tool that makes the wrong bytes: refused before any write
+fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"
+printf 'import sys\nopen(sys.argv[2], "wb").write(open(sys.argv[1], "rb").read() + b"x")\n' > "$C/g80apps/.installer/tools/qm_patch.py"
+before=$(snap "$R"); run "$R" "$C"; code_is nochange
+t '[ "$before" = "$(snap "$R")" ] && armed "$R"' "wrong result: nothing changed, card armed" "$(why)"
+t 'grep -q "did not give the expected result" "$REP" && no_gen "$R"' "report names it; /tmp cleaned" "$(why)"
+# the tool missing
+fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"; rm "$C/g80apps/.installer/tools/qm_patch.py"
+before=$(snap "$R"); run "$R" "$C"; code_is nochange
+t '[ "$before" = "$(snap "$R")" ] && grep -q "tools/qm_patch.py is missing" "$REP"' "tool missing: nothing changed" "$(why)"
+# a manifest whose expected hash is not what this unit's file gives (another version's patch)
+fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"
+sed -i.bak "s|^PATCH $LOC/DHAVN_AppHomeScreen_en.qm [0-9a-f]*|PATCH $LOC/DHAVN_AppHomeScreen_en.qm $(printf '%064d' 0)|" "$C/g80apps/.installer/manifest"; rm -f "$C/g80apps/.installer/manifest.bak"
+before=$(snap "$R"); run "$R" "$C"; code_is nochange
+t '[ "$before" = "$(snap "$R")" ]' "unexpected PATCH hash: nothing changed" "$(why)"
+# check action: the patch is made and checked, nothing written
+fresh_root "$R"; make_card "$C" check "$P/v1" "$P/tree1"
+before=$(snap "$R"); run "$R" "$C"; code_is check_ok
+t '[ "$before" = "$(snap "$R")" ] && [ "$(grep -c "the result is the expected one" "$REP")" = 3 ] && no_gen "$R"' "check: patches made and checked, nothing written" "$(why)"
+# Python 2.7 (the unit has 2.6): a whole install, then a restore back to factory
+if [ -x "$PY2" ]; then
+    fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"
+    PYI_SAVE=$PYI; PYI=$PY2
+    run "$R" "$C" G80_TEST_RELAUNCH=1; code_is installed
+    t 'labels_patched "$R"' "Python 2.7: labels installed = the PATCHED hashes" "$(why)"
+    make_card "$C" restore "$P/v1" "$P/tree1"; fresh_proc
+    run "$R" "$C" G80_TEST_RELAUNCH=1; code_is restored
+    t 'factory_ok "$R"' "Python 2.7: restore puts the factory labels back"
+    PYI=$PYI_SAVE
+else
+    echo "    SKIP Python 2.7 run: no $PY2"
+fi
 
 if [ -n "${G80_CARTRIDGE:-}" ]; then
     echo "T21 the real armed cartridge from make_cartridge.sh ($G80_CARTRIDGE) as a check (the i386 shell cannot run here)"

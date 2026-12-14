@@ -31,13 +31,14 @@ set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1 COPYFILE_DISABLE=1
 
 here=$(cd "$(dirname "$0")" && pwd)
-apps=$(cd "$here/.." && pwd)
-repo=$(cd "$apps/.." && pwd)
+apps=$(cd "$here/.." && pwd)        # g80-platform root (was apps/ in the monorepo)
+repo=$apps
 src=${G80_UPDATE_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA}
 FW=${G80_FW_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked}/rootfs
 VER=2017_G80_9_2_in_touch_USA.ver
-inst=$apps/install
-x15=$repo/tools/excursion15
+inst=$apps/core/install
+x15=$apps/sdk/python/g80guide
+QMP=$apps/tools/qm_patch.py
 B=$apps/build
 GUIDE_FILES="$inst/guide.py $x15/x15_guide.py $x15/x15_osd.py $x15/x15_ask.py $x15/x15_common.py"
 # shellcheck source=toolchain.sh
@@ -95,7 +96,8 @@ if [ -n "$ARM" ]; then comps="sdk shell launcher$APP_DIRS"; else comps="sdk$APP_
 if [ -n "$BUILD" ]; then
     for comp in $comps; do
         echo "== build $comp"
-        if ! bash "$apps/$comp/build.sh" > "$STAGE/logs/$comp.txt" 2>&1; then
+        case "$comp" in sdk) cdir=$apps/sdk/c ;; shell|launcher) cdir=$apps/core/$comp ;; *) cdir=$apps/$comp ;; esac
+        if ! bash "$cdir/build.sh" > "$STAGE/logs/$comp.txt" 2>&1; then
             case " sdk shell launcher " in *" $comp "*) tail -5 "$STAGE/logs/$comp.txt" >&2; die "apps/$comp/build.sh failed (log: $STAGE/logs/$comp.txt)" ;; esac
             warn "apps/$comp/build.sh FAILED (log: $STAGE/logs/$comp.txt): $comp is not on the card"
             tail -5 "$STAGE/logs/$comp.txt" >&2 || true
@@ -132,7 +134,7 @@ if [ -n "$ARM" ]; then
     file "$SHELL_BIN" | grep -q 'ELF 32-bit LSB.*Intel 80386' || die "$SHELL_BIN is not an i386 ELF"
     file "$LAUNCHER" | grep -q 'ELF 32-bit LSB.*Intel 80386' || die "$LAUNCHER is not an i386 ELF"
     shell_needed_check "$SHELL_BIN" || die "$SHELL_BIN: wrong NEEDED libraries"
-    SHELL_V=$(sed -n 's/^#define SHELL_VERSION *"\(.*\)"$/\1/p' "$apps/shell/shell_core.h")
+    SHELL_V=$(sed -n 's/^#define SHELL_VERSION *"\(.*\)"$/\1/p' "$apps/core/shell/shell_core.h")
     LAUNCHER_V=$(cat "$B/launcher/VERSION")
     [ -n "$SHELL_V" ] && [ -n "$LAUNCHER_V" ] || die "no shell / launcher version"
     for f in "$src/.lge.upgrade.xml" "$src/$VER" "$FW/app/bin/AppXMData"; do [ -f "$f" ] || die "missing $f"; done
@@ -141,15 +143,22 @@ if [ -n "$ARM" ]; then
         [ "$kw" = FACTORY ] || continue
         [ "$(sha "$FW$path")" = "$h" ] || die "FACTORY $path: $KV says $h, the unpacked rootfs has $(sha "$FW$path")"
     done < "$KV"
-    mkdir -p "$SI/payload" "$SI/tree/launcher" "$SI/guide"
+    mkdir -p "$SI/payload" "$SI/tree/launcher" "$SI/guide" "$SI/tools"
     cp -X "$SHELL_BIN" "$SI/payload/AppXMData"
-    for l in en es-na fr-na; do
-        python3 "$here/qm_patch.py" "$FW$LOC/DHAVN_AppHomeScreen_$l.qm" "$SI/payload/DHAVN_AppHomeScreen_$l.qm" STR_HOME_XMDATA Apps >/dev/null
-    done
-    python3 "$here/make_icon.py" "$SI/payload" >/dev/null
+    # the "Apps" label: no .qm on the card (no OEM bytes, SPLIT_PLAN.md B1); the installer patches the
+    # unit's own file (PATCH lines) with this tool and must get the PATCHED hash. Check that hash here
+    # against what the tool makes of the factory file.
+    cp -X "$QMP" "$SI/tools/qm_patch.py"
+    while read -r kw path h v id text; do
+        [ "$kw" = PATCHED ] || continue
+        got=$(python3 "$QMP" "$FW$path" "$STAGE/patched.tmp" "$id" "$text" >/dev/null && sha "$STAGE/patched.tmp")
+        rm -f "$STAGE/patched.tmp"
+        [ "$got" = "$h" ] || die "PATCHED $path: $KV says $h, qm_patch.py makes $got of the factory file"
+    done < "$KV"
+    python3 "$apps/tools/make_icon.py" "$SI/payload" >/dev/null
     cp -X "$LAUNCHER" "$B/launcher/VERSION" "$SI/tree/launcher/"
     [ -d "$B/launcher/assets" ] && cp -RX "$B/launcher/assets" "$SI/tree/launcher/assets"
-    python3 "$here/cardgen.py" listing "$SI/tree/launcher" "$SI/launcher.list"
+    python3 "$apps/tools/cardgen.py" listing "$SI/tree/launcher" "$SI/launcher.list"
     # shellcheck disable=SC2086
     cp -X $GUIDE_FILES "$SI/guide/"
     cp -X "$inst/AppUpgrade" "$STAGE/AppUpgrade"; chmod 755 "$STAGE/AppUpgrade"
@@ -160,6 +169,11 @@ if [ -n "$ARM" ]; then
         if [ "$ARM" != stock ]; then
             for tp in $TARGETS; do
                 t=${tp%%:*}; p=${tp#*:}
+                case "$t" in
+                    *.qm) awk -v t="$t" '$1=="PATCHED" && $2==t {$1=""; $2=""; $4=""; sub(/^ +/, ""); gsub(/  +/, " "); print "PATCH " t " " $0; exit}' "$KV"
+                          grep -q "^PATCHED $t " "$KV" || die "no PATCHED line for $t in $KV"
+                          continue ;;
+                esac
                 echo "FILE $t payload/$p $(sha "$SI/payload/$p")"
                 [ "$t" = /app/bin/AppXMData ] && echo "SELFTEST /app/bin/AppXMData --selftest"
             done
@@ -177,7 +191,7 @@ if [ -n "$ARM" ]; then
     # shellcheck disable=SC2046
     python3 "$x15/py26_lint.py" $(for f in $GUIDE_FILES; do echo "$SI/guide/${f##*/}"; done) | tail -1 | grep -q 'py26_lint PASS' || die "py26 lint of the guide files failed"
     if [ "$ARM" = install ]; then
-        python3 "$here/cardgen.py" verify "$SI/tree/launcher" "$SI/launcher.list" || die "launcher listing does not verify"
+        python3 "$apps/tools/cardgen.py" verify "$SI/tree/launcher" "$SI/launcher.list" || die "launcher listing does not verify"
         grep -q '^SELFTEST /app/bin/AppXMData --selftest$' "$SI/manifest" || die "SELFTEST line missing"
     fi
 fi
@@ -191,10 +205,10 @@ mkdir -p "$G.new/.installer"
 # carried across unchanged: the stash, STATE and our earlier root files (armed/)
 for keep in stash STATE armed; do if [ -e "$I/$keep" ]; then cp -RX "$I/$keep" "$G.new/.installer/$keep"; fi; done
 if [ -n "$ARM" ]; then
-    for x in manifest payload tree launcher.list guide; do if [ -e "$SI/$x" ]; then cp -RX "$SI/$x" "$G.new/.installer/$x"; fi; done
+    for x in manifest payload tree launcher.list guide tools; do if [ -e "$SI/$x" ]; then cp -RX "$SI/$x" "$G.new/.installer/$x"; fi; done
 elif [ -d "$I" ]; then
     # not arming: the payload of an earlier arm stays with the card (an armed card must keep working)
-    for x in manifest payload tree launcher.list guide; do if [ -e "$I/$x" ]; then cp -RX "$I/$x" "$G.new/.installer/$x"; fi; done
+    for x in manifest payload tree launcher.list guide tools; do if [ -e "$I/$x" ]; then cp -RX "$I/$x" "$G.new/.installer/$x"; fi; done
 fi
 sync
 [ -d "$G" ] && mv "$G" "$G.old"
@@ -257,7 +271,7 @@ if [ -n "$PHYS" ] && [ -n "$EJECT" ]; then
     sync
     for id in $APP_IDS; do diff -rq -x '._*' "$STAGE/g80apps/$id" "$G/$id" || die "g80apps/$id on the card differs from the build (card NOT ejected)"; done
     if [ -n "$ARM" ]; then
-        for x in manifest payload tree guide; do [ -e "$SI/$x" ] && { diff -rq -x '._*' "$SI/$x" "$I/$x" || die ".installer/$x differs (card NOT ejected)"; }; done
+        for x in manifest payload tree guide tools; do [ -e "$SI/$x" ] && { diff -rq -x '._*' "$SI/$x" "$I/$x" || die ".installer/$x differs (card NOT ejected)"; }; done
         cmp -s "$STAGE/AppUpgrade" "$ROOT/AppUpgrade" || die "AppUpgrade at the root differs (card NOT ejected)"
     fi
     cd /

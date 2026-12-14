@@ -18,6 +18,14 @@
 #   FACTORY <target path> <sha256 of the factory file> <software version>
 #   VERSION shell|launcher <dotted version>      what this card installs (version gate, section 4.2)
 #   FILE <target path> <payload file> <sha256 of the payload>
+#   PATCH <target path> <sha256 of the result> <message id> <text...>
+#                                                a .qm label file the card carries NO copy of (no OEM bytes
+#                                                on the card, SPLIT_PLAN.md B1): this installer makes it in
+#                                                RAM from the unit's own factory file (the file in place, else
+#                                                the verified backup) with .installer/tools/qm_patch.py, and
+#                                                refuses everything unless the result hashes to <sha256>.
+#                                                From then on it is a FILE line whose payload is that result.
+#                                                Car-proven by Excursion 24 (2026-12-13, docs/52).
 #   SELFTEST <target path of a FILE> <args...>   run "<target>.g80new <args>" as meego before the
 #                                                rename: exit 0 + "selftest ok" or nothing changes
 #   TREE <dest under /usr_data/g80/> <payload dir> <listing file>
@@ -65,7 +73,7 @@
 # this run right after disarm step n (1-3: a power cut), G80_TEST_DAMAGE_STASH=<name> damages that stash
 # file just before the disarm.
 
-INSTALLER_VERSION=5
+INSTALLER_VERSION=6
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export LANG=C LC_ALL=C
 umask 022
@@ -135,6 +143,7 @@ fi
 export G80CP_SRC_MP=$SRC_MP
 INST="$SRC/g80apps/.installer"
 MAN="$INST/manifest"
+GEN=""          # RAM folder of the files made from PATCH lines (set by the checks, removed by finish)
 CSTATE="$INST/STATE"
 
 # ------------------------------------------------------------ hand over to the guided screens
@@ -212,6 +221,7 @@ RESTART_WHY=""
 finish() {
     root_ro
     unlock
+    [ -n "$GEN" ] && rm -rf "$GEN"
     say ""
     if [ -n "$RESTART_WHY" ]; then
         case "$1" in
@@ -230,7 +240,7 @@ finish() {
     sync
     exit 0
 }
-trap 'root_ro; unlock' EXIT
+trap 'root_ro; unlock; [ -n "$GEN" ] && rm -rf "$GEN"' EXIT
 
 say "G80 Apps installer v$INSTALLER_VERSION   action: $ACTION   $(date)"
 say "started with: $*${TEST:+   (HOST TEST MODE, root $R)}"
@@ -282,7 +292,7 @@ say ""
 
 say "Current files (sha256, size, owner, mode)"
 if [ -f "$MAN" ]; then
-    awk '$1=="FILE" {print $2}' "$MAN" | while read -r t; do
+    awk '$1=="FILE" || $1=="PATCH" {print $2}' "$MAN" | while read -r t; do
         say "  $t  $(sha "$R$t")  $(fsize "$R$t") $(fowner "$R$t") $(fmode "$R$t")"
     done
 fi
@@ -297,6 +307,9 @@ under_g80() {   # <path> -> 0 if it is /usr_data/g80 or below it, without .. com
 }
 fact_sha() {   # <target>: its factory sha256 for the running software version (FACTORY lines)
     awk -v t="$1" -v v="$MATCHED_VER" '$1=="FACTORY" && $2==t && $4==v {print $3; exit}' "$MAN"
+}
+payload_path() {   # <payload> of a FILE line -> its file: on the card, or made by this run (@gen/<name>)
+    case "$1" in @gen/*) echo "$GEN/${1#@gen/}" ;; *) echo "$INST/$1" ;; esac
 }
 backup_of() {   # <target>: where the verified factory copy of target is kept
     echo "$BACKUP_DIR/$(echo "$1" | tr '/' '_')"
@@ -454,6 +467,50 @@ else
                           || fail "this software version is not in the supported list; nothing will be changed"
 fi
 
+# --- PATCH lines: make each file from this unit's own factory file, in RAM, before any write. A result
+# that does not hash to the manifest's sha256 fails the checks (nothing changes). Restore and stock need
+# no payload, so nothing is made for them; every PATCH line still becomes a FILE line for what follows.
+if [ -f "$MAN" ] && grep -q '^PATCH ' "$MAN"; then
+    GEN=$R/tmp/g80cp_gen_$$
+    PY=${G80CP_PYTHON:-python}
+    rm -rf "$GEN"
+    if mkdir -p "$GEN" && grep -v '^PATCH ' "$MAN" > "$GEN/manifest"; then
+        while read -r kw target psha id text; do
+            [ "$kw" = PATCH ] || continue
+            name=$(basename "$target")
+            echo "FILE $target @gen/$name $psha" >> "$GEN/manifest"
+            case "$ACTION" in install|check) ;; *) continue ;; esac
+            case "$target" in *.qm) ;; *) fail "PATCH $target: only .qm label files can be patched"; continue ;; esac
+            [ -n "$id" ] && [ -n "$text" ] || { fail "PATCH $target: the line has no message id or text"; continue; }
+            t=$R$target; cur=$(sha "$t"); fsha=$(fact_sha "$target"); bak=$(backup_of "$target"); src=""
+            if [ -n "$cur" ] && [ "$cur" = "$psha" ]; then
+                cp -f "$t" "$GEN/$name" 2>/dev/null
+                say "        $target is already the patched file (this run uses it as is)"
+                continue
+            elif [ -n "$fsha" ] && [ "$cur" = "$fsha" ]; then src=$t
+            elif [ -n "$fsha" ] && [ "$(sha "$bak")" = "$fsha" ]; then src=$bak
+            else
+                fail "PATCH $target: no factory copy on this unit to make it from (neither the file in place nor the backup is the factory file)"
+                continue
+            fi
+            if [ ! -f "$INST/tools/qm_patch.py" ]; then
+                fail "PATCH $target: tools/qm_patch.py is missing on the card"; continue
+            fi
+            if "$PY" "$INST/tools/qm_patch.py" "$src" "$GEN/$name" "$id" "$text" > "$GEN/patch.log" 2>&1 \
+               && [ "$(sha "$GEN/$name")" = "$psha" ]; then
+                pass "PATCH $target: made from this unit's factory file (${src#$R}); the result is the expected one"
+            else
+                fail "PATCH $target: patching this unit's factory file did not give the expected result (sha256 $(sha "$GEN/$name")); nothing will be changed"
+                sed 's/^/          /' "$GEN/patch.log" >> "$REPORT" 2>/dev/null
+                rm -f "$GEN/$name"
+            fi
+        done < "$MAN"
+        MAN=$GEN/manifest
+    else
+        fail "cannot prepare the PATCH files in $GEN"
+    fi
+fi
+
 # --- the card must be armed with a valid stash (else there is nothing to disarm to: spec 70 section 4.2)
 if [ -f "$CSTATE" ]; then
     case "$(card_state)" in
@@ -518,7 +575,7 @@ if [ -f "$MAN" ]; then
         fi
 
         if [ "$ACTION" != restore ]; then
-            p="$INST/$payload"
+            p=$(payload_path "$payload")
             [ -f "$p" ] && [ "$(sha "$p")" = "$psha" ] && pass "$target: payload on the card is intact" \
                                                        || fail "$target: payload $payload missing or damaged on the card"
             if [ -e "$bak" ] && [ "$(sha "$bak")" != "$fsha" ]; then
@@ -541,7 +598,7 @@ if [ -f "$MAN" ]; then
         [ -n "$payload" ] && pass "SELFTEST $target: has a FILE line" || { fail "SELFTEST $target: no FILE line for it"; continue; }
         case "$ACTION" in check|install)
             tmpx="$R/tmp/g80cp_selftest_$$"
-            if cp -f "$INST/$payload" "$tmpx" 2>/dev/null && chmod 755 "$tmpx"; then
+            if cp -f "$(payload_path "$payload")" "$tmpx" 2>/dev/null && chmod 755 "$tmpx"; then
                 if run_selftest "$tmpx" $args; then pass "SELFTEST $target: the payload passes its self-test (run from /tmp)"
                 else note "SELFTEST $target: the payload did not pass from /tmp (it is run again, binding, at the target)"; fi
             fi
@@ -931,9 +988,9 @@ if [ "$ACTION" = install ]; then
         hasst=$(awk -v t="$target" '$1=="SELFTEST" && $2==t {print 1; exit}' "$MAN")
         if [ -n "$hasst" ]; then
             # shellcheck disable=SC2086
-            replace_file "$INST/$payload" "$t" "$psha" "$own" "$mode" @ST@ $stargs; rc=$?
+            replace_file "$(payload_path "$payload")" "$t" "$psha" "$own" "$mode" @ST@ $stargs; rc=$?
         else
-            replace_file "$INST/$payload" "$t" "$psha" "$own" "$mode"; rc=$?
+            replace_file "$(payload_path "$payload")" "$t" "$psha" "$own" "$mode"; rc=$?
         fi
         if [ $rc = 0 ]; then
             say "  replaced $target (verified, $own $mode)"
