@@ -1,0 +1,16 @@
+# unit_path: /usr/lib/libXau.so.6
+# soname: libXau.so.6
+# sha256: c7a1484589788f57a5e2d5bf94ef9543cb44c05e6880fe9c0a0dd2be24fab955
+FUNC	GLOBAL	XauDisposeAuth
+FUNC	GLOBAL	XauFileName
+FUNC	GLOBAL	XauGetAuthByAddr
+FUNC	GLOBAL	XauGetBestAuthByAddr
+FUNC	GLOBAL	XauLockAuth
+FUNC	GLOBAL	XauReadAuth
+FUNC	GLOBAL	XauUnlockAuth
+FUNC	GLOBAL	XauWriteAuth
+NOTYPE	GLOBAL	__bss_start
+NOTYPE	GLOBAL	_edata
+NOTYPE	GLOBAL	_end
+FUNC	GLOBAL	_fini
+FUNC	GLOBAL	_init

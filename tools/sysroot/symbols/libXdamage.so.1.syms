@@ -1,0 +1,17 @@
+# unit_path: /usr/lib/libXdamage.so.1
+# soname: libXdamage.so.1
+# sha256: b8ea9e9e2336cfb45bea3e07870b746ccb983e668b2b7e742e4e5fc466a68bcd
+FUNC	GLOBAL	XDamageAdd
+FUNC	GLOBAL	XDamageCreate
+FUNC	GLOBAL	XDamageDestroy
+OBJECT	GLOBAL	XDamageExtensionInfo
+OBJECT	GLOBAL	XDamageExtensionName
+FUNC	GLOBAL	XDamageFindDisplay
+FUNC	GLOBAL	XDamageQueryExtension
+FUNC	GLOBAL	XDamageQueryVersion
+FUNC	GLOBAL	XDamageSubtract
+NOTYPE	GLOBAL	__bss_start
+NOTYPE	GLOBAL	_edata
+NOTYPE	GLOBAL	_end
+FUNC	GLOBAL	_fini
+FUNC	GLOBAL	_init
