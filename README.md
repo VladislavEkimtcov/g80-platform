@@ -1,0 +1,55 @@
+# g80-platform
+
+The platform under the G80 Apps installer: the C and Python SDKs, the shell (`AppXMData`), the "Apps" launcher (`g80launcher`) that replaces the SiriusXM Data app on the 2017–2020 Genesis G80 9.2" head unit, the on-car installer, card format tools, specs, and the QEMU emulator.
+
+No Hyundai or LG files are in this repository. Running the emulator (`emulator/g80emu`) requires your own firmware dump from the head unit.
+
+## Build
+
+Prerequisites on macOS:
+
+```sh
+brew install llvm lld
+```
+
+Build the sysroot (if missing), C SDK, shell, and launcher, then verify exported symbols:
+
+```sh
+./build.sh
+```
+
+On the first run, `tools/sysroot/make_sysroot.sh` downloads pinned Ubuntu 12.04 (`precise`) i386 `.deb` packages listed in `tools/sysroot/precise_i386.tsv` from `https://old-releases.ubuntu.com/ubuntu`, verifies each SHA-256, and unpacks them into `tools/sysroot/build/sysroot`.
+
+## Test
+
+Run the host test suite:
+
+```sh
+tests/run_host_tests.sh
+```
+
+With a firmware dump and QEMU setup, run the emulator end-to-end test:
+
+```sh
+tests/emulator_e2e.sh
+```
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `core/` | Shell (`shell/`), "Apps" launcher (`launcher/`), and on-car installer (`install/`) |
+| `sdk/` | C SDK (`c/`) and Python guided-card engine (`python/g80guide/`) |
+| `g80card/` | Cartridge builder (`make_cartridge.sh`) |
+| `emulator/` | QEMU test bench (`g80emu`), hardware simulators, guest shims, and `SHIMS.md` |
+| `specs/` | Platform contracts and event IDs |
+| `docs/` | Head-unit platform documentation and guided-card rules |
+| `tools/` | Sysroot builder, cross-toolchain helpers, and card/patch utilities |
+| `tests/` | Host test runner and emulator E2E tests |
+| `third_party/` | Upstream `dbus-1.4.20` public headers |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+`third_party/dbus-1.4.20/` keeps its upstream AFL 2.1 / GPL v2+ license.
