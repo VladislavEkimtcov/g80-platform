@@ -468,6 +468,14 @@ class TestPackageRules(unittest.TestCase):
         self.assertEqual(pkg1.read_bytes(), pkg2.read_bytes(), "reproducible zip bytes must match")
         self.assertEqual(meta1["version"], "2.0.0")
         self.assertEqual(meta1["min_free_mb"], 8)
+        pkg3 = self.tmp / "durak3.g80pkg"
+        meta3 = pack_app(app_dir, pkg3, version="1.2.3", requires_core="1.5.0",
+                         description="Cards.", maintainer="M", homepage="https://example.org/")
+        self.assertEqual(meta3["requires"], {"core": ">=1.5.0"})
+        self.assertEqual((meta3["version"], meta3["description"], meta3["maintainer"], meta3["homepage"]),
+                         ("1.2.3", "Cards.", "M", "https://example.org/"))
+        with self.assertRaises(Exception):
+            pack_app(app_dir, self.tmp / "bad.g80pkg", requires_core="1.5")
         self.assertEqual(meta2["id"], "durak")
 
         with zipfile.ZipFile(pkg1, "r") as zf:

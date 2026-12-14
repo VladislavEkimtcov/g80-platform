@@ -341,8 +341,13 @@ def pack_app(
     version: Optional[str] = None,
     media: Optional[Union[str, Sequence[str]]] = None,
     cars: Optional[Union[str, Sequence[str]]] = None,
+    requires_core: Optional[str] = None,
+    description: Optional[str] = None,
+    maintainer: Optional[str] = None,
+    homepage: Optional[str] = None,
 ) -> Dict[str, object]:
-    """Pack an app build directory into a reproducible .g80pkg file."""
+    """Pack an app build directory into a reproducible .g80pkg file. The keyword options override what
+    app.json says (requires_core: 'X.Y.Z' -> requires {"core": ">=X.Y.Z"})."""
     bdir = Path(build_dir)
     if not bdir.is_dir():
         raise PackageError(f"app build directory does not exist: {bdir}")
@@ -448,8 +453,15 @@ def pack_app(
     }
     if "requires" in app_meta:
         meta["requires"] = app_meta["requires"]
+    if requires_core is not None:
+        if not is_valid_semver(requires_core):
+            raise PackageError(f"invalid --requires-core {requires_core!r} (expected MAJOR.MINOR.PATCH)")
+        meta["requires"] = {"core": ">=" + requires_core}
+    given = {"description": description, "maintainer": maintainer, "homepage": homepage}
     for opt_str in ("description", "maintainer", "homepage"):
-        if opt_str in app_meta and isinstance(app_meta[opt_str], str):
+        if given[opt_str] is not None:
+            meta[opt_str] = given[opt_str]
+        elif opt_str in app_meta and isinstance(app_meta[opt_str], str):
             meta[opt_str] = app_meta[opt_str]
 
     _validate_metadata(meta)

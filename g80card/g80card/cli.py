@@ -29,6 +29,10 @@ def _build_parsers():
     pa.add_argument("--version", default=None, help="Override version (MAJOR.MINOR.PATCH)")
     pa.add_argument("--media", default=None, help="Comma-separated media list (sd,usb)")
     pa.add_argument("--cars", default=None, help="Comma-separated tested car builds")
+    pa.add_argument("--requires-core", default=None, help="Lowest core version (X.Y.Z) the app needs")
+    pa.add_argument("--description", default=None, help="One sentence for the owner")
+    pa.add_argument("--maintainer", default=None)
+    pa.add_argument("--homepage", default=None)
     subs["pack-app"] = pa
 
     pc = sub.add_parser("pack-core", help="Pack g80.core from a built g80-platform tree")
@@ -113,6 +117,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 version=args.version,
                 media=args.media,
                 cars=args.cars,
+                requires_core=args.requires_core,
+                description=args.description,
+                maintainer=args.maintainer,
+                homepage=args.homepage,
             )
             print(f"packed {meta['id']}-{meta['version']}.g80pkg ({len(meta['files'])} files, {meta['size_kb']} KB)")
             return 0
