@@ -15,7 +15,8 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(REPO, 'tools'))
 import qm_patch as Q  # noqa: E402
 
 FW = os.environ.get('G80_FW_DIR', os.path.expanduser('~/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked'))
@@ -41,6 +42,9 @@ def key(m):
 
 
 def main():
+    if not os.path.exists(os.path.join(LOC, 'DHAVN_AppHomeScreen_en.qm')):
+        print('SKIP: factory localization files missing at %s' % LOC)
+        return 0
     for lang in ('en', 'es-na', 'fr-na', 'ko'):
         path = os.path.join(LOC, 'DHAVN_AppHomeScreen_%s.qm' % lang)
         if not os.path.exists(path):
