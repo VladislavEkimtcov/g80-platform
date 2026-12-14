@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # build.sh — build libg80app.a (spec 20 §1).
-#   apps/sdk/build.sh          both flavours + demo
-#   apps/sdk/build.sh target   apps/build/sdk/libg80app.a + apps/build/sdk/demo (i686, xlink + symcheck)
-#   apps/sdk/build.sh host     apps/build/host/sdk/libg80app.a + apps/build/host/sdk/demo (ASan/UBSan, headless)
+#   sdk/c/build.sh          both flavours + demo
+#   sdk/c/build.sh target   build/sdk/libg80app.a + build/sdk/demo (i686, xlink + symcheck)
+#   sdk/c/build.sh host     build/host/sdk/libg80app.a + build/host/sdk/demo (ASan/UBSan, headless)
 set -euo pipefail
 SDK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APPS="$(dirname "$SDK")"
-# shellcheck source=../tools/toolchain.sh
-source "$APPS/tools/toolchain.sh"
+REPO="$(cd "$SDK/../.." && pwd)"
+# shellcheck source=../../tools/toolchain.sh
+source "$REPO/tools/toolchain.sh"
 
 SRCS=(g80_log g80_json g80_keys g80_draw g80_file g80_rng g80app)
 what="${1:-all}"
 
 build_target() {
-    local out="$APPS/build/sdk" objs=() s
+    local out="$REPO/build/sdk" objs=() s
     mkdir -p "$out/obj"
     for s in "${SRCS[@]}"; do
         xcc -c "$SDK/$s.c" -I"$SDK" -o "$out/obj/$s.o"
@@ -28,7 +28,7 @@ build_target() {
 }
 
 build_host() {
-    local out="$APPS/build/host/sdk" objs=() s
+    local out="$REPO/build/host/sdk" objs=() s
     mkdir -p "$out/obj"
     for s in "${SRCS[@]}"; do
         hcc -c "$SDK/$s.c" -I"$SDK" -o "$out/obj/$s.o"
