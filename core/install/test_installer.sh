@@ -21,9 +21,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 FW=${G80_FW_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked}/rootfs
 INST=$here/AppUpgrade
-CARDGEN=$repo/apps/tools/cardgen.py
-QM=$repo/apps/tools/qm_patch.py
-[ -f "$FW/app/bin/AppXMData" ] || { echo "factory rootfs missing at $FW"; exit 1; }
+CARDGEN=$repo/tools/cardgen.py
+QM=$repo/tools/qm_patch.py
+[ -f "$FW/app/bin/AppXMData" ] || { echo "SKIP: factory rootfs missing at $FW"; exit 0; }
 W=$(mktemp -d "${TMPDIR:-/tmp}/g80inst.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -c1-64; }; else sha() { shasum -a 256 "$1" | cut -c1-64; }; fi

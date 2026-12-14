@@ -29,7 +29,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(REPO, 'tools', 'excursion15'))
+sys.path.insert(0, os.path.join(REPO, 'sdk', 'python', 'g80guide'))
 sys.path.insert(0, HERE)
 import guide as G  # noqa: E402
 
@@ -150,7 +150,7 @@ def main():
     check(G.ASK['options'] == ['Install Apps launcher', 'Cancel'], 'start screen buttons: Install Apps launcher / Cancel')
     check(words(G.ASK['text']) <= 8 and len(G.ASK['text']) <= 60, 'start question %r within the rules' % G.ASK['text'])
     check(G.ASK_SECS == 30, 'start screen: 4 s reading + 26 s to decide = 30 s, then Cancel')
-    sys.path.insert(0, os.path.join(REPO, 'tools', 'excursion15'))
+    sys.path.insert(0, os.path.join(REPO, 'sdk', 'python', 'g80guide'))
     import x15_ask
     check(x15_ask.answer_value(G.ASK['options'][0]) == G.ASK_INSTALL, 'the install answer value matches x15_ask')
     for a in ('install', 'restore', 'stock', 'check'):
@@ -228,7 +228,7 @@ def main():
     check(out['secs'] <= G.unattended_bound('install'), 'stuck installer: still ends in %.0f s' % out['secs'])
 
     print('5. py26 lint')
-    rc = subprocess.call([sys.executable, os.path.join(REPO, 'tools', 'excursion15', 'py26_lint.py'),
+    rc = subprocess.call([sys.executable, os.path.join(REPO, 'sdk', 'python', 'g80guide', 'py26_lint.py'),
                           os.path.join(HERE, 'guide.py')])
     check(rc == 0, 'guide.py is Python 2.6 clean')
 
