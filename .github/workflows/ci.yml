@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install llvm and lld
+        run: brew install llvm lld
+
+      - name: Cache sysroot debs
+        uses: actions/cache@v4
+        with:
+          path: tools/sysroot/build/debs
+          key: ${{ runner.os }}-sysroot-debs-${{ hashFiles('tools/sysroot/precise_i386.tsv') }}
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Run host tests
+        run: tests/run_host_tests.sh
