@@ -52,6 +52,7 @@ guide_py=("$REPO"/sdk/python/g80guide/*.py)
 shopt -u nullglob
 run_test "sdk/python/g80guide/py26_lint.py" python3 "$REPO/sdk/python/g80guide/py26_lint.py" \
     "${guide_py[@]}" "$REPO/core/install/guide.py" "$REPO/tools/qm_patch.py"
+run_test "g80card/tests/test_g80card.py" python3 "$REPO/g80card/tests/test_g80card.py"
 
 total=$((pass + fail + skip))
 echo

@@ -1,0 +1,606 @@
+"""Card layout, arming, and state reporting (spec 70 sections 3-4, spec 90 section 3)."""
+
+import datetime
+import os
+import re
+import shutil
+import stat
+import sys
+import zipfile
+import zlib
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple, Union
+
+from .pkg import PackageError, parse_semver, read_package, sha256_file
+
+
+class CardError(Exception):
+    """Raised on card validation/refusal/installation failure."""
+
+
+DEFAULT_UPDATE_DIR = "~/Downloads/NaU/2017_G80_9_2_in_touch_USA"
+DEFAULT_VER_NAME = "2017_G80_9_2_in_touch_USA.ver"
+OURS_MARKER = b"G80 Apps: checked installer"
+G80CP_OFF_TEXT = "Apps off: with this card in, the factory SiriusXM Data app runs (spec 10 section 2)\n"
+INSTALLER_KEEP_CARRY = ("stash", "STATE", "armed")
+INSTALLER_PAYLOAD_ITEMS = ("manifest", "payload", "tree", "launcher.list", "guide", "tools")
+
+
+def _sync_fs() -> None:
+    if hasattr(os, "sync"):
+        os.sync()
+
+
+def _write_file_plain(path: Path, data: bytes, mode: int = 0o644) -> None:
+    """Write a file using plain Python I/O (no macOS xattrs or ._* files)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(path, mode)
+
+
+def _copy_file_plain(src: Path, dst: Path, mode: Optional[int] = None) -> None:
+    if mode is None:
+        st = os.lstat(src)
+        mode = 0o755 if (st.st_mode & 0o111) else 0o644
+    _write_file_plain(dst, src.read_bytes(), mode=mode)
+
+
+def _copy_tree_plain(src: Path, dst: Path) -> None:
+    """Copy a file or directory tree using plain Python I/O."""
+    st = os.lstat(src)
+    if stat.S_ISREG(st.st_mode):
+        _copy_file_plain(src, dst, 0o755 if (st.st_mode & 0o111) else 0o644)
+        return
+    if stat.S_ISDIR(st.st_mode):
+        dst.mkdir(parents=True, exist_ok=True)
+        for name in sorted(os.listdir(src)):
+            if name.startswith("._"):
+                continue
+            _copy_tree_plain(src / name, dst / name)
+
+
+def _warn(msg: str) -> None:
+    sys.stderr.write(f"\n!!!!!!!! WARNING: {msg}\n\n")
+
+
+def _is_ours(app_upgrade_path: Path) -> bool:
+    if not app_upgrade_path.is_file():
+        return False
+    with open(app_upgrade_path, "rb") as f:
+        head = f.read(400)
+    return OURS_MARKER in head
+
+
+def _parse_state_file(state_path: Path) -> Dict[str, object]:
+    """Parse g80apps/.installer/STATE into structured fields."""
+    info: Dict[str, object] = {
+        "state": "",
+        "action": "",
+        "armed": "",
+        "stash": [],  # list of (filename, sha256)
+        "root": [],   # list of (filename, sha256)
+    }
+    if not state_path.is_file():
+        return info
+
+    for raw in state_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = raw.split()
+        if not parts:
+            continue
+        kw = parts[0]
+        if kw == "state" and len(parts) >= 2 and not info["state"]:
+            info["state"] = parts[1]
+        elif kw == "action" and len(parts) >= 2 and not info["action"]:
+            info["action"] = parts[1]
+        elif kw == "armed" and len(parts) >= 2 and not info["armed"]:
+            info["armed"] = " ".join(parts[1:])
+        elif kw == "stash" and len(parts) >= 3:
+            info["stash"].append((parts[1], parts[2]))  # type: ignore[attr-defined]
+        elif kw == "root" and len(parts) >= 3:
+            info["root"].append((parts[1], parts[2]))  # type: ignore[attr-defined]
+    return info
+
+
+def _bump_ver_str(version: str) -> str:
+    head, last = version.rsplit(".", 1)
+    return "%s.%0*d" % (head, len(last), int(last) + 1)
+
+
+def bump_upgrade_version_text(text: str) -> Tuple[str, str, str]:
+    """Raise <version> and matching <versionCountry> in .lge.upgrade.xml by one (tools/bump_upgrade_version.py)."""
+    m = re.search(r"<version>([^<]+)</version>", text)
+    if not m or not re.search(r"\.\d+$", m.group(1)):
+        raise CardError("no usable <version> in .lge.upgrade.xml")
+    old = m.group(1)
+    new = _bump_ver_str(old)
+    out = text
+    for tag in ("version", "versionCountry"):
+        out = re.sub(
+            r"<%s>%s</%s>" % (tag, re.escape(old), tag),
+            "<%s>%s</%s>" % (tag, new, tag),
+            out,
+        )
+    return out, old, new
+
+
+def bump_upgrade_version_file(path: Union[str, Path]) -> Tuple[str, str]:
+    """Bump <version>/<versionCountry> in-place while preserving CRLF line ends."""
+    p = Path(path)
+    with open(p, "r", encoding="utf-8", newline="") as f:
+        text = f.read()
+    out, old, new = bump_upgrade_version_text(text)
+    with open(p, "w", encoding="utf-8", newline="") as f:
+        f.write(out)
+        f.flush()
+        os.fsync(f.fileno())
+    return old, new
+
+
+def compute_ver_crc_size(file_path: Union[str, Path]) -> Tuple[int, int, int]:
+    """Compute (size, unsigned_crc32, signed_crc32) matching tools/update_checksum.py."""
+    p = Path(file_path)
+    if not p.is_file():
+        raise CardError(f"file not found for checksum: {p}")
+    size = p.stat().st_size
+    crc = 0
+    with open(p, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            crc = zlib.crc32(chunk, crc)
+    signed_crc = crc - 0x100000000 if crc > 0x7FFFFFFF else crc
+    return size, crc, signed_crc
+
+
+def patch_ver_file(
+    ver_path: Union[str, Path],
+    target_filename: str,
+    replacement_path: Union[str, Path],
+) -> None:
+    """Update CRC32 and size for target_filename in a .ver manifest (same format as tools/update_checksum.py)."""
+    vp = Path(ver_path)
+    if not vp.is_file():
+        raise CardError(f".ver file not found: {vp}")
+
+    size, _unsigned_crc, signed_crc = compute_ver_crc_size(replacement_path)
+    lines: List[str] = []
+    patched = False
+    with open(vp, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            parts = line.rstrip("\r\n").split("|")
+            if len(parts) >= 5 and parts[1].endswith(target_filename):
+                parts[3] = str(signed_crc)
+                parts[4] = str(size)
+                lines.append("|".join(parts) + "\n")
+                patched = True
+            else:
+                lines.append(line)
+
+    if not patched:
+        raise CardError(f"could not find entry for '{target_filename}' in {vp}")
+
+    with open(vp, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _root_ver_files(root: Path) -> List[str]:
+    return sorted(
+        f
+        for f in os.listdir(root)
+        if not f.startswith(".") and f.endswith(".ver") and (root / f).is_file()
+    )
+
+
+def _root_install_files(root: Path) -> List[str]:
+    names: List[str] = []
+    for candidate in ("AppUpgrade", ".lge.upgrade.xml"):
+        if (root / candidate).is_file():
+            names.append(candidate)
+    names.extend(_root_ver_files(root))
+    return sorted(names)
+
+
+def card_state(card_root: Union[str, Path]) -> Dict[str, object]:
+    """Inspect a card root and return structured state info (spec 90 section 3)."""
+    root = Path(card_root)
+    if not root.is_dir():
+        raise CardError(f"no folder {card_root}")
+
+    g_dir = root / "g80apps"
+    i_dir = g_dir / ".installer"
+    parsed = _parse_state_file(i_dir / "STATE")
+
+    apps: List[str] = []
+    if g_dir.is_dir():
+        apps = sorted(
+            name
+            for name in os.listdir(g_dir)
+            if not name.startswith(".") and (g_dir / name).is_dir()
+        )
+
+    stash_dir = i_dir / "stash"
+    stash: List[str] = []
+    if stash_dir.is_dir():
+        stash = sorted(
+            name
+            for name in os.listdir(stash_dir)
+            if not name.startswith("._") and (stash_dir / name).is_file()
+        )
+
+    return {
+        "state": parsed["state"] or "none",
+        "action": parsed["action"] or "none",
+        "apps": apps,
+        "stash": stash,
+        "root": _root_install_files(root),
+        "g80cp_off": os.path.lexists(root / "g80cp_off"),
+    }
+
+
+def format_state(info: Dict[str, object]) -> str:
+    """Format card_state() output as spec 90 section 3 'key value' lines."""
+    apps = info["apps"]
+    stash = info["stash"]
+    root_files = info["root"]
+    lines = [
+        f"state {info['state']}",
+        f"action {info['action']}",
+        f"apps {','.join(apps) if apps else 'none'}",
+        f"stash {','.join(stash) if stash else 'none'}",
+        f"root {','.join(root_files) if root_files else 'none'}",
+        f"g80cp_off {'yes' if info['g80cp_off'] else 'no'}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _default_repo_root() -> Optional[Path]:
+    candidate = Path(__file__).resolve().parents[2]
+    if (candidate / "core" / "install").is_dir() and (candidate / "specs").is_dir():
+        return candidate
+    return None
+
+
+def _check_refused_root(root: Path, repo_root: Optional[Path]) -> None:
+    resolved = root.resolve()
+    abspath = Path(os.path.abspath(root))
+    home = Path(os.path.expanduser("~"))
+    bad = {Path("/"), home, home.resolve()}
+    if repo_root is not None:
+        bad.add(repo_root)
+        bad.add(repo_root.resolve())
+    for p in (abspath, resolved):
+        if p in bad:
+            raise CardError(f"refusing card root {root}")
+        if repo_root is not None:
+            for rr in (repo_root, repo_root.resolve()):
+                apps_sub = rr / "apps"
+                if apps_sub in p.parents or p == apps_sub:
+                    raise CardError(f"refusing card root {root}")
+
+
+def _extract_app_pkg(pkg_path: Path, dest_dir: Path) -> None:
+    """Extract an app package's payload/ into dest_dir (g80apps.new/<id>/)."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(pkg_path, "r") as zf:
+        for info in zf.infolist():
+            if not info.filename.startswith("payload/"):
+                continue
+            rel = info.filename[len("payload/"):]
+            mode = 0o755 if ((info.external_attr >> 16) & 0o111) else 0o644
+            _write_file_plain(dest_dir / rel, zf.read(info.filename), mode=mode)
+
+
+def _extract_core_installer(core_pkg: Path, action: str, dest_installer: Path) -> bytes:
+    """Extract core payload/installer/... for the given action and return AppUpgrade bytes."""
+    manifest_entry = f"payload/installer/manifest.{action}"
+    app_upgrade_bytes: Optional[bytes] = None
+    manifest_found = False
+
+    dest_installer.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(core_pkg, "r") as zf:
+        for info in zf.infolist():
+            name = info.filename
+            if name == "payload/AppUpgrade":
+                app_upgrade_bytes = zf.read(name)
+                continue
+            if not name.startswith("payload/installer/"):
+                continue
+            rel = name[len("payload/installer/"):]
+            mode = 0o755 if ((info.external_attr >> 16) & 0o111) else 0o644
+
+            if name == manifest_entry:
+                _write_file_plain(dest_installer / "manifest", zf.read(name), mode=0o644)
+                manifest_found = True
+            elif rel.startswith("manifest."):
+                continue
+            elif rel.startswith("guide/") or rel.startswith("tools/"):
+                _write_file_plain(dest_installer / rel, zf.read(name), mode=mode)
+            elif rel.startswith("payload/"):
+                if action != "stock":
+                    _write_file_plain(dest_installer / rel, zf.read(name), mode=mode)
+            elif rel.startswith("tree/") or rel == "launcher.list":
+                if action == "install":
+                    _write_file_plain(dest_installer / rel, zf.read(name), mode=mode)
+
+    if app_upgrade_bytes is None:
+        raise CardError(f"core package missing payload/AppUpgrade: {core_pkg}")
+    if not manifest_found:
+        raise CardError(f"core package missing {manifest_entry}: {core_pkg}")
+    return app_upgrade_bytes
+
+
+def install_card(
+    card_root: Union[str, Path],
+    *,
+    core_pkg: Optional[Union[str, Path]] = None,
+    arm: Optional[str] = None,
+    update_dir: Optional[Union[str, Path]] = None,
+    app_pkgs: Sequence[Union[str, Path]] = (),
+    repo_root: Optional[Union[str, Path]] = None,
+) -> Dict[str, object]:
+    """Stage app/core packages onto a card and optionally arm it (spec 90 section 3)."""
+    if arm is not None and arm not in ("install", "restore", "stock"):
+        raise CardError(f"--arm takes install, restore or stock (got {arm!r})")
+    if arm is not None and core_pkg is None:
+        raise CardError("--arm requires --core <core.g80pkg>")
+
+    root_in = Path(card_root)
+    if not root_in.is_dir():
+        raise CardError(f"no folder {card_root}")
+    root = Path(os.path.abspath(root_in))
+
+    rr = Path(repo_root) if repo_root is not None else _default_repo_root()
+    _check_refused_root(root, rr)
+
+    if os.path.lexists(root / "AppUpgrade.oem") or os.path.lexists(root / "g80mod" / "oem_stock"):
+        raise CardError(f"{root} is a magic card (AppUpgrade.oem / g80mod/oem_stock): one card, one job")
+
+    # Validate all packages BEFORE modifying anything on the card (spec 90 section 1).
+    core_meta: Optional[Dict[str, object]] = None
+    core_path: Optional[Path] = None
+    if core_pkg is not None:
+        core_path = Path(core_pkg)
+        try:
+            core_meta = read_package(core_path)
+        except PackageError as exc:
+            raise CardError(f"invalid core package {core_path}: {exc}") from exc
+        if core_meta.get("type") != "system" or core_meta.get("id") != "g80.core":
+            raise CardError(f"{core_path} is not a g80.core system package")
+        if arm is not None:
+            for key in ("shell", "launcher"):
+                if not isinstance(core_meta.get(key), str) or not core_meta.get(key):
+                    raise CardError(f"core package missing {key!r} version in package.json")
+            files_obj = core_meta.get("files", {})
+            if "payload/AppUpgrade" not in files_obj or f"payload/installer/manifest.{arm}" not in files_obj:
+                raise CardError(f"core package missing AppUpgrade or manifest.{arm}")
+
+    validated_apps: List[Tuple[Path, Dict[str, object]]] = []
+    seen_app_ids = set()
+    for ap in app_pkgs:
+        ap_path = Path(ap)
+        try:
+            ap_meta = read_package(ap_path)
+        except PackageError as exc:
+            raise CardError(f"invalid app package {ap_path}: {exc}") from exc
+        if ap_meta.get("type") != "app":
+            raise CardError(f"{ap_path} is not an app package (type={ap_meta.get('type')!r})")
+        aid = str(ap_meta["id"])
+        if aid in seen_app_ids:
+            raise CardError(f"duplicate app id {aid!r} in arguments")
+        seen_app_ids.add(aid)
+        if core_meta is not None:
+            req = ap_meta.get("requires")
+            if isinstance(req, dict) and "core" in req:
+                req_ver = parse_semver(str(req["core"])[2:])
+                core_ver = parse_semver(str(core_meta["version"]))
+                if core_ver < req_ver:
+                    raise CardError(
+                        f"app {aid} requires core >={req['core'][2:]}, got {core_meta['version']}"
+                    )
+        validated_apps.append((ap_path, ap_meta))
+
+    # ---------------------------------------------------------------- 0. inspect card as it is
+    g_dir = root / "g80apps"
+    i_dir = g_dir / ".installer"
+    state_path = i_dir / "STATE"
+    parsed_state = _parse_state_file(state_path)
+    card_st = str(parsed_state["state"])
+    print(f"card {root}: {card_st or 'not armed'}")
+
+    if card_st == "disarming" and arm is None:
+        _warn(
+            "the card is HALF DISARMED (a power cut during the disarm on the car). Its root holds a mix of the card's\n"
+            "own update files and ours. Run again with --arm install (re-arm, then install again in the car), or put the\n"
+            "stashed files back by hand from g80apps/.installer/stash/ (STATE lists them with their sha256)."
+        )
+
+    if arm is not None and card_st in ("", "disarmed") and _is_ours(root / "AppUpgrade"):
+        raise CardError(
+            "the root AppUpgrade is our installer but the card has no armed STATE: it would be stashed as the card's own file. "
+            "Put the card's factory AppUpgrade, .lge.upgrade.xml and .ver back first."
+        )
+
+    root_vers = _root_ver_files(root)
+    if arm is not None and len(root_vers) > 1:
+        raise CardError("more than one .ver at the card root")
+
+    # Pre-check re-arm stash integrity and update-dir availability before writing anything.
+    resolved_update_dir = Path(
+        os.path.expanduser(
+            str(update_dir)
+            if update_dir is not None
+            else (os.environ.get("G80_UPDATE_DIR") or DEFAULT_UPDATE_DIR)
+        )
+    )
+    if arm is not None:
+        if card_st in ("", "disarmed"):
+            will_have_xml = (root / ".lge.upgrade.xml").is_file()
+            will_have_ver = len(root_vers) == 1
+        else:
+            stash_entries = list(parsed_state["stash"])  # type: ignore[arg-type]
+            stash_dir = i_dir / "stash"
+            for fn, expected_sha in stash_entries:
+                sp = stash_dir / fn
+                rp = root / fn
+                if sp.is_file():
+                    actual = sha256_file(sp)
+                elif rp.is_file() and sha256_file(rp) == expected_sha:
+                    actual = expected_sha
+                else:
+                    actual = ""
+                if actual != expected_sha:
+                    raise CardError(
+                        f"stash/{fn} does not match STATE: the card's own {fn} is lost; restore it from the OEM card backup"
+                    )
+            stash_names = [fn for fn, _ in stash_entries]
+            will_have_xml = ".lge.upgrade.xml" in stash_names
+            will_have_ver = any(fn.endswith(".ver") for fn in stash_names)
+
+        if not will_have_xml and not (resolved_update_dir / ".lge.upgrade.xml").is_file():
+            raise CardError(f"missing {resolved_update_dir / '.lge.upgrade.xml'}")
+        if not will_have_ver and not (resolved_update_dir / DEFAULT_VER_NAME).is_file():
+            raise CardError(f"missing {resolved_update_dir / DEFAULT_VER_NAME}")
+
+    if not validated_apps:
+        _warn("no app is on the card (the launcher shows only Settings)")
+
+    # ---------------------------------------------------------------- 4. g80apps/ swap
+    docs_dir = root / "Documents"
+    if not docs_dir.is_dir():
+        docs_dir.mkdir(parents=True, exist_ok=True)
+
+    g_new = root / "g80apps.new"
+    g_old = root / "g80apps.old"
+    if g_new.exists():
+        shutil.rmtree(g_new)
+    if g_old.exists():
+        shutil.rmtree(g_old)
+
+    g_new.mkdir(parents=True, exist_ok=True)
+    app_ids: List[str] = []
+    for ap_path, ap_meta in validated_apps:
+        aid = str(ap_meta["id"])
+        _extract_app_pkg(ap_path, g_new / aid)
+        app_ids.append(aid)
+
+    i_new = g_new / ".installer"
+    i_new.mkdir(parents=True, exist_ok=True)
+    for keep in INSTALLER_KEEP_CARRY:
+        src_keep = i_dir / keep
+        if src_keep.exists():
+            _copy_tree_plain(src_keep, i_new / keep)
+
+    app_upgrade_bytes: Optional[bytes] = None
+    if arm is not None:
+        assert core_path is not None
+        app_upgrade_bytes = _extract_core_installer(core_path, arm, i_new)
+    elif i_dir.is_dir():
+        for item in INSTALLER_PAYLOAD_ITEMS:
+            src_item = i_dir / item
+            if src_item.exists():
+                _copy_tree_plain(src_item, i_new / item)
+
+    _sync_fs()
+    if g_dir.exists():
+        os.replace(g_dir, g_old)
+    os.replace(g_new, g_dir)
+    if g_old.exists():
+        shutil.rmtree(g_old)
+    _sync_fs()
+
+    apps_label = " " + " ".join(app_ids) if app_ids else " (no apps)"
+    print(f"g80apps/ on the card:{apps_label}")
+
+    # ---------------------------------------------------------------- 5. arm
+    if arm is not None:
+        assert core_meta is not None and app_upgrade_bytes is not None
+        stash_dir = i_dir / "stash"
+        armed_dir = i_dir / "armed"
+        stash_dir.mkdir(parents=True, exist_ok=True)
+
+        stash_records: List[Tuple[str, str]] = []
+        if card_st in ("", "disarmed"):
+            if stash_dir.exists():
+                shutil.rmtree(stash_dir)
+            if armed_dir.exists():
+                shutil.rmtree(armed_dir)
+            stash_dir.mkdir(parents=True, exist_ok=True)
+
+            to_stash = ["AppUpgrade", ".lge.upgrade.xml"] + _root_ver_files(root)
+            for fname in to_stash:
+                src_p = root / fname
+                if not src_p.is_file():
+                    continue
+                dst_p = stash_dir / fname
+                shutil.move(str(src_p), str(dst_p))
+                stash_records.append((fname, sha256_file(dst_p)))
+            _sync_fs()
+            stashed_str = " ".join(f for f, _ in stash_records)
+            print(f"first arm: stashed {stashed_str}".rstrip())
+        else:
+            for fname, expected_sha in parsed_state["stash"]:  # type: ignore[attr-defined]
+                sp = stash_dir / fname
+                rp = root / fname
+                if not sp.is_file() and rp.is_file() and sha256_file(rp) == expected_sha:
+                    shutil.move(str(rp), str(sp))
+                    print(f"re-arm: {fname} back into the stash")
+                if not sp.is_file() or sha256_file(sp) != expected_sha:
+                    raise CardError(
+                        f"stash/{fname} does not match STATE: the card's own {fname} is lost; restore it from the OEM card backup"
+                    )
+                stash_records.append((fname, expected_sha))
+            print("re-arm: stash kept")
+
+        sv = next((fn for fn, _ in stash_records if fn.endswith(".ver")), DEFAULT_VER_NAME)
+        stashed_xml = stash_dir / ".lge.upgrade.xml"
+        if stashed_xml.is_file():
+            _copy_file_plain(stashed_xml, root / ".lge.upgrade.xml", mode=0o644)
+        else:
+            _copy_file_plain(resolved_update_dir / ".lge.upgrade.xml", root / ".lge.upgrade.xml", mode=0o644)
+
+        stashed_ver = stash_dir / sv
+        if stashed_ver.is_file():
+            _copy_file_plain(stashed_ver, root / sv, mode=0o644)
+        else:
+            _copy_file_plain(resolved_update_dir / DEFAULT_VER_NAME, root / sv, mode=0o644)
+
+        _old_v, new_v = bump_upgrade_version_file(root / ".lge.upgrade.xml")
+        _write_file_plain(root / "AppUpgrade", app_upgrade_bytes, mode=0o755)
+        patch_ver_file(root / sv, "AppUpgrade", root / "AppUpgrade")
+        patch_ver_file(root / sv, ".lge.upgrade.xml", root / ".lge.upgrade.xml")
+
+        shell_v = str(core_meta["shell"])
+        launcher_v = str(core_meta["launcher"])
+        stamp = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        state_lines = [
+            "state armed",
+            f"action {arm}",
+            f"armed {stamp} shell {shell_v} launcher {launcher_v}",
+        ]
+        for fname, digest in stash_records:
+            state_lines.append(f"stash {fname} {digest}")
+        for fname in ("AppUpgrade", ".lge.upgrade.xml", sv):
+            state_lines.append(f"root {fname} {sha256_file(root / fname)}")
+
+        state_tmp = i_dir / "STATE.tmp"
+        _write_file_plain(state_tmp, ("\n".join(state_lines) + "\n").encode("utf-8"), mode=0o644)
+        os.replace(state_tmp, state_path)
+
+        if arm == "stock":
+            _write_file_plain(root / "g80cp_off", G80CP_OFF_TEXT.encode("utf-8"), mode=0o644)
+
+        _sync_fs()
+        print(f"armed for {arm}: Update offers {new_v}")
+
+    if arm in ("install", "restore") and os.path.lexists(root / "g80cp_off"):
+        os.unlink(root / "g80cp_off")
+        print("removed g80cp_off (Apps no longer forced off by this card)")
+
+    _sync_fs()
+    return card_state(root)
