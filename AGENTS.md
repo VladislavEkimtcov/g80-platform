@@ -1,0 +1,92 @@
+# g80-platform: what lives here
+
+Belongs here: the SDK, shell, launcher, on-car installer, card format and tools, emulator, specs, and docs about the head unit as an app platform.
+
+Does NOT belong here → goes to:
+
+| What | Repo |
+|---|---|
+| car research, excursions, probe logs, OEM files | `g80-lab` (private) |
+| the desktop app | `g80-installer` |
+| one app | `g80-app-<id>` |
+
+Never commit: OEM firmware bytes (`.qm`, ELF from the car, images from the rootfs, keys), phone captures, pairing identities, anything from a car excursion. CI rejects the known ones; the rule covers the rest.
+
+Contracts: specs live in `specs/`; change them there first, with a version bump and vectors.
+
+Tests before commit: `./build.sh && tests/run_host_tests.sh`.
+
+Commit only when the owner asks. Never push unless told.
+
+Cards that need a human at the car follow [docs/guided_cards.md](docs/guided_cards.md) (the "cards command the owner" rules).
+
+Every emulator-vs-OEM deviation goes into [emulator/SHIMS.md](emulator/SHIMS.md) in the same change.
+
+## Do not disturb other agents / instances
+
+Multiple agents and emulator instances run concurrently.
+
+- **Emulator instances are isolated by number** (`G80_INSTANCE`, default 1):
+  each has its own `run_N/`, ports, overlay and `qemu.pid`. Instance **3**
+  (`g80-gamedev-inst3`, forest-game-drives) is in active use — do not stop,
+  `rm`, or reuse it. Use instance 1 (or a free number) for your own runs;
+  `emulator/g80emu stop` only touches your own instance's pid.
+- Don't touch a physical SD card another agent is staging.
+- **Eject all media after writing.** After writing an SD card / USB stick, run
+  these steps in this order:
+  1. Finish the writes, then run `sync` so the data is on the device.
+  2. Verify the copy with `diff -rq <source> <volume>`. Do this after `sync`,
+     so the comparison reads what is on the card, not the write cache.
+  3. `cd /` so the shell is outside the volume.
+  4. Run `diskutil eject <volume>`. Ejecting from inside the volume fails with
+     a "busy" error.
+  5. Confirm the eject reports success before telling the user the media is ready.
+  Do not run an eject flag inside a tool (for example `--eject`) that skips
+  step 2; the verification must happen first.
+
+## Safety mandate (head unit)
+
+**We cannot brick a $17,000 vehicle.**
+
+- Recovery paths (restore / stock) must fail safe: a restore that cannot finish
+  changes nothing.
+- Prefer **measured ground truth** over guesses. When working with a firmware
+  dump (`$G80_FW_DIR`), read the actual OEM binaries and headers before
+  assuming any wire format or on-unit behavior.
+
+## Emulator card testing mandate
+
+Before writing or testing any card or USB payload on physical media in the car,
+test it as far as possible in `emulator/g80emu`:
+
+- **Use real OEM binaries and backup media**, not stub directories or toy data
+  (for example, attach the real OEM navigation SD backup via `--sd` when
+  testing navigation card / USB update flows).
+- **Install required runtime stand-ins** (`gl-install`, `ibox-install`,
+  `gps-install`, etc.) so real daemons and Qt/OpenGL apps (`AppNavi`, `AppGPS`,
+  `DHAVN_MOSTManager`, etc.) actually start and run end-to-end.
+- **Simulate hardware inputs at the driver/device boundary** (MICOM, CAN,
+  serial GPS via kernel `/dev/ttyPCH1`, SD/USB media events) rather than
+  bypassing real daemons with high-level IPC stubs in E2E tests.
+- Document every new kernel module, shim, or host stand-in in
+  [emulator/SHIMS.md](emulator/SHIMS.md) in the same change.
+
+## Versions: launcher and shell
+
+The Apps launcher (`L_VERSION` in `core/launcher/launcher.h`) and shell
+(`SHELL_VERSION` in `core/shell/shell_core.h`) use **major.minor.patch**
+numbering (owner, 2026-12-01). Advance the number of every component whose code
+changed, in the same change, before you build a card:
+
+- **patch**: a fix or a change nobody sees; **minor**: a new visible feature;
+  **major**: a change to the shell/launcher protocol or anything an older card or
+  unit cannot cope with.
+- Raising a number resets the ones to its right. A component whose code did not
+  change keeps its number.
+- The installer's version gate compares these (a unit newer than the card is
+  refused, equal versions with equal files = already installed), and the install
+  card's start screen shows them, so a rebuild with changed code and an old
+  number looks "already installed" to a person reading the screen.
+- Rebuild the cartridge after a bump
+  (`g80card/make_cartridge.sh <card> --arm install`) so the card's `manifest`
+  carries the new numbers.
