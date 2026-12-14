@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # build.sh — g80launcher (spec 30 §7).
-#   apps/launcher/build.sh          target: apps/build/launcher/g80launcher (i686, xlink + symcheck)
-#   apps/launcher/build.sh host     host:   apps/build/host/launcher/g80launcher (ASan/UBSan, headless only)
-#                                           + apps/build/host/launcher/tapp (test app)
+#   core/launcher/build.sh          target: build/launcher/g80launcher (i686, xlink + symcheck)
+#   core/launcher/build.sh host     host:   build/host/launcher/g80launcher (ASan/UBSan, headless only)
+#                                           + build/host/launcher/tapp (test app)
 set -euo pipefail
 L="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APPS="$(dirname "$L")"
-# shellcheck source=../tools/toolchain.sh
-source "$APPS/tools/toolchain.sh"
-SDK="$APPS/sdk"
+REPO="$(cd "$L/../.." && pwd)"
+# shellcheck source=../../tools/toolchain.sh
+source "$REPO/tools/toolchain.sh"
+SDK="$REPO/sdk/c"
 SRCS=(launcher shellproto manifest media host ui win_x11 win_headless)
 what="${1:-target}"
 
 build_target() {
-    local out="$APPS/build/launcher" objs=() s
-    [ -f "$APPS/build/sdk/libg80app.a" ] || "$SDK/build.sh" target
+    local out="$REPO/build/launcher" objs=() s
+    [ -f "$REPO/build/sdk/libg80app.a" ] || "$SDK/build.sh" target
     mkdir -p "$out/obj"
     for s in "${SRCS[@]}"; do
         xcc -c "$L/$s.c" $("$SDK/flags.sh" target-cflags) -o "$out/obj/$s.o"
@@ -31,8 +31,8 @@ build_target() {
 }
 
 build_host() {
-    local out="$APPS/build/host/launcher" srcs=() s
-    [ -f "$APPS/build/host/sdk/libg80app.a" ] || "$SDK/build.sh" host
+    local out="$REPO/build/host/launcher" srcs=() s
+    [ -f "$REPO/build/host/sdk/libg80app.a" ] || "$SDK/build.sh" host
     mkdir -p "$out"
     for s in "${SRCS[@]}"; do srcs+=("$L/$s.c"); done
     # shellcheck disable=SC2046
