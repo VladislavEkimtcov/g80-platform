@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Parity test: g80card Python CLI vs frozen g80card/make_cartridge.sh (spec 90 section 4).
 set -uo pipefail
+# about 10 minutes: opt-in (G80_PARITY=1), and only on a machine with the firmware and a build
+if [ "${G80_PARITY:-0}" != 1 ]; then echo "SKIP: G80_PARITY=1 runs the parity test (about 10 min)"; exit 0; fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"

@@ -98,6 +98,11 @@ a plain rebuild of an armed card (no `--arm`); a card with nothing to stash; `st
 (`g80cp_off` written, then removed); the refusals (magic card, our AppUpgrade at the root with no STATE,
 two `.ver`).
 
+Runner: `G80_PARITY=1 g80card/tests/parity.sh` (about 10 min; SKIPs without a build or the firmware).
+First run 2026-12-13: 12/12 cases equal, no g80card change needed. Found on the way: the frozen script
+aborts (after the `g80apps/` swap) when re-arming a card whose STATE has no `stash` lines (a card that
+had nothing at its root): `grep '^stash '` exits 1 under `set -e`. g80card re-arms such a card normally.
+
 ## 5. Vectors
 
 `tests/vectors/pkg/`: good and bad packages (each §1 rule broken once) with the expected `check` verdict.
