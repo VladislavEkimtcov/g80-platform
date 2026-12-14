@@ -1,0 +1,664 @@
+#!/bin/bash
+# End-to-end test of the Apps cartridge in the emulator (spec 70 section 8; spec 60 section 7 for the
+# installer parts). Unattended; never touches instance 3.
+#
+#   apps/tools/emulator_e2e.sh [--fast] [--keep] [--revert <snapshot>] [E1 ... E10]
+#
+# The card is the OEM navigation card in miniature: its REAL root package files (AppUpgrade,
+# .lge.upgrade.xml, .lge.upgrade_enc.xml and the card's own .ver, checked against the OEM card backup's
+# SHA-256 list) plus a stand-in map file (no Bin/Lib: AppNavi without maps crash-loops at boot), armed on the Mac by
+# make_cartridge.sh and turned into a FAT image. Images (not folders) go into the slot, so what the car
+# writes (the disarm, Documents/) survives an eject and a re-insert, and is read back on the Mac (mtools).
+#
+#   E0 (always)  preflight: overlay gopro boots with the armed card in the slot, the 7 targets are factory
+#   E1  check (G80CP_ACTION=check): CHECK ONLY, nothing changes, the card stays armed
+#   E2  start screen, nobody taps: "Canceled - nothing was changed", installer never ran, card armed
+#   E3  install the owner's way: UISM popup OK -> start screen -> tap "Install Apps launcher" ->
+#       closing line -> "Restarting" -> the factory reset (MICOM 0164, SHIMS M7) -> the unit boots again ->
+#       INSTALLED, live swap, card DISARMED (its own files back at the root byte for byte, ours in armed/),
+#       guide ends by itself; D7: re-insert -> no update popup (factory version); tile -> grid lists
+#       CarPlay, 20 Questions, Durak (apps are found by their tile name, never by grid position)
+#   E4  20 Questions and CarPlay open from their tiles and close; Durak from the card: /navi rw while it runs, Documents/durak/ written, ro again after it closed;
+#       open again, `sd eject` mid-game -> Durak killed, launcher alive, "Apps card removed", Settings
+#       reachable; `sd insert` -> Durak back, its save still on the card
+#   E5  USB stick with g80apps/: its app listed, Documents/ on the stick; mount options recorded
+#   E6  reboot with the disarmed card: no update popup, Register XMDATA, launcher up, Durak listed
+#   E7  kill the launcher 3 times -> disabled.auto, the shell still answers FG; reboot clears it
+#   E8  stock (card armed for stock): apps_off, card disarmed, g80cp_off stays; reboot with the card ->
+#       factory app from the backup path; reboot without the card -> shell + launcher again
+#   E9  restore (card armed for restore): RESTORED + disarmed, factory hashes; reboot -> factory app
+#   E10 refused installs (unit factory again): damaged payload -> NO CHANGE, selftest fails ->
+#       selftest_failed; the card stays armed in both
+#
+#   --fast     G80CP_TIME_SCALE=0.25 for the guide (E3 always runs at real time)
+#   --keep     leave the VM running at the end
+#   --revert T revert overlay gopro to snapshot T before booting (default: snapshot "pre-apps")
+#
+# Scenarios depend on each other (E3 installs what E4-E8 use); run them in order.
+# Evidence: scratch/apps_e2e/<run stamp>/ (reports, guide.txt, logs, screenshots, mounts).
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+emu="$repo/emulator/g80emu"
+export G80_INSTANCE=${G80_INSTANCE:-1}
+[ "$G80_INSTANCE" = 3 ] && { echo "instance 3 belongs to another agent" >&2; exit 2; }
+OVL=gopro
+FAST=""; KEEP=0; REVERT=""; SCEN=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --fast) FAST=1 ;; --keep) KEEP=1 ;;
+        --revert) REVERT=$2; shift ;;
+        E[0-9]|E10) SCEN="$SCEN $1" ;;
+        *) echo "unknown $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+[ -n "$SCEN" ] || SCEN="E1 E2 E3 E4 E5 E6 E7 E8 E9 E10"
+WEB_PORT=$((8080 + G80_INSTANCE - 1))
+W="http://127.0.0.1:$WEB_PORT"
+RUNDIR=${G80_EMU_DIR:-$HOME/Downloads/NaU/g80_emu}/run; [ "$G80_INSTANCE" -gt 1 ] && RUNDIR=${RUNDIR}_$G80_INSTANCE
+MICOM_LOG=$RUNDIR/micom.log
+EV="$repo/scratch/apps_e2e/$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$EV"
+SCALE=1; [ -n "$FAST" ] && SCALE=0.25
+OEM=${G80_OEM_STOCK:-$HOME/Downloads/NaU/magic_sd/g80mod/oem_stock}
+LIST=${G80_OEM_LIST:-$HOME/Downloads/NaU/oem_sd_card_backup_20261120/files_sha256.txt}
+NAVI=${G80_NAVI_APPS_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked/navi_apps}
+VER=2017_G80_9_2_in_touch_USA.ver
+PKG="AppUpgrade .lge.upgrade.xml .lge.upgrade_enc.xml $VER"
+
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  PASS %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/       /'; return 0; }
+gx()  { "$emu" exec "$1" "${2:-30}" 2>/dev/null | tr -d '\r'; }
+now() { date +%s; }
+tap() { curl -s -XPOST "$W/api/touch" -d "{\"x\":$1,\"y\":$2,\"action\":\"down\"}" >/dev/null; perl -e 'select(undef,undef,undef,0.12)'
+        curl -s -XPOST "$W/api/touch" -d "{\"x\":$1,\"y\":$2,\"action\":\"up\"}" >/dev/null; }
+tile_tap() {   # tap the Apps tile; the emulator sometimes takes the first tap as focus only: one retry.
+    # Logs the tap -> "FG response sent" latency to perf.txt; no FG twice = check UISM (a hung UISM drops taps)
+    local s0 t0 i try
+    for try in 1 2; do
+        s0=$(shell_lines); t0=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000')
+        tap $TILE_X $TILE_Y
+        for i in 1 2 3 4 5 6 7 8; do
+            sleep 0.5; shell_since "$s0" | grep -q 'FG response sent' && break
+        done
+        if shell_since "$s0" | grep -q 'FG response sent'; then
+            echo "tile->FG $(( $(perl -MTime::HiRes=time -e 'printf "%d", time * 1000') - t0 )) ms (tap $try, incl. ~0.3 s polling)" >> "$PERF"
+            return 0
+        fi
+        [ $try = 1 ] && echo "       (no FG after the first tap: tapping again)"
+    done
+    uism_check tile_tap
+    return 1
+}
+key() { curl -s -XPOST "$W/api/key" -d "{\"id\":\"$1\",\"action\":\"tap\"}" >/dev/null; }
+jog() { curl -s -XPOST "$W/api/jog" -d "{\"dial\":\"ccp\",\"steps\":$1}" >/dev/null; }   # CCP jog spin, +N = clockwise
+shot() { "$emu" shot "$EV/$1.png" >/dev/null 2>&1 && echo "       screenshot $EV/$1.png"; }
+# ---- UISM health and performance (lesson of 2026-12-01, SHIMS M8): UISM can deadlock inside its Qt4 D-Bus stack
+# (main thread vs its CPUWDTThreadSPI thread); then taps on the Apps tile do nothing, which looks like a slow or
+# memory-starved unit but is not. UISM kicks the MICOM watchdog (019a) every 5 s: the kick cadence in the host-side
+# micom.log is a free, exact liveness and responsiveness signal. micom_sim resets the VM after 90 s without a kick,
+# as the car's MICOM would; we detect the hang sooner, keep the evidence, and wait for that reset.
+PERF=$EV/perf.txt; HANGS=0
+hms_s() { awk -F: '{printf "%d", $1 * 3600 + $2 * 60 + $3}'; }
+kick_age() {   # s since UISM's last watchdog kick (999 = none in the recent log)
+    local l n; l=$(tail -n 4000 "$MICOM_LOG" 2>/dev/null | grep -- '-> 019a' | tail -1 | cut -c1-8)
+    [ -n "$l" ] || { echo 999; return; }
+    n=$(( $(date +%T | hms_s) - $(printf '%s' "$l" | hms_s) )); [ $n -lt 0 ] && n=$((n + 86400)); echo $n
+}
+kick_maxgap() {   # <micom.log line>: the longest gap between kicks since then (s), and the kick count
+    tail -n +$(($1 + 1)) "$MICOM_LOG" 2>/dev/null | grep -E -- '-> 019a|micom_sim start|CPU watchdog' | awk '
+        /micom_sim start|CPU watchdog/ {p = ""; next}
+        {split($1, a, ":"); t = a[1] * 3600 + a[2] * 60 + a[3]; if (p != "") {d = t - p; if (d < 0) d += 86400; if (d > m) m = d}; p = t; n++}
+        END {printf "%.1f s over %d kicks", m, n}'
+}
+uism_hung() {   # 0 when UISM looks hung: running, but no watchdog kick for 40 s (checked twice)
+    gx 'pidof UIStateManagerDaemon' | grep -q '[0-9]' || return 1
+    [ "$(kick_age)" -ge 40 ] || return 1
+    sleep 10; [ "$(kick_age)" -ge 40 ]
+}
+uism_evidence() {   # <file>: what UISM's threads wait on, and the watchdog thread's stack
+    gx 'u=$(pidof UIStateManagerDaemon); for t in /proc/$u/task/*; do echo "$(basename $t) $(cat $t/comm) wchan=$(cat $t/wchan) syscall=$(cat $t/syscall)"; done
+        w=$(grep -l CPUWDTThreadSPI /proc/$u/task/*/comm | head -1 | cut -d/ -f5)
+        [ -n "$w" ] && command -v gdb >/dev/null && gdb -p $w -batch -ex "bt 25" 2>&1 | grep "^#"' 120 > "$1"
+}
+uism_check() {   # <label>: report a UISM hang (OEM bug, not a test failure) and ride out the watchdog reset
+    local b f=$EV/${1}_uism_hang.txt
+    uism_hung || return 0
+    HANGS=$((HANGS + 1))
+    printf '  UISM HANG during %s: no watchdog kick for %s s (OEM Qt4 D-Bus deadlock, SHIMS M8; the car would reset)\n' "$1" "$(kick_age)"
+    uism_evidence "$f"; echo "       evidence $f"; shot "${1}_uism_hang"
+    echo "UISM HANG $1 kick_age=$(kick_age)" >> "$PERF"
+    b=$(boot_id); new_boot "$b" && echo "       MICOM watchdog reset the unit; it booted again" || echo "       no watchdog reset seen (is micom_sim new enough?)"
+    return 1
+}
+perf_begin() { PS_T=$(now); PS_M=$(wc -l < "$MICOM_LOG" 2>/dev/null | tr -dc 0-9); PS_M=${PS_M:-0}; }
+perf_end() {   # <label>: one line per scenario: wall time, UISM kick cadence, guest memory and load
+    local mem ld
+    mem=$(gx "free | awk '/buffers\\/cache/ {printf \"%d MB used, %d MB free\", \$3 / 1024, \$4 / 1024}'")
+    ld=$(gx 'cut -d" " -f1-3 /proc/loadavg')
+    printf '%-4s %4d s | max kick gap %s | guest %s | load %s\n' "$1" $(( $(now) - PS_T )) "$(kick_maxgap "$PS_M")" "$mem" "$ld" | tee -a "$PERF" | sed 's/^/  perf /'
+}
+TILE_X=365; TILE_Y=240        # SiriusXM Data / Apps tile on the home screen (scratch/gopro/m0_boot.png)
+# The launcher grid is driven with the CCP keys (push opens the focused tile, jog moves the focus): emulator
+# taps on the grid sometimes deliver the release only with the next input (seen 2026-11-30).
+# Apps are found by the name on their tile, never by position: the grid order follows pinned, "order",
+# name, and changes whenever an app is added or pinned.
+tile_id() {   # <tile name>: the app id whose app.json "name" is that, on any medium (card or stick); the id is
+              # the folder name (the launcher requires it): app.json may hold other "id"s (menu_item, launcher 1.5.0)
+    gx "for f in /navi/g80apps/*/app.json /rw_data/media/*/g80apps/*/app.json /rw_data/media/*/*/g80apps/*/app.json; do [ -f \"\$f\" ] || continue; tr -d '\\n' < \"\$f\" | grep -q '\"name\" *: *\"$1\"' && { d=\${f%/app.json}; echo \${d##*/}; }; done" | head -1
+}
+tile_index() {   # <app id>: its tile index in the launcher's last scan (the grid order), or nothing
+    gx 'grep "scan:" /usr_data/g80/log/launcher.log | tail -1' | sed 's/.*apps (\(.*\) ).*/\1/' \
+        | tr ' ' '\n' | grep -v '^$' | grep -n -x -- "$1" | cut -d: -f1 | awk '{print $1 - 1}'
+}
+# open_tile <tile name> [wait s]: on the grid, move the focus to that tile and push; sets OPEN_ID and
+# OPEN_PID. 1 (with the reason in OPEN_WHY) when the name is not on the grid or the launcher did not open it.
+open_tile() {
+    local id idx l0 i n
+    OPEN_ID=""; OPEN_PID=""; OPEN_WHY=""
+    id=$(tile_id "$1"); [ -n "$id" ] || { OPEN_WHY="no app.json names '$1'"; return 1; }
+    idx=$(tile_index "$id"); [ -n "$idx" ] || { OPEN_WHY="'$1' ($id) is not in the launcher's last scan"; return 1; }
+    OPEN_ID=$id
+    l0=$(llog_lines)
+    # the focus stops at the first tile: sweep back by the grid size plus a margin, not a 40-detent flood (every
+    # detent is a key event through UISM's D-Bus; floods widen its deadlock window, SHIMS M8)
+    n=$(gx 'grep "scan:" /usr_data/g80/log/launcher.log | tail -1' | sed 's/.* \([0-9]*\) apps.*/\1/'); n=${n:-8}
+    jog -$((n + 4 > 20 ? 20 : n + 4)); sleep 1; [ "$idx" -gt 0 ] && { jog "$idx"; sleep 1; }
+    key ccp_push
+    for i in $(seq 1 "${2:-8}"); do
+        OPEN_PID=$(llog_since "$l0" | sed -n "s/.*open $id from .* pid \([0-9]*\).*/\1/p" | tail -1)
+        [ -n "$OPEN_PID" ] && break; sleep 1
+    done
+    [ -n "$OPEN_PID" ] || { OPEN_WHY="launcher did not open $id (tile $idx): $(llog_since "$l0" | tail -5)"; uism_check "open_$id"; return 1; }
+    for i in $(seq 1 10); do llog_since "$l0" | grep -q "ready $id after" && break; sleep 1; done   # q20 takes ~4 s
+    sleep 1
+    llog_since "$l0" | grep -o "ready $id after [0-9]* ms" | tail -1 | sed 's/^/open->/' >> "$PERF"
+}
+
+# ---------------------------------------------------------------- cards (images)
+work=$(mktemp -d "${TMPDIR:-/tmp}/apps_e2e.XXXXXX")
+[ -n "$work" ] && [ -d "$work" ] || { echo "no work folder"; exit 1; }
+oem=$work/oem
+mkdir -p "$oem"
+# No navigation program folders (Bin, Lib): without the real map data UISM's AppNavi from the card crash-loops
+# at boot and the load sequence never reaches app 25 / Settings (seen 2026-11-30). A stand-in map file shows
+# that the builder and the disarm leave the OEM files alone; the maps themselves: real-image run (spec 70 §8).
+mkdir -p "$oem/Data"; echo "stand-in map data" > "$oem/Data/map_standin.bin"
+for f in $PKG; do
+    [ "$(shasum -a 256 "$OEM/$f" | cut -c1-64)" = "$(grep " \./$f\$" "$LIST" | cut -c1-64)" ] || { echo "$OEM/$f is not the OEM card's file"; exit 1; }
+    cp "$OEM/$f" "$oem/$f"
+done
+OEMSHA=$(cd "$oem" && shasum -a 256 AppUpgrade .lge.upgrade.xml "$VER")
+# mkcard <name> <action> [build]: a copy of the OEM card armed by make_cartridge.sh (then mkimg <name>)
+mkcard() {
+    local nb="--no-build"; [ "${3:-}" = build ] && nb=""
+    rm -rf "${work:?}/${1:?}"; cp -R "$oem" "$work/$1"
+    "$here/make_cartridge.sh" "$work/$1" --arm "$2" $nb --no-eject > "$EV/make_cartridge_$1.txt" 2>&1 \
+        || { echo "make_cartridge $1 failed"; tail -20 "$EV/make_cartridge_$1.txt"; exit 1; }
+}
+mkimg() { G80_FAT_LABEL=OEMNAVI "$emu" fatimg "$work/$1" "$work/$1.img" 256 >/dev/null 2>&1 || { echo "fatimg $1 failed"; exit 1; }; }
+mkcard install install build; mkimg install
+mkcard stock stock; mkimg stock
+mkcard restore restore; mkimg restore
+# E10: a damaged payload, and a broken shell whose hash is re-stamped (passes the card check, fails
+# --selftest on the unit)
+mkcard e10a install; printf 'x' >> "$work/e10a/g80apps/.installer/payload/AppXMData"; mkimg e10a
+mkcard e10b install
+head -c 4096 "$work/install/g80apps/.installer/payload/AppXMData" > "$work/e10b/g80apps/.installer/payload/AppXMData"
+nsha=$(shasum -a 256 "$work/e10b/g80apps/.installer/payload/AppXMData" | cut -c1-64)
+sed -i.bak "s|^\(FILE /app/bin/AppXMData payload/AppXMData\) .*|\1 $nsha|" "$work/e10b/g80apps/.installer/manifest"; rm -f "$work/e10b/g80apps/.installer/manifest.bak"
+mkimg e10b
+# the USB stick: one app (a copy of Durak under its own id)
+mkdir -p "$work/usb/g80apps"; cp -R "$work/install/g80apps/durak" "$work/usb/g80apps/durakusb"
+python3 - "$work/usb/g80apps/durakusb/app.json" <<'PY'
+import json, sys
+p = sys.argv[1]; j = json.load(open(p)); j['id'] = 'durakusb'; j['name'] = 'Durak USB'; json.dump(j, open(p, 'w'))
+PY
+G80_FAT_LABEL=APPSUSB "$emu" fatimg "$work/usb" "$work/usb.img" 256 >/dev/null 2>&1 || { echo "fatimg usb failed"; exit 1; }
+CARD=$work/install.img
+FACT=$(awk '$1=="FACTORY" {print $3 "  " $2}' "$repo/apps/install/known_versions.txt")
+TARGETS=$(awk '$1=="FACTORY" {print $2}' "$repo/apps/install/known_versions.txt" | tr '\n' ' ')
+# img_sha <img>: sha256 of the three package files at the image's root, read on the Mac (mtools)
+img_sha() {
+    local f d=$work/peek
+    mkdir -p "$d"
+    for f in AppUpgrade .lge.upgrade.xml "$VER"; do rm -f "$d/$f"; mcopy -n -i "$1@@1M" "::/$f" "$d/$f" 2>/dev/null; done
+    (cd "$d" && shasum -a 256 AppUpgrade .lge.upgrade.xml "$VER" 2>/dev/null)
+}
+
+WEBPID=""
+cleanup() {
+    [ -n "$WEBPID" ] && kill $WEBPID 2>/dev/null
+    if [ "$KEEP" = 0 ]; then "$emu" stop >/dev/null 2>&1 || true; else echo "  kept VM (instance $G80_INSTANCE)"; fi
+    rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+LOGBASE=0
+boot() {   # [sd dir]: (re)boot overlay gopro, optionally with a card in the SD slot.
+    # Emulator boot flake (apps/STATUS.md 07:50): about every other boot uxlaunch restarts the X session
+    # ~20 s in and the second UISM launches nothing. Success = AppSettings running (it is launched only
+    # after app 25 registered); up to 3 tries. LOGBASE = log.log lines before this boot (boot_log).
+    local i try up
+    LOGBASE=$(gx 'wc -l < /log_data/log/log.log' 15 | tr -dc 0-9); LOGBASE=${LOGBASE:-0}
+    for try in 1 2 3; do
+        "$emu" stop >/dev/null 2>&1
+        if [ -n "${1:-}" ]; then "$emu" run "$OVL" --sd "$1" >/dev/null || return 1
+        else "$emu" run "$OVL" >/dev/null || return 1; fi
+        "$emu" wait 600 >/dev/null 2>&1; "$emu" micom >/dev/null 2>&1
+        for i in $(seq 1 60); do gx 'pidof UIStateManagerDaemon' | grep -q '[0-9]' && break; sleep 5; done
+        up=0
+        for i in $(seq 1 100); do gx 'pidof AppSettings' | grep -q '[0-9]' && { up=1; break; }; sleep 3; done
+        [ "$up" = 1 ] && break
+        echo "  boot try $try: AppSettings never started (emulator boot flake?), rebooting"
+    done
+    [ "$up" = 1 ] || echo "  boot: AppSettings never started in 3 tries"
+    if [ -n "${1:-}" ]; then   # a card with a newer version in the slot at boot: UISM asks; answer Cancel
+        answer_popup cancel "$(gx "head -n $LOGBASE /log_data/log/log.log | grep -a -c 'ShowPopupWithButtons 1 41'" | tr -dc 0-9)" 25 \
+            && echo "       (UISM's update popup at boot answered: Cancel)"
+    fi
+    for i in $(seq 1 20); do boot_log | grep -q 'Launch SETTING' && break; sleep 3; done
+    if [ -z "$WEBPID" ] || ! kill -0 "$WEBPID" 2>/dev/null; then
+        "$emu" web --port "$WEB_PORT" > "$EV/web.txt" 2>&1 & WEBPID=$!
+        sleep 3
+    fi
+}
+boot_log() {   # this boot's lines of log.log: after LOGBASE, from the last "Launch MOSTMANAGER"
+    # (syslogd sometimes misses the start of a boot, SHIMS 5.3: then everything after LOGBASE)
+    gx "awk -v b=$LOGBASE 'NR>b {l[NR]=\$0; if (/Launch MOSTMANAGER/) n=NR} END{if(!n) n=b+1; for(i=n;i<=NR;i++) if (i in l) print l[i]}' /log_data/log/log.log | grep -a -E '(Launch|Register) [A-Z_-]+ |OnXMDataAppFinished|AbnormalTermination|Forcibly' | grep -v MOSTDriver" 40
+}
+factory_same() {   # all seven targets are the factory files
+    local got
+    got=$(gx "sha256sum $TARGETS" 40)
+    [ "$(printf '%s\n' "$got" | sort)" = "$(printf '%s\n' "$FACT" | sort)" ]
+}
+# UISM shows its own "If you press 'OK', the update will start" popup when a card with a newer version is
+# inserted (or present at boot): OK runs the card the factory way (UISM: OnHandleUpgrade, Launch UPGRADE).
+POPUP_OK_X=1038; POPUP_OK_Y=290; POPUP_CANCEL_X=1038; POPUP_CANCEL_Y=424
+popup_shows() {   # how many update popups ("ShowPopupWithButtons 1 41") log.log holds so far
+    local n; n=$(gx "grep -a -c 'ShowPopupWithButtons 1 41' /log_data/log/log.log" | tr -dc 0-9); echo "${n:-0}"
+}
+answer_popup() {   # <ok|cancel> <popup count before> [wait s]: wait for a NEW update popup, then tap OK or
+    # Cancel; 1 if none appeared (never tap blindly: Cancel's spot is near the Settings tile)
+    local i n=0
+    for i in $(seq 1 "${3:-15}"); do n=$(popup_shows); [ "$n" -gt "$2" ] && break; sleep 1; done
+    [ "$n" -gt "$2" ] || return 1
+    sleep 1
+    if [ "$1" = ok ]; then tap $POPUP_OK_X $POPUP_OK_Y; else tap $POPUP_CANCEL_X $POPUP_CANCEL_Y; fi
+    sleep 2; return 0
+}
+insert() {   # <dir> [ok]: insert the card; answer UISM's popup with Cancel (default) or OK (run it via UISM)
+    local p0; p0=$(popup_shows)
+    "$emu" sd eject >/dev/null 2>&1; sleep 3; "$emu" sd insert "$1" >/dev/null 2>&1
+    if [ "${2:-}" = ok ]; then answer_popup ok "$p0" 20 || { echo "       no update popup after the insert"; return 1; }
+    else answer_popup cancel "$p0" 15 || true; fi
+    gx '[ -d /navi/g80apps ] && echo Y' | grep -q Y || return 1
+    return 0
+}
+R=""
+launch() {   # <env...>: run the card as UISM does (root, /tmp copy), wait for the guide to end
+    # (NOWAIT=1: return at once; call launch_wait later. One g80emu exec at a time: it is serial)
+    gx "rm -f /tmp/g80cp_e2e.out; cp /navi/AppUpgrade /tmp/AppUpgrade; chmod 755 /tmp/AppUpgrade
+        export DISPLAY=:0 XAUTHORITY=/home/meego/.Xauthority G80CP_TIME_SCALE=$SCALE $*
+        nohup /tmp/AppUpgrade -SD > /tmp/g80cp_e2e.out 2>&1 &
+        echo started" >/dev/null
+    T0=$(now)
+    [ "${NOWAIT:-}" = 1 ] || launch_wait
+}
+launch_wait() {
+    local lim=${LAUNCH_LIMIT:-420} i
+    sleep 5
+    for i in $(seq 1 $((lim / 3))); do
+        # the guide removes its pid file last, the installer its lock (pgrep -f would match this exec)
+        gx '[ -f /tmp/g80cp_guide.pid ] || [ -L /tmp/g80cp.lock ] || echo DONE' 10 | grep -q DONE && break
+        sleep 3
+    done
+    T_RUN=$(( $(now) - T0 ))
+    R=$(gx 'ls -dt /navi/g80probe/*_* /log_data/g80probe/*_* /tmp/g80probe/*_* 2>/dev/null | head -1')
+}
+code() { gx "cat $R/RESULT_CODE 2>/dev/null"; }
+boot_id() { gx 'cat /proc/sys/kernel/random/boot_id' 10 | grep -E '^[0-9a-f-]{36}$'; }
+new_boot() {   # <old boot id>: wait (up to 300 s) for a boot id other than <old>; 0 = with AppSettings running,
+    # 2 = new boot but AppSettings never started (the emulator boot flake, apps/STATUS.md), 1 = no new boot
+    local i b s=1
+    for i in $(seq 1 60); do
+        b=$(boot_id)
+        if [ -n "$b" ] && [ "$b" != "$1" ]; then
+            s=2; gx 'pidof AppSettings' | grep -q '[0-9]' && return 0
+        fi
+        sleep 5
+    done
+    return $s
+}
+pull_report() {   # <name>
+    mkdir -p "$EV/$1"
+    for f in REPORT.txt RESULT RESULT_CODE guide.txt selftest_AppXMData.g80new.txt; do "$emu" pull "$R/$f" "$EV/$1/$f" >/dev/null 2>&1; done
+    "$emu" pull /usr_data/g80/log/shell.log "$EV/$1/shell.log" >/dev/null 2>&1
+    "$emu" pull /usr_data/g80/log/launcher.log "$EV/$1/launcher.log" >/dev/null 2>&1
+    gx '/bin/ps -eo pid,ppid,user,args 2>/dev/null || ps' > "$EV/$1/ps.txt"
+    boot_log > "$EV/$1/boot_log.txt"
+}
+app25_exe() { gx 'for p in $(pgrep -f AppXMData); do echo "$p $(readlink /proc/$p/exe)"; done'; }
+shell_lines() { local n; n=$(gx "cat /usr_data/g80/log/shell.log 2>/dev/null | wc -l" | tr -dc 0-9); echo "${n:-0}"; }
+shell_since() { gx "tail -n +$(($1 + 1)) /usr_data/g80/log/shell.log 2>/dev/null"; }
+
+# start_tap <answer index>: wait for the install card's start screen (x15_ask prints where each button
+# landed) and tap button 0 (Install Apps launcher) or 1 (Cancel)
+start_tap() {
+    local i line x y w h
+    for i in $(seq 1 90); do
+        line=$(gx "grep -h '^button $1 ' /tmp/g80cp_guide_*/ask_out.txt 2>/dev/null | tail -1" 10)
+        [ -n "$line" ] && break; sleep 1
+    done
+    [ -n "$line" ] || return 1
+    set -- $line; x=$4; y=$5; w=$6; h=$7
+    sleep 1; shot start_screen
+    sleep 1; tap $((x + w / 2)) $((y + h / 2)); echo "       tapped '$3' at $((x + w / 2)),$((y + h / 2))"
+    return 0
+}
+# card_state: what the card in the slot says about itself (STATE + the root package files' hashes)
+card_state() { gx 'awk "\$1==\"state\"" /navi/g80apps/.installer/STATE; cd /navi && sha256sum AppUpgrade .lge.upgrade.xml '"$VER"' 2>/dev/null'; }
+oem_at_root() { [ "$(gx "cd /navi && sha256sum AppUpgrade .lge.upgrade.xml $VER 2>/dev/null")" = "$OEMSHA" ]; }
+armed_in_slot() { gx 'head -c 300 /navi/AppUpgrade | grep -c "G80 Apps: checked installer"; awk "\$1==\"state\" {print \$2}" /navi/g80apps/.installer/STATE' | tr '\n' ' ' | grep -q '^1 armed'; }
+navi_opts() { gx "awk '\$2==\"/navi\" {print \$4}' /proc/mounts | tail -1"; }
+llog_since() { gx "tail -n +$(($1 + 1)) /usr_data/g80/log/launcher.log 2>/dev/null"; }
+llog_lines() { local n; n=$(gx "cat /usr_data/g80/log/launcher.log 2>/dev/null | wc -l" | tr -dc 0-9); echo "${n:-0}"; }
+
+# ---------------------------------------------------------------- E0 preflight
+echo "== E0 preflight (instance $G80_INSTANCE, overlay $OVL)"
+perf_begin
+"$emu" stop >/dev/null 2>&1
+if [ -n "$REVERT" ]; then
+    "$emu" snap "$OVL" --revert "$REVERT" >/dev/null || { echo "revert $REVERT failed"; exit 1; }
+elif "$emu" snap "$OVL" --list 2>/dev/null | grep -q 'pre-apps'; then
+    "$emu" snap "$OVL" --revert pre-apps >/dev/null || { echo "revert pre-apps failed"; exit 1; }
+else
+    "$emu" snap "$OVL" pre-apps >/dev/null && echo "  snapshot pre-apps taken"
+fi
+boot "$CARD" || { echo "boot failed"; exit 1; }
+gx 'pidof UIStateManagerDaemon' | grep -q '[0-9]' && ok "UISM running" || { bad "UISM never started"; exit 1; }
+boot_log | grep -q 'Register XMDATA' && ok "factory app 25 registered at boot" || bad "no Register XMDATA this boot" "$(boot_log)"
+factory_same && ok "the seven target files are factory" || { bad "targets are not factory (revert the overlay)" "$(gx "sha256sum $TARGETS")"; exit 1; }
+# an unpatched DIS: the snapshot may hold /usr_data/g80 from an older run (the old restore card leaves it in
+# place); a factory unit has none
+if gx '[ -e /usr_data/g80 ] && echo Y' | grep -q Y; then
+    gx 'rm -rf /usr_data/g80; if [ -e /app/g80cp ]; then mount -n -o remount,rw /; rm -rf /app/g80cp; sync; mount -n -o remount,ro /; fi; sync' 30 >/dev/null
+    echo "       removed a stale /usr_data/g80 (and /app/g80cp) left in the snapshot by an older run"
+fi
+gx '[ -e /usr_data/g80 ] || [ -e /app/g80cp ] || echo Y' | grep -q Y && ok "unpatched DIS: no /usr_data/g80, no /app/g80cp" || bad "stale Apps state on the unit"
+armed_in_slot && ok "the armed cartridge is in the SD slot" || { bad "card not armed at /navi" "$(card_state)"; exit 1; }
+gx 'cat /proc/mounts' > "$EV/E0_mounts.txt"; echo "       /navi options: $(navi_opts)"
+shot E0_home
+
+perf_end E0
+for S in $SCEN; do
+    echo "== $S"
+    perf_begin
+    case $S in
+    E1)
+        insert "$CARD" || bad "insert the card"
+        before=$(gx "sha256sum $TARGETS; ls -la /usr_data/g80 2>&1" 40)
+        launch G80CP_ACTION=check G80CP_NOGUIDE=1; pull_report E1
+        [ "$(code)" = check_ok ] && ok "check: CHECK ONLY ($T_RUN s)" || bad "check result '$(code)'" "$(gx "tail -20 $R/REPORT.txt")"
+        [ "$before" = "$(gx "sha256sum $TARGETS; ls -la /usr_data/g80 2>&1" 40)" ] && ok "nothing changed" || bad "something changed"
+        armed_in_slot && ok "card still armed" || bad "card not armed after a check" "$(card_state)" ;;
+    E2)
+        insert "$CARD" || bad "insert the card"
+        before=$(gx "sha256sum $TARGETS; ls -la /usr_data/g80 2>&1" 40)
+        launch      # the guide; nobody taps the start screen
+        G2=$(gx 'ls -dt /navi/g80probe/cancel_* 2>/dev/null | head -1')
+        [ -n "$G2" ] && ok "cancelled run left its guide.txt on the card ($G2)" || bad "no cancel_* report folder" "$(gx 'ls /navi/g80probe')"
+        "$emu" pull "$G2/guide.txt" "$EV/E2_guide.txt" >/dev/null 2>&1
+        grep -q "'code': 'cancelled'" "$EV/E2_guide.txt" 2>/dev/null && grep -q '^i_cancelled timeout' "$EV/E2_guide.txt" \
+            && ok "start screen unanswered -> Canceled - nothing was changed, ended by itself ($T_RUN s)" || bad "guide.txt" "$(head -14 "$EV/E2_guide.txt" 2>/dev/null)"
+        gx 'ls -d /navi/g80probe/install_* 2>/dev/null' | grep -q . && bad "the installer ran" || ok "the installer never ran"
+        [ "$before" = "$(gx "sha256sum $TARGETS; ls -la /usr_data/g80 2>&1" 40)" ] && ok "nothing changed" || bad "something changed"
+        armed_in_slot && ok "card still armed (Update is offered again)" || bad "card not armed" "$(card_state)" ;;
+    E3)
+        n0=$(gx 'wc -l < /log_data/log/log.log' | tr -d ' ')
+        B0=$(boot_id); m0=$(wc -l < "$MICOM_LOG" 2>/dev/null || echo 0)
+        # the owner's way: insert, UISM asks, OK -> UISM runs the card -> start screen -> Install
+        insert "$CARD" ok || bad "insert + OK on UISM's popup"
+        T0=$(now)
+        start_tap 0 && ok "start screen shown, tapped Install Apps launcher" || bad "no start screen" "$(gx 'cat /tmp/g80cp_guide_*/ask_out.txt')"
+        sleep 3; shot E3_progress
+        LAUNCH_LIMIT=600 launch_wait
+        # the guide restarts the unit after its closing line (spec 70 section 4.4): wait for the new boot
+        new_boot "$B0"; nb=$?
+        case $nb in
+            0) ok "unit restarted (new boot id, AppSettings up) $(( $(now) - T0 )) s after the tap" ;;
+            2) ok "unit restarted (new boot id)"
+               echo "       AppSettings never started after the reset: emulator boot flake (apps/STATUS.md); rebooting as boot() does"
+               boot "$CARD" ;;
+            *) bad "no restart" "$(tail -n +$((m0 + 1)) "$MICOM_LOG" | grep -E '0164|Reset')" ;;
+        esac
+        tail -n +$((m0 + 1)) "$MICOM_LOG" | grep -q 'HW Peripheral Reset: VM reset' \
+            && ok "reset asked the factory way: MICOM 0164 (LgeDBus_ResetHWPeripheral)" || bad "no 0164 in the MICOM log"
+        sleep 10; shot E3_home_after_restart
+        R=$(gx 'ls -dt /navi/g80probe/install_* 2>/dev/null | head -1')
+        pull_report E3; "$emu" pull "$R/restart.txt" "$EV/E3/restart.txt" >/dev/null 2>&1
+        gx "tail -n +$((n0 + 1)) /log_data/log/log.log | grep -a -c 'Launch UPGRADE'" | grep -q '^[1-9]' \
+            && ok "UISM ran the card (OK on its popup -> Launch UPGRADE)" || bad "no Launch UPGRADE"
+        fin=$(gx "tail -n +$((n0 + 1)) /log_data/log/log.log | grep -a 'OnUpgradeAppFinished' | tail -1")
+        { [ -z "$fin" ] || printf '%s' "$fin" | grep -q 'exitCode=0'; } \
+            && ok "UISM: upgrade app ran until the reset (${fin:+exitCode=0}${fin:-no OnUpgradeAppFinished})" || bad "upgrade app exit" "$fin"
+        [ "$(code)" = installed ] && ok "install: INSTALLED, ended by itself after $T_RUN s" || bad "install result '$(code)'" "$(gx "tail -40 $R/REPORT.txt")"
+        gx "tail -n +$((n0 + 1)) /log_data/log/log.log | grep -a -c 'Launch XMDATA'" | grep -q '^[1-9]' \
+            && ok "UISM relaunched app 25 itself" || bad "no relaunch by UISM" "$(gx "sed -n '/Live swap/,\$p' $R/REPORT.txt")"
+        gx "grep -q 'registered with UISM' $R/REPORT.txt && echo Y" | grep -q Y && ok "shell registered without a restart" || bad "no registration"
+        app25_exe | grep -q '/app/bin/AppXMData$' && ok "app 25 runs /app/bin/AppXMData" || bad "app 25 process" "$(app25_exe)"
+        gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher running" || bad "launcher not running" "$(gx 'tail -20 /usr_data/g80/log/shell.log')"
+        gx '[ -d /usr_data/g80/apps ] && echo Y' | grep -q Y && bad "apps on the DIS" || ok "no apps on the DIS (/usr_data/g80/apps absent)"
+        oem_at_root && ok "card DISARMED: AppUpgrade, .lge.upgrade.xml, .ver at its root are the OEM card's own, byte for byte" || bad "card root after the disarm" "$(card_state)"
+        gx "grep -q '^state disarmed' /navi/g80apps/.installer/STATE && head -c 300 /navi/g80apps/.installer/armed/AppUpgrade | grep -q 'G80 Apps: checked installer' && echo Y" | grep -q Y \
+            && ok "STATE disarmed, our installer kept in armed/" || bad "STATE / armed" "$(gx 'cat /navi/g80apps/.installer/STATE; ls -la /navi/g80apps/.installer/armed')"
+        gx "[ -s $R/RESTART ] && grep -q '^final timeout' $R/restart.txt && grep -q '^restart requested' $R/restart.txt && echo Y" | grep -q Y \
+            && ok "guide: closing line shown, then restart.txt written before the reset" || bad "restart.txt" "$(gx "ls $R; head -14 $R/restart.txt")"
+        gx "[ -e $R/guide.txt ] && echo Y" | grep -q Y && bad "guide.txt written: the guide outlived the reset" "$(gx "cat $R/guide.txt | head -5")" \
+            || ok "no guide.txt: the guide did not outlive the reset"
+        # D7: the disarmed card offers no update (factory version); UISM's lines after the insert are kept
+        p0=$(popup_shows); u0=$(gx 'wc -l < /log_data/log/log.log' | tr -d ' ')
+        "$emu" sd eject >/dev/null 2>&1; sleep 3; "$emu" sd insert "$CARD" >/dev/null 2>&1; sleep 20
+        [ "$(popup_shows)" = "$p0" ] && ok "D7: re-inserted disarmed card: no update popup" || bad "D7: UISM still offers an update"
+        gx "tail -n +$((u0 + 1)) /log_data/log/log.log | grep -a -i -E 'upgrade|version|\\.ver|checksum' | head -60" > "$EV/E3_D7_uism.txt"
+        echo "       UISM lines after the re-insert: $EV/E3_D7_uism.txt ($(wc -l < "$EV/E3_D7_uism.txt" | tr -d ' ') lines)"
+        # the tile -> launcher grid with Durak from the card
+        s0=$(shell_lines)
+        key ccp_home; sleep 3; tile_tap; sleep 2
+        shell_since "$s0" | grep -q 'FG response sent' && ok "tile tap -> Apps in front" || bad "no FG" "$(shell_since "$s0")"
+        for n in "CarPlay" "20 Questions" "Durak"; do
+            i=$(tile_index "$(tile_id "$n")")
+            [ -n "$i" ] && ok "launcher lists $n from the card (tile $i)" || bad "$n not listed" "$(gx 'tail -20 /usr_data/g80/log/launcher.log')"
+        done
+        shot E3_grid ;;
+    E4)
+        # the other apps on the card open by their tile name and close again (before Durak: /navi must be
+        # read-only again once the last app closed)
+        for n in "20 Questions"; do
+            open_tile "$n" && gx "kill -0 $OPEN_PID 2>/dev/null && echo Y" | grep -q Y \
+                && ok "$n opens from its tile ($OPEN_ID, pid $OPEN_PID)" || bad "$n did not open" "$OPEN_WHY"
+            shot "E4_$OPEN_ID"
+            [ -n "$OPEN_PID" ] || continue
+            key ccp_back; sleep 4   # 20 Questions: BACK on its title = back-unhandled; CarPlay: BACK parks it
+            for i in 1 2 3; do gx "kill -0 $OPEN_PID 2>/dev/null && echo Y" | grep -q Y || break; gx "kill $OPEN_PID" >/dev/null; sleep 3; done
+            gx "kill -0 $OPEN_PID 2>/dev/null && echo Y" | grep -q Y && bad "$n still running" || ok "$n closed"
+        done
+        # CarPlay (spec 30 section 5.2, launcher 1.4.0/1.5.0): fullscreen; the CCP MENU key opens the launcher's menu
+        # over it (Back to CarPlay / Minimize / Clear navi arrow / Stop CarPlay), all through UISM's real key path
+        if open_tile CarPlay; then
+            ok "CarPlay opens from its tile ($OPEN_ID, pid $OPEN_PID)"
+            cpid=$OPEN_PID; sleep 3
+            es=$(gx 'grep "engine start" /navi/Documents/carplay/carplay.log | tail -1')
+            echo "$es" | grep -q ' 1280x720,' && ok "CarPlay got the whole screen (window 1280x720)" || bad "CarPlay window size" "$es"
+            shot E4_carplay
+            l0=$(llog_lines); key ccp_menu; sleep 2
+            llog_since "$l0" | grep -q "menu carplay: open" && ok "MENU opens the launcher's menu over CarPlay" \
+                || bad "MENU did not open the menu" "$(llog_since "$l0" | tail -5)"
+            shot E4_carplay_menu
+            key ccp_menu; sleep 2
+            llog_since "$l0" | grep -q "menu carplay: back (menu)" && ok "MENU again: back to CarPlay" \
+                || bad "MENU again" "$(llog_since "$l0" | tail -5)"
+            shot E4_carplay_back
+            l0=$(llog_lines); key ccp_menu; sleep 2; jog 1; sleep 1; key ccp_push; sleep 2
+            llog_since "$l0" | grep -q "park carplay: menu" && ok "Minimize parks CarPlay (the grid shows)" \
+                || bad "Minimize" "$(llog_since "$l0" | tail -5)"
+            shot E4_carplay_minimized
+            l0=$(llog_lines); idx=$(tile_index carplay)
+            jog -12; sleep 1; [ "${idx:-0}" -gt 0 ] && { jog "$idx"; sleep 1; }; key ccp_push; sleep 2
+            llog_since "$l0" | grep -q "unpark carplay: tile" && ok "the tile brings CarPlay back" \
+                || bad "unpark" "$(llog_since "$l0" | tail -5)"
+            # launcher 1.5.0: CarPlay's own item "Clear navi arrow" (app.json menu_item) -> "menu hud-clear" to the
+            # app -> engine (docs/43 section 4.1k); then back to CarPlay. No phone here: the engine logs the ask.
+            l0=$(llog_lines); c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_menu; sleep 2; jog 2; sleep 1
+            shot E4_carplay_menu_clear; key ccp_push; sleep 3
+            llog_since "$l0" | grep -q "menu carplay: item hud-clear" && llog_since "$l0" | grep -q "menu carplay: back (item)" \
+                && ok "Clear navi arrow: the item reaches CarPlay and the menu goes back to it" || bad "Clear navi arrow" "$(llog_since "$l0" | tail -5)"
+            gx "tail -n +$((${c0:-0} + 1)) /navi/Documents/carplay/carplay.log" | grep -q "hud clear asked" \
+                && ok "Clear navi arrow reached the engine (carplay.log)" || bad "engine did not log the clear" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log')"
+            l0=$(llog_lines); key ccp_menu; sleep 2; jog 3; sleep 1; shot E4_carplay_menu_stop; key ccp_push; sleep 6
+            llog_since "$l0" | grep -q "menu carplay: close" && ok "Stop CarPlay closes it" \
+                || bad "Stop CarPlay" "$(llog_since "$l0" | tail -5)"
+            for i in 1 2 3; do gx "kill -0 $cpid 2>/dev/null && echo Y" | grep -q Y || break; sleep 3; done
+            gx "kill -0 $cpid 2>/dev/null && echo Y" | grep -q Y && bad "CarPlay still running after Stop CarPlay" || ok "CarPlay closed"
+        else
+            bad "CarPlay did not open" "$OPEN_WHY"
+        fi
+        sleep 3
+        l0=$(llog_lines)
+        open_tile Durak || bad "Durak tile" "$OPEN_WHY"
+        llog_since "$l0" | grep -q 'mount remount,rw /navi: ok' && ok "launcher remounted /navi rw (sudo mount as meego) before Durak" || bad "remount rw" "$(llog_since "$l0")"
+        [ "$(navi_opts | cut -d, -f1)" = rw ] && ok "/navi rw while Durak runs" || bad "/navi options $(navi_opts)"
+        dp=$(gx 'pidof durak'); [ -n "$dp" ] && ok "Durak running (pid $dp)" || bad "Durak not running" "$(llog_since "$l0")"
+        gx "readlink /proc/$dp/cwd; tr '\\0' '\\n' < /proc/$dp/environ | grep -E '^(G80_DATA_DIR|HOME|TMPDIR)='" > "$EV/E4_durak_env.txt"
+        grep -q '^/navi/g80apps/durak$' "$EV/E4_durak_env.txt" && grep -q '^G80_DATA_DIR=/navi/Documents/durak$' "$EV/E4_durak_env.txt" \
+            && ok "Durak runs from /navi/g80apps/durak, data in /navi/Documents/durak" || bad "Durak env" "$(cat "$EV/E4_durak_env.txt")"
+        shot E4_durak
+        key ccp_back; sleep 2; key ccp_back; sleep 8
+        gx 'pidof durak' | grep -q '[0-9]' && bad "Durak still running after BACK BACK" || ok "Durak closed"
+        [ "$(navi_opts | cut -d, -f1)" = ro ] && ok "/navi read-only again after the last app closed" || bad "/navi options $(navi_opts)" "$(llog_since "$l0")"
+        gx 'ls /navi/Documents/durak/' > "$EV/E4_documents.txt"
+        grep -q 'game.txt\|save.txt' "$EV/E4_documents.txt" && ok "Durak saved to the card: $(tr '\n' ' ' < "$EV/E4_documents.txt")" || bad "no save on the card" "$(cat "$EV/E4_documents.txt")"
+        gx 'ls /usr_data/g80/log/app-durak* /usr_data/g80/apps 2>/dev/null' | grep -q . && bad "app files on the DIS" || ok "nothing of Durak on the DIS"
+        # pulled mid-game
+        l0=$(llog_lines)
+        open_tile Durak || bad "Durak tile" "$OPEN_WHY"
+        gx 'pidof durak' | grep -q '[0-9]' || bad "Durak did not open again"
+        "$emu" sd eject >/dev/null 2>&1; sleep 6
+        gx 'cat /proc/mounts' > "$EV/E4_mounts_pulled.txt"
+        grep -q ' /navi ' "$EV/E4_mounts_pulled.txt" && echo "       NOTE /navi is still in /proc/mounts after the eject"
+        gx 'pidof durak' | grep -q '[0-9]' && bad "Durak still running after the card was pulled" "$(llog_since "$l0")" || ok "card pulled: Durak gone"
+        llog_since "$l0" | grep -q 'medium /navi is gone' && ok "launcher saw the card leave" || bad "launcher did not notice" "$(llog_since "$l0")"
+        gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher alive" || bad "launcher died"
+        shot E4_pulled
+        key ccp_push; sleep 3; shot E4_settings_nocard
+        key ccp_back; sleep 2
+        l0=$(llog_lines)
+        "$emu" sd insert "$CARD" >/dev/null 2>&1; sleep 15
+        llog_since "$l0" | grep -q 'scan:.*durak' && ok "card back: Durak listed again" || bad "not listed after re-insert" "$(llog_since "$l0")"
+        open_tile Durak || bad "Durak tile" "$OPEN_WHY"
+        gx 'pidof durak' | grep -q '[0-9]' && ok "Durak opens again from the re-inserted card" || bad "Durak did not open" "$(llog_since "$l0")"
+        gx 'ls /navi/Documents/durak/' | grep -q 'game.txt\|save.txt' && ok "its save is still on the card" || bad "save gone"
+        shot E4_resumed
+        key ccp_back; sleep 2; key ccp_back; sleep 4 ;;
+    E5)
+        # start from the grid: a resumed Durak game answers BACK with its menu (and BACK again resumes play),
+        # so end whatever app is still open; the launcher reaps it and shows the grid
+        for i in 1 2 3; do gx 'pidof durak' | grep -q '[0-9]' || break; gx 'pkill -x durak' >/dev/null; sleep 3; done
+        l0=$(llog_lines)
+        "$emu" usb plug "$work/usb.img" >/dev/null 2>&1; sleep 15
+        gx 'cat /proc/mounts' > "$EV/E5_mounts_usb.txt"
+        um=$(gx "awk '\$2 ~ /^\\/rw_data\\/media\\// {print \$2, \$4}' /proc/mounts | tail -1")
+        echo "       USB stick mounted: ${um:-?} (spec 70 section 3)"
+        [ -n "$um" ] && ok "stick mounted under /rw_data/media" || bad "stick not mounted" "$(cat "$EV/E5_mounts_usb.txt")"
+        llog_since "$l0" | grep -q 'scan:.*durakusb' && ok "launcher lists the stick's app" || bad "stick app not listed" "$(llog_since "$l0")"
+        open_tile "Durak USB" || bad "Durak USB tile" "$OPEN_WHY"
+        llog_since "$l0" | grep -q 'open durakusb from /rw_data/media/' && gx 'pidof durak' | grep -q '[0-9]' \
+            && ok "the stick's own app (durakusb) runs from the stick" || bad "stick app did not start" "$(llog_since "$l0")"
+        gx "ls -d ${um%% *}/Documents/durakusb 2>/dev/null" | grep -q durakusb && ok "its Documents/ is on the stick" || bad "no Documents on the stick"
+        shot E5_usb_app
+        key ccp_back; sleep 2; key ccp_back; sleep 3
+        "$emu" usb unplug >/dev/null 2>&1; sleep 5 ;;
+    E6)
+        p0=$(popup_shows)
+        boot "$CARD" || bad "reboot"
+        bl=$(boot_log); printf '%s\n' "$bl" > "$EV/E6_boot_log.txt"
+        printf '%s\n' "$bl" | grep -q 'Register XMDATA' && ok "Register XMDATA after reboot" || bad "no Register XMDATA" "$bl"
+        printf '%s\n' "$bl" | awk '/Register XMDATA/{r=1} /Launch SETTING/{if (r) s=1} END{exit !s}' && ok "Settings launched after the shell registered" || bad "Settings not launched after XMDATA" "$bl"
+        gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher up" || bad "launcher not up"
+        [ -n "$(tile_index "$(tile_id Durak)")" ] && ok "Durak listed from the disarmed card" || bad "Durak not listed"
+        [ "$(popup_shows)" = "$p0" ] && ok "D7: no update popup at boot with the disarmed card" || bad "update popup at boot" ;;
+    E7)
+        gx 'rm -f /usr_data/g80/disabled.auto'
+        for k in 1 2 3; do
+            p=""
+            for i in $(seq 1 40); do p=$(gx 'pidof g80launcher'); [ -n "$p" ] && break; sleep 1; done
+            [ -n "$p" ] && gx "kill -9 $p" >/dev/null && echo "       killed launcher $p ($k)"
+        done
+        sleep 4
+        gx '[ -f /usr_data/g80/disabled.auto ] && cat /usr_data/g80/disabled.auto' | grep -q '[0-9]' && ok "3 deaths -> disabled.auto written" || bad "no disabled.auto" "$(gx 'tail -20 /usr_data/g80/log/shell.log')"
+        sleep 35
+        gx 'pidof g80launcher' | grep -q '[0-9]' && bad "a 4th launcher was started" || ok "no 4th launcher start"
+        s0=$(shell_lines); key ccp_home; sleep 3; tile_tap
+        shell_since "$s0" | grep -q 'FG response sent' && ok "shell still answers FG" || bad "no FG response" "$(shell_since "$s0")"
+        shot E7_unavailable
+        key ccp_back; sleep 2
+        boot "$CARD" || bad "reboot"
+        gx '[ -f /usr_data/g80/disabled.auto.last ] && [ ! -f /usr_data/g80/disabled.auto ] && echo Y' | grep -q Y && ok "reboot: disabled.auto kept as .last only" || bad "marker after reboot" "$(gx 'ls -la /usr_data/g80')"
+        gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher back after the reboot" || bad "launcher not back" ;;
+    E8)
+        insert "$work/stock.img" || bad "insert the card armed for stock"
+        launch G80CP_NOGUIDE=1; pull_report E8
+        [ "$(code)" = apps_off ] && ok "stock: apps_off" || bad "stock result '$(code)'" "$(gx "tail -20 $R/REPORT.txt")"
+        gx '[ -f /usr_data/g80/disabled.once ] && echo Y' | grep -q Y && ok "disabled.once written" || bad "no disabled.once"
+        oem_at_root && gx '[ -f /navi/g80cp_off ] && echo Y' | grep -q Y && ok "card disarmed, g80cp_off stays" || bad "card after stock" "$(card_state)"
+        boot "$work/stock.img" || bad "reboot with the stock card"
+        app25_exe | grep -q '/app/g80cp/backup/_app_bin_AppXMData' && ok "factory app runs from the backup path" || bad "app 25 exe" "$(app25_exe)"
+        boot_log | grep -q 'Register XMDATA' && ok "Register XMDATA (factory binary)" || bad "no Register XMDATA" "$(boot_log)"
+        shot E8_factory_home
+        boot || bad "reboot without a card"
+        app25_exe | grep -q '/app/bin/AppXMData$' && gx 'pidof g80launcher' | grep -q '[0-9]' && ok "without the card: the shell and launcher again" || bad "after the stock boot" "$(app25_exe; gx 'ls -la /usr_data/g80')" ;;
+    E9)
+        insert "$work/restore.img" || bad "insert the card armed for restore"
+        n0=$(gx 'wc -l < /log_data/log/log.log' | tr -d ' ')
+        launch G80CP_NOGUIDE=1; pull_report E9
+        [ "$(code)" = restored ] && ok "restore: RESTORED (live swap)" || bad "restore result '$(code)'" "$(gx "tail -40 $R/REPORT.txt")"
+        factory_same && ok "factory hashes back" || bad "targets not factory" "$(gx "sha256sum $TARGETS")"
+        oem_at_root && ok "restore card disarmed: the OEM card's own files at its root" || bad "card after restore" "$(card_state)"
+        gx "tail -n +$((n0 + 1)) /log_data/log/log.log | grep -a -c 'Register XMDATA'" | grep -q '^[1-9]' && ok "factory app registered after the swap" || bad "no Register XMDATA after restore"
+        gx 'pidof g80launcher' | grep -q '[0-9]' && bad "launcher still running after restore" || ok "launcher gone"
+        boot || bad "reboot"
+        boot_log | grep -q 'Register XMDATA' && ok "after reboot: Register XMDATA" || bad "no Register XMDATA" "$(boot_log)"
+        app25_exe | grep -q '/app/bin/AppXMData$' && ok "factory /app/bin/AppXMData running" || bad "app 25" "$(app25_exe)"
+        shot E9_factory ;;
+    E10)
+        factory_same || bad "E10 needs a factory unit (run E9 first)"
+        n7=$(gx 'wc -l < /log_data/log/log.log' | tr -dc 0-9)
+        insert "$work/e10a.img" || bad "insert e10a"
+        launch G80CP_NOGUIDE=1; pull_report E10a
+        [ "$(code)" = nochange ] && ok "damaged payload refused: NO CHANGE" || bad "E10a result '$(code)'"
+        armed_in_slot && ok "refused card stays armed" || bad "card state" "$(card_state)"
+        insert "$work/e10b.img" || bad "insert e10b"
+        launch G80CP_NOGUIDE=1; pull_report E10b
+        [ "$(code)" = selftest_failed ] && ok "broken shell refused by its self-test" || bad "E10b result '$(code)'" "$(gx "tail -30 $R/REPORT.txt")"
+        armed_in_slot && ok "refused card stays armed" || bad "card state" "$(card_state)"
+        factory_same && ok "factory files kept" || bad "targets changed"
+        gx 'ls /app/bin/AppXMData.g80new 2>/dev/null; pgrep -f AppXMData.g80new' | grep -q . && bad "self-test leftovers" || ok "no temp file or self-test process left"
+        gx "tail -n +$((${n7:-0} + 1)) /log_data/log/log.log | grep -a -c 'Launch XMDATA'" | grep -q '^[1-9]' && bad "app 25 was touched" || ok "app 25 not touched" ;;
+    esac
+    uism_check "$S"
+    perf_end "$S"
+done
+
+# the Mac's view of the main card image after everything (what the owner would bring back)
+"$emu" sd eject >/dev/null 2>&1 || true
+case " $SCEN " in *" E3 "*)
+    [ "$(img_sha "$CARD")" = "$OEMSHA" ] && ok "Mac reads the main card image: OEM package files at its root, byte for byte" || bad "card image root on the Mac" "$(img_sha "$CARD")" ;;
+esac
+
+echo
+echo "performance ($PERF):"; sed 's/^/  /' "$PERF"
+[ $HANGS = 0 ] || echo "UISM hangs: $HANGS (OEM deadlock, the MICOM watchdog reset the unit; evidence *_uism_hang.txt)"
+echo "apps emulator_e2e $([ $FAIL = 0 ] && echo PASS || echo FAIL) ($PASS passed, $FAIL failed, $HANGS UISM hangs); evidence in $EV"
+[ $FAIL = 0 ]

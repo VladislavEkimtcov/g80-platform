@@ -1,0 +1,20 @@
+# Evidence list for the Apps installer (apps/install/AppUpgrade), spec 60.
+#
+# A head unit is only modified if its software version, build date and kernel are listed under
+# SUPPORTED, and each file to be replaced has exactly the FACTORY sha256 recorded for that version.
+# Add lines only from a "check" card REPORT.txt of that unit or from that version's unpacked
+# factory update package. apps/tools/make_cards.sh re-verifies every FACTORY line against
+# $G80_FW_DIR/rootfs before it builds a card.
+#
+# SUPPORTED <software version> <build date> <kernel release>
+# FACTORY   <path> <sha256> <software version>
+
+# 2017 G80 (DH) 9.2" USA, package 2017_G80_9_2_in_touch_USA (docs/29 section 4, unpacked rootfs).
+SUPPORTED DH.USA.SOP.10.031 2023-07-12 2.6.37.6.10.8.DHAVN.7.65-1.1
+FACTORY /app/bin/AppXMData 6fd88ebdf94caade1007dbca854700dd24cc2e86b78ec3705806bbcf0833a774 DH.USA.SOP.10.031
+FACTORY /app/share/AppHomeMenu/localization/DHAVN_AppHomeScreen_en.qm 4062af82cba59bfa3d12265ad99a6ebeebcfa66fcc140a5e9da644104751bd60 DH.USA.SOP.10.031
+FACTORY /app/share/AppHomeMenu/localization/DHAVN_AppHomeScreen_es-na.qm a9702b4cb3002389b7321442c42b980afb736a1bbe25a828deaddf9930a7309d DH.USA.SOP.10.031
+FACTORY /app/share/AppHomeMenu/localization/DHAVN_AppHomeScreen_fr-na.qm c8ed077f3fef2066a98a5d4ec8a821ab5b4fb2df04ef87cfcdfbb3e5db3a0ec5 DH.USA.SOP.10.031
+FACTORY /app/share/images/AppHome/main/ico_home_180_sxmdata_n.png 871d28a84ad9fe7094fee3202c2e760b44548b8da4b04451af4fe640ec51032c DH.USA.SOP.10.031
+FACTORY /app/share/images/AppHome/main/ico_home_180_sxmdata_f.png e2f0e332d38dc31644c310db142625488d7e10ad532d5962f24d49e6b808484e DH.USA.SOP.10.031
+FACTORY /app/share/images/AppHome/main/ico_home_180_sxmdata_p.png 969aa5e014f3b06984b1347e84161b35696476c5a7de67162bd128653d48409a DH.USA.SOP.10.031

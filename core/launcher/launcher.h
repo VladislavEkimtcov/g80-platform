@@ -1,0 +1,343 @@
+/* launcher.h — internal declarations shared by the g80launcher sources (spec apps/specs/30_launcher.md).
+ *
+ * The launcher is single-threaded; all state lives in the one global `G` (launcher.c). Modules:
+ *   shellproto.c  line channels (non-blocking, bounded) + g80shell/1 and key-line parsing
+ *   manifest.c    app.json loading and validation
+ *   media.c       the media roots (SD card, USB sticks), rw while apps run, card pulled (spec 70)
+ *   host.c        spawning, the g80app/1 conversation, closing, reaping
+ *   ui.c          drawing and input on the launcher's own screens
+ *   launcher.c    main, the poll loop, timers, modes, the headless script
+ */
+#ifndef G80_LAUNCHER_H
+#define G80_LAUNCHER_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+#include <poll.h>
+#include <cairo/cairo.h>
+
+#include "win.h"
+
+#define L_VERSION      "1.5.0"
+#define L_W            1280
+#define L_H            720
+#define L_HDR_H        93
+#define L_MAX_APPS     64
+#define L_MAX_PROBLEMS 64
+#define L_PROBLEM_LEN  128
+#define L_MAX_LINE     4096          /* protocol line limit (bytes, without '\n') */
+#define L_OUTBUF_MAX   (64 * 1024)   /* per-channel bounded out-buffer */
+#define L_MAX_CLOSING  8
+#define L_MAX_MEDIA    8
+#define L_MP_LEN       256
+
+/* ---------------------------------------------------------------- line channels (shellproto.c) */
+typedef struct chan {
+    int fd;                          /* -1 = none / closed */
+    char in[L_MAX_LINE + 1];
+    size_t inlen;
+    int discarding;                  /* inside an over-long line: drop bytes up to the next '\n' */
+    char *out;
+    size_t outlen, outcap;
+    int eof;                         /* peer closed or read error */
+} chan;
+
+typedef void (*chan_line_fn)(void *ud, const char *line);
+
+/* Init a channel on fd (set O_NONBLOCK + FD_CLOEXEC). fd may be -1 (inert channel). */
+void chan_init(chan *c, int fd);
+/* Close the fd and free buffers; the channel becomes inert. */
+void chan_close(chan *c);
+/* Read what is available (bounded number of reads), call fn for each complete, validated line.
+ * Returns 0, or -1 on EOF/error (c->eof set). */
+int  chan_read(chan *c, chan_line_fn fn, void *ud);
+/* Queue one line (a '\n' is appended) and try to flush without blocking. Returns 0, or -1 if the line
+ * was dropped (invalid, channel closed, or the 64 KB out-buffer would overflow). */
+int  chan_send(chan *c, const char *line);
+/* Flush queued bytes without blocking; -1 on a write error (peer gone). */
+int  chan_flush(chan *c);
+/* 1 if bytes are queued (poll for POLLOUT). */
+int  chan_pending(const chan *c);
+
+/* A line is valid if it has no control bytes (< 0x20 or 0x7f) and is <= L_MAX_LINE. */
+int  line_valid(const char *s);
+
+/* Key line body "<name> <status> [<n>]" (after "key "). Validates the name (00_common.md table),
+ * status (press/release/long/cancel) and n (|n| <= 1000). Returns 0 or -1. */
+typedef struct keyev {
+    int key;                         /* g80_key */
+    int status;                      /* g80_keystate */
+    int n, has_n;
+} keyev;
+int  parse_key(const char *body, keyev *k);
+/* Canonical "key <name> <status>[ <n>]" into out. */
+void format_key(const keyev *k, char *out, size_t outlen);
+const char *key_status_name(int status);
+
+/* Shell messages (spec 10 §7, S->L). */
+#define EVT_POWER_NORMAL_OFF 801L     /* UISM broadcasts, passed on by the shell (DHAVN_AppFramework_Def.h) */
+#define EVT_POWER_LOGIC_OFF  3211L
+typedef enum { SH_INVALID = 0, SH_HELLO, SH_WID, SH_FG, SH_BG, SH_KEY, SH_LANG, SH_EV, SH_PING, SH_QUIT } sh_kind;
+typedef struct sh_msg {
+    sh_kind kind;
+    unsigned long wid;               /* HELLO, WID */
+    int has_wid;
+    char lang[8];                    /* HELLO, LANG */
+    int fg;                          /* HELLO: -1 if absent */
+    keyev key;                       /* KEY */
+    unsigned long n;                 /* PING */
+    long ev;                         /* EV: the event id */
+} sh_msg;
+/* Parse one S->L line; returns the kind (SH_INVALID for anything malformed or unknown). */
+sh_kind shell_parse(const char *line, sh_msg *m);
+/* Parse an unsigned decimal or 0x hex number fully; 0 on success. */
+int  parse_ulong(const char *s, unsigned long *out);
+/* Parse a signed decimal integer fully within [lo, hi]; 0 on success. */
+int  parse_int(const char *s, long lo, long hi, long *out);
+/* "en" "ru" "fr" "es" or any [a-z]{2}; 0 if valid. */
+int  lang_valid(const char *s);
+
+/* ---------------------------------------------------------------- manifests (manifest.c) */
+#define M_MAX_ARGS 16
+#define M_MAX_ENV  16
+typedef struct manifest {
+    char id[33];
+    char name[41];
+    long version;
+    char exec[256];
+    char args[M_MAX_ARGS][256];
+    int nargs;
+    char icon[256];                  /* "" = built-in glyph */
+    int proto_none;                  /* protocol "none": no fd 3 */
+    int resident;
+    int pinned;
+    int fullscreen;                  /* app.json "fullscreen": the whole 1280x720, no header; MENU = launcher menu */
+    char close_label[124];           /* app.json "close_label": the menu's close item ("" = "Close <name>") */
+    char menu_id[33];                /* app.json "menu_item" {"id","label"}: one app item in the menu ("" = none) */
+    char menu_label[124];
+    int min_free_mb;
+    long order;
+    char env_k[M_MAX_ENV][64];
+    char env_v[M_MAX_ENV][256];
+    int nenv;
+    char dir[512];                   /* <root>/g80apps/<id> */
+    char root[L_MP_LEN];             /* the medium (mount point) it was found on */
+} manifest;
+
+typedef struct problems {
+    char line[L_MAX_PROBLEMS][L_PROBLEM_LEN];
+    int n;
+} problems;
+
+/* Validate one parsed app.json text for folder `folder` in dir `dir` (the folder path). Fills *m.
+ * Returns 0, or -1 with a reason in why. Pure except for the stat/access of exec and icon. */
+int  manifest_parse(const char *dir, const char *folder, const char *text, size_t len, manifest *m,
+                    char *why, size_t whylen);
+/* Scan apps_dir (<root>/g80apps): at most 64 folders, each app.json <= 64 KB. Valid apps go into
+ * out[0..max) with root set; each invalid one appends "<prefix><folder>: <reason>" to p (p is not reset).
+ * Returns the count (unsorted: the caller merges the media, then calls manifest_sort). */
+int  manifest_scan(const char *apps_dir, const char *root, const char *prefix, manifest *out, int max,
+                   problems *p);
+/* Sort by pinned, order, name, id. */
+void manifest_sort(manifest *m, int n);
+/* Update "pinned" in <dir>/app.json atomically. 0 on success, -1 with reason in why. */
+int  manifest_set_pinned(const char *dir, int pinned, char *why, size_t whylen);
+/* Append one problem line (bounded). */
+void problem_add(problems *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
+/* ---------------------------------------------------------------- hosting (host.c) */
+typedef struct hosted {
+    int active;
+    manifest m;
+    pid_t pid;
+    chan ch;                         /* fd 3 peer; fd -1 for protocol none */
+    unsigned long wid;
+    int mapped, ready, stopped, bg_sent;
+    int parked;                      /* resident app hidden behind the grid, still running (spec 30 §5.1) */
+    int menu;                        /* fullscreen app hidden under the launcher's app menu (spec 30 §5.2) */
+    uint64_t t_open;                 /* when spawned */
+    uint64_t t_stop;                 /* SIGSTOP deadline after bg (0 = none) */
+    int back_wait;                   /* waiting for back-handled/back-unhandled */
+    uint64_t t_back;
+    uint64_t t_ping;                 /* next ping */
+    unsigned long ping_n;
+    int ping_out;                    /* a ping is unanswered */
+    int missed;
+    char errpath[1100];              /* the app's stderr file on its medium ("" = /dev/null) */
+} hosted;
+
+typedef struct closing {
+    int used;
+    pid_t pid;                       /* process group id == pid */
+    char id[33], name[41];
+    uint64_t t_term, t_kill;
+    int termed, killed;
+    int toast_on_crash;              /* closed because it dropped fd 3: toast if it died abnormally */
+    char root[L_MP_LEN];             /* its medium (rw refcount) */
+} closing;
+
+/* Open app index `idx` of G.apps: memory guard, then the medium is made writable (async, media.c), then
+ * host_spawn. 0 if the open started (or is pending), -1 if refused. */
+int  host_open(int idx);
+/* The spawn part of opening (window, fork/exec, hello), called by media.c once the medium is ready. */
+int  host_spawn(const manifest *m);
+/* SIGKILL the open app and every closing child that runs from root (the card was pulled). 1 if any. */
+int  host_kill_root(const char *root);
+/* Truncate the open app's stderr file when it is over 1 MB (called every 2 s). */
+void host_cap_stderr(void);
+/* Close the open app: unmap + destroy its window now, quit, TERM at +term_ms, KILL at +kill_ms.
+ * kill_now: SIGKILL at once (hang). */
+void host_close(const char *why, int kill_now, unsigned term_ms, unsigned kill_ms);
+/* Park / unpark (spec 30 §5.1): a resident app that answers BACK with "park" is hidden behind the grid and
+ * keeps running (window unmapped, it gets "bg"); its tile, or "want-fg" from it, brings it back. */
+void host_park(const char *why);
+void host_unpark(const char *why);
+/* App menu (spec 30 §5.2, launcher 1.4.0): MENU on a fullscreen app hides it (window unmapped, "bg") under
+ * the launcher's menu: Back to <name> / Minimize (resident: park) / Close (the app's close_label). */
+void host_menu_open(void);
+void host_menu_back(const char *why);
+void host_menu_minimize(void);
+void host_menu_close(void);
+void host_menu_item(void);
+/* Forward a key to the open app (BACK starts the 150 ms answer wait). */
+void host_key(const keyev *k);
+/* Lifecycle from the shell. */
+void host_bg(void);
+void host_fg(void);
+void host_lang(const char *lang);
+/* Poll support: fill fds of the open app; handle readiness. */
+int  host_pollfds(struct pollfd *p, int max);
+void host_io(struct pollfd *p, int n);
+/* Reap children after SIGCHLD (waitpid(-1, WNOHANG) loop). */
+void host_reap(void);
+/* Deadlines: run what is due at now; return the next deadline (UINT64_MAX = none). */
+uint64_t host_timers(uint64_t now);
+/* 1 if no app is open and no closing child is left. */
+int  host_idle(void);
+/* SIGKILL every process group we started (exit / X IO error path). Async-signal-safe. */
+void host_kill_all(void);
+/* Memory: MemFree + Buffers + Cached in MB from $G80_MEMINFO or /proc/meminfo; -1 if unknown. */
+long host_free_mb(void);
+
+/* ---------------------------------------------------------------- media (media.c, spec 70 sections 3, 5) */
+typedef struct medium {
+    char mp[L_MP_LEN];               /* mount point = root */
+    int usb;                         /* 0 = the SD card (/navi), 1 = a USB stick */
+    int ro, noexec;                  /* from the mount options at the last read */
+    int has_apps;                    /* <mp>/g80apps is a folder */
+    int napps;                       /* apps listed from it at the last scan */
+    int refs;                        /* app processes from this medium still alive (open + closing) */
+    int we_rw;                       /* we asked for rw, so we put it back ro when refs drops to 0 */
+    int renewed;                     /* re-remounted rw once after something else made it ro */
+    pid_t helper;                    /* running mount helper (0 = none) */
+    int helper_rw;                   /* 1 = remount,rw helper, 0 = sync + remount,ro */
+    uint64_t t_helper;               /* helper deadline (killed after it) */
+    uint64_t t_retry;                /* next remount,ro try after a failure */
+} medium;
+
+/* Read the mounts and update G.media: pulled media kill their apps (toast), new ones are added; a change
+ * of the set (or of a g80apps/ folder) rescans. force_scan: rescan anyway (shell fg). */
+void media_poll(int force_scan);
+/* Find the medium for a root (NULL if it is not mounted any more). */
+medium *media_find(const char *root);
+/* Start opening an app: make its medium writable first (async), then host_spawn. 0 or -1. */
+int  media_open(const manifest *m);
+/* Update "pinned" in m's app.json (making its medium writable first if needed, then returning it ro). */
+int  media_set_pinned(const manifest *m, int pinned);
+/* An app process from root started / was reaped. */
+void media_ref(const char *root);
+void media_unref(const char *root);
+/* host_reap hands over pids it does not know; 1 if it was a mount helper. */
+int  media_reaped(pid_t pid, int status);
+/* Deadlines (helpers, ro retries, the 2 s mount poll); returns the next one. */
+uint64_t media_timers(uint64_t now);
+/* 1 while an open waits for its medium. */
+int  media_pending(void);
+/* Settings info rows: "SD card: 2 apps" etc. into out (one per medium); returns the count. */
+int  media_rows(char out[][L_PROBLEM_LEN + 8], int max);
+/* 1 if any mounted medium has a g80apps/ folder. */
+int  media_any_apps(void);
+/* Scan every medium's g80apps/ into out (duplicates and noexec media become problem lines); sorted. */
+int  media_scan_apps(manifest *out, int max, problems *p);
+/* Drop a pending open (launcher quitting). */
+void media_cancel_pending(void);
+
+/* ---------------------------------------------------------------- UI (ui.c) */
+enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU };
+
+void ui_draw(cairo_t *cr);
+void ui_key(const keyev *k);                 /* a key while no app is open (grid/settings/dialog) */
+void ui_pointer(int kind, int x, int y);     /* WEV_DOWN / WEV_MOVE / WEV_UP in launcher coords */
+void ui_set_screen(int scr);
+void ui_toast(const char *text, unsigned ms);
+void ui_after_scan(void);                    /* keep focus on the same tile id after a rescan */
+int  ui_tile_count(void);                    /* apps + Settings */
+void ui_focus_id(const char *id);            /* focus the tile with this id ("" = first) */
+const char *ui_focused_id(void);
+void ui_icons_reload(void);
+void ui_icons_free(void);
+uint64_t ui_timers(uint64_t now);            /* toast expiry, clock minute; returns next deadline */
+
+/* ---------------------------------------------------------------- launcher.c */
+typedef struct lstate {
+    int headless, standalone, shellmode;
+    char hl_dir[512];
+    chan shell;
+    win *w;
+    unsigned long parent_wid;
+    int fg;                          /* shell foreground state */
+    int ready_sent, need_drawn, dirty, drawn_once;
+    char lang[8];
+
+    manifest apps[L_MAX_APPS];
+    int napps;
+    problems prob;
+    cairo_surface_t *icons[L_MAX_APPS];
+    char title_id[L_MAX_APPS][33];
+    char title_txt[L_MAX_APPS][61];
+
+    int screen, focus;               /* focus = tile index on the grid */
+    int set_focus, set_scroll;
+    int confirm, confirm_focus;      /* turn-off dialog; focus 0 = Turn off, 1 = Cancel */
+    int app_menu, app_menu_focus;    /* app action menu on SCR_GRID */
+    char app_menu_id[33];
+    int ptr_target, ptr_down;        /* touch target at DOWN (ui.c) */
+
+    hosted app;
+    closing cl[L_MAX_CLOSING];
+
+    char toast[160];
+    uint64_t toast_until;
+
+    int quitting;
+    uint64_t t_exit;
+    int exit_code;
+
+    medium media[L_MAX_MEDIA];
+    int nmedia;
+    uint64_t t_mounts;               /* next mount poll */
+
+    char root[400];                  /* $G80_ROOT or /usr_data/g80 */
+    char state_path[512], disabled_path[512], log_dir[512], font_dir[512];
+    char exe_dir[512];               /* folder of the launcher binary (assets/) */
+    uint64_t vclock;                 /* headless virtual clock */
+    uint64_t t_last_draw;
+} lstate;
+
+extern lstate G;
+
+uint64_t now_ms(void);
+/* Headless trace line ("<vms> <text>") into <dir>/trace.txt; no-op otherwise. */
+void trace(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* Send one line to the shell (traced; recorded as "last sent" in headless mode). */
+void shell_send(const char *line);
+void request_redraw(void);
+void app_title_set(const char *id, const char *t);
+const char *app_title_get(const char *id);
+void settings_save(void);
+void do_rescan(void);                /* re-read the media and rescan the apps (shell fg) */
+void apps_rescan(void);              /* rescan the apps on the media known now (media.c calls it) */
+int  turn_off(void);                 /* write the disabled file, send off; 0 on success */
+
+#endif

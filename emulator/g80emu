@@ -1,0 +1,1335 @@
+#!/usr/bin/env bash
+# g80emu — run the 2017 Genesis G80 (DH) 9.2" DIS firmware in QEMU and test
+# modifications against it without touching the car.
+#
+# Layers:
+#   factory images (read-only, $G80_FW_DIR/images_raw)  -> never modified
+#   base.img  = factory partitions + emulator shim       -> built once
+#   overlays/<name>.qcow2 (backed by base.img)           -> one per experiment
+#
+# Run `g80emu help` for commands. See docs/10_firmware_emulation_guide.md.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+LIB="$HERE/lib"
+SHIM="$HERE/shim"
+FW="${G80_FW_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked}"
+INSTANCE="${G80_INSTANCE:-1}"
+args_clean=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --instance|-i) INSTANCE="$2"; shift 2 ;;
+    *) args_clean+=("$1"); shift ;;
+  esac
+done
+set -- "${args_clean[@]}"
+
+WORK="${G80_EMU_DIR:-$HOME/Downloads/NaU/g80_emu}"
+BASE="$WORK/base.img"
+OVL="$WORK/overlays"
+if [ "$INSTANCE" -gt 1 ]; then
+  RUN="$WORK/run_${INSTANCE}"
+  SERIAL_PORT="${G80_SERIAL_PORT:-$((4555 + (INSTANCE - 1) * 100))}"
+  MON_PORT="${G80_MON_PORT:-$((4556 + (INSTANCE - 1) * 100))}"
+  VNC_DISPLAY="${G80_VNC_DISPLAY:-$((7 + (INSTANCE - 1)))}"
+  MICOM_PORT="${G80_MICOM_PORT:-$((4560 + (INSTANCE - 1) * 100))}"
+  QMP_PORT="${G80_QMP_PORT:-$((4563 + (INSTANCE - 1) * 100))}"
+  GPS_PORT="${G80_GPS_PORT:-$((4564 + (INSTANCE - 1) * 100))}"
+  NBD_PORT="${G80_NBD_PORT:-$((4565 + (INSTANCE - 1) * 100))}"
+  CAN_PORT="${G80_CAN_PORT:-$((4566 + (INSTANCE - 1) * 100))}"
+  WEB_PORT="${G80_WEB_PORT:-$((8080 + (INSTANCE - 1)))}"
+else
+  RUN="$WORK/run"
+  SERIAL_PORT="${G80_SERIAL_PORT:-4555}"
+  MON_PORT="${G80_MON_PORT:-4556}"
+  VNC_DISPLAY="${G80_VNC_DISPLAY:-7}"   # VNC on 127.0.0.1:5907
+  MICOM_PORT="${G80_MICOM_PORT:-4560}"  # /dev/micom byte stream (micom_sim.py)
+  QMP_PORT="${G80_QMP_PORT:-4563}"      # QMP: input injection for the web car panel
+  GPS_PORT="${G80_GPS_PORT:-4564}"      # /dev/ttyPCH1 byte stream (gps_sim.py)
+  NBD_PORT="${G80_NBD_PORT:-4565}"      # gznbd indexed-gzip NBD server for *.img.gz SD cards
+  CAN_PORT="${G80_CAN_PORT:-4566}"      # can0 line protocol (g80emu_can.ko <-> can_sim.py); +1 = its control port
+  WEB_PORT="${G80_WEB_PORT:-8080}"      # g80emu web: car control panel
+fi
+# micom_sim.py control port (send/reply lines; used by `g80emu web`). Per instance: it used to
+# be a fixed 4561 for every instance, so a second simulator's control port silently failed.
+MICOM_CTL_PORT="${G80_MICOM_CTL_PORT:-$((MICOM_PORT + 1))}"
+# can_sim.py control port (send/wait/last lines), SHIMS.md H15
+CAN_CTL_PORT="${G80_CAN_CTL_PORT:-$((CAN_PORT + 1))}"
+
+E2="$(brew --prefix e2fsprogs 2>/dev/null || true)/sbin"
+DEBUGFS="$E2/debugfs"
+MKE2FS="$E2/mke2fs"
+export MKE2FS_CONFIG="$LIB/mke2fs.conf"
+PY="python3 -I"
+
+die() { echo "g80emu: $*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+need() {
+  command -v qemu-system-i386 >/dev/null || die "qemu missing: brew install qemu"
+  [ -x "$DEBUGFS" ] || die "e2fsprogs missing: brew install e2fsprogs"
+}
+
+part_field() {  # part_field <partnum> <col: 2=start 3=size 4=role>
+  $PY "$LIB/mkdisk.py" layout | awk -v p="$1" -v c="$2" '$1==p {print $c}'
+}
+
+dfs() {  # dfs <partnum> <debugfs args...>  (operates on base.img)
+  local off; off="$(part_field "$1" 2)"; shift
+  "$DEBUGFS" "$@" "$BASE?offset=$off" 2>&1 | grep -v '^debugfs ' || true
+}
+
+# ---------------------------------------------------------------- build
+seed_rw_data() {  # recreate what installer-shell copies into /rw_data
+  local d="$1"
+  mkdir -p "$d"/{home/meego/.ssh,media/front_usb,media/rear_usb,mnt,opt,srv,root,tracker}
+  mkdir -p "$d"/var/{lib/dbus,lib/udisks,lib/rpm,log,cache,spool,tmp,empty/sshd,run,lock,db}
+  # uish: UIStateManagerDaemon aborts if it cannot create its service XML here
+  mkdir -p "$d"/data/{AppNavi,app_settings,debug,bios_fw_updater,uish}
+  # AppEngineeringMode: the factory /app/data (not in our images) ships it. AppVR opens
+  # SystemConfig.db there via persistman, ignores the failure and segfaults if it can't
+  mkdir -p "$d"/data/AppEngineeringMode
+  mkdir -p "$d"/tmp && chmod 1777 "$d"/tmp "$d"/var/tmp
+  cp "$FW/rootfs/usr/share/zoneinfo/America/New_York" "$d/data/app_settings/localtime" 2>/dev/null \
+    || : > "$d/data/app_settings/localtime"
+  : > "$d/var/lib/random-seed"
+  for f in btmp wtmp wtmpx; do ln -s /dev/null "$d/var/log/$f"; done
+}
+
+fix_owner() {  # fix_owner <partnum> <staging dir>: root-own everything, meego-own home/data/tracker
+  local p="$1" d="$2" cmds="$WORK/.dfs_owner"
+  : > "$cmds"
+  # installer-shell *moves* the rootfs's /app/data and /app/tracker (meego:meego, like all of
+  # /app) into /rw_data, so on the car they are meego-owned. Apps run as meego: AppVR's
+  # MZDebug ctor mkdirs /app/data/vr/... and without it the VR lock fails, AppVR never
+  # registers, and UISM never launches the next app stage (Settings, XM, ...).
+  (cd "$d" && find . -mindepth 1 ! -type l) | sed 's#^\.##' | while read -r f; do
+    local u=0
+    case "$f" in /home/meego*|/data*|/tracker*) u=500 ;; esac
+    echo "sif \"$f\" uid $u"; echo "sif \"$f\" gid $u"
+  done >> "$cmds"
+  dfs "$p" -w -f "$cmds" >/dev/null
+  rm -f "$cmds"
+}
+
+apply_shim() {  # emulator-only changes to the rootfs (sda2). Keep minimal.
+  local t="$WORK/.shim"; rm -rf "$t"; mkdir -p "$t"
+  dfs 2 -R "dump /etc/inittab $t/inittab" >/dev/null
+  dfs 2 -R "dump /etc/X11/xorg.conf.d/xorg.conf $t/xorg.conf" >/dev/null
+  [ -s "$t/inittab" ] && [ -s "$t/xorg.conf" ] || die "could not read inittab/xorg.conf from rootfs"
+
+  printf '\n# g80emu shim: root shell on QEMU serial port\nS0:2345:respawn:/sbin/emu-console\n' >> "$t/inittab"
+  printf '# g80emu shim: MICOM rotary-encoder stand-in (uinput)\nJ0:2345:respawn:/sbin/g80-jogd\n' >> "$t/inittab"
+  # QEMU has no Intel EMGD GPU; use VESA on the same PCI slot (00:02.0)
+  sed -i '' 's/Driver     "emgd"/Driver     "vesa"/' "$t/xorg.conf"
+  grep -q 'Driver     "vesa"' "$t/xorg.conf" || die "xorg.conf patch did not apply"
+  cp "$SHIM/emu-console" "$SHIM/emu-shell" "$SHIM/g80-jogd" "$SHIM/99-g80emu-micom.rules" "$t/"
+  cat > "$t/g80emu-shim" <<EOF
+This rootfs was modified for QEMU by emulator/g80emu (NOT present on the car):
+  /etc/inittab                     + S0 serial root shell (/sbin/emu-console)
+  /etc/X11/xorg.conf.d/xorg.conf   Driver emgd -> vesa
+  /etc/udev/rules.d/99-g80emu-micom.rules  ttyS1-3 -> ttyAM0/3/4, ttyS4 -> /dev/micom (raw)
+  /sbin/emu-console, /sbin/emu-shell
+  /sbin/g80-jogd + inittab J0      uinput MICOM rotary encoder fed by the USB tablet wheel
+Built $(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+  cat > "$t/cmds" <<EOF
+rm /etc/inittab
+write $t/inittab /etc/inittab
+rm /etc/X11/xorg.conf.d/xorg.conf
+write $t/xorg.conf /etc/X11/xorg.conf.d/xorg.conf
+write $t/emu-console /sbin/emu-console
+write $t/emu-shell /sbin/emu-shell
+write $t/g80-jogd /sbin/g80-jogd
+write $t/g80emu-shim /etc/g80emu-shim
+write $t/99-g80emu-micom.rules /etc/udev/rules.d/99-g80emu-micom.rules
+sif /etc/udev/rules.d/99-g80emu-micom.rules mode 0100644
+EOF
+  for f in /etc/inittab /etc/X11/xorg.conf.d/xorg.conf /sbin/emu-console /sbin/emu-shell /sbin/g80-jogd /etc/g80emu-shim \
+           /etc/udev/rules.d/99-g80emu-micom.rules; do
+    echo "sif $f uid 0"; echo "sif $f gid 0"
+  done >> "$t/cmds"
+  echo "sif /etc/inittab mode 0100644" >> "$t/cmds"
+  echo "sif /etc/X11/xorg.conf.d/xorg.conf mode 0100644" >> "$t/cmds"
+  echo "sif /etc/g80emu-shim mode 0100644" >> "$t/cmds"
+  echo "sif /sbin/emu-console mode 0100755" >> "$t/cmds"
+  echo "sif /sbin/emu-shell mode 0100755" >> "$t/cmds"
+  echo "sif /sbin/g80-jogd mode 0100755" >> "$t/cmds"
+  dfs 2 -w -f "$t/cmds" >/dev/null
+  dfs 2 -R "cat /etc/inittab" | grep -q emu-console || die "shim not applied to inittab"
+  rm -rf "$t"
+}
+
+mkfs_part() {  # mkfs_part <partnum> <label> [staging dir]
+  local p="$1" label="$2" src="${3:-}" off size
+  off="$(part_field "$p" 2)"; size="$(part_field "$p" 3)"
+  "$MKE2FS" -q -F -t ext4 -L "$label" -E "offset=$off" ${src:+-d "$src"} "$BASE" "$((size / 1024))k"
+}
+
+cmd_build() {
+  need
+  local with_vr=1
+  [ "${1:-}" = "--no-vr" ] && with_vr=0
+  local img="$FW/images_raw"
+  for f in boot_raw.img rootfs_raw.img; do [ -f "$img/$f" ] || die "missing $img/$f"; done
+  mkdir -p "$WORK" "$OVL" "$RUN"
+  if ls "$OVL"/*.qcow2 >/dev/null 2>&1; then
+    die "overlays exist in $OVL and depend on base.img; remove them first (g80emu rm <name>)"
+  fi
+  local avail need_mb=6000
+  avail=$(df -m "$WORK" | awk 'NR==2 {print $4}')
+  [ "$with_vr" = 1 ] && need_mb=8500
+  [ "$avail" -gt "$need_mb" ] || die "need ~${need_mb} MB free in $WORK, have ${avail} MB (try --no-vr)"
+
+  log "creating sparse disk ($(( $($PY "$LIB/mkdisk.py" size) / 1024 / 1024 / 1024 )) GiB virtual) at $BASE"
+  rm -f "$BASE"
+  dd if=/dev/zero of="$BASE" bs=1 count=0 seek="$($PY "$LIB/mkdisk.py" size)" 2>/dev/null
+  $PY "$LIB/mkdisk.py" write "$BASE"
+
+  log "sda1 /boot   <- boot_raw.img";   $PY "$LIB/mkdisk.py" copy "$img/boot_raw.img" "$BASE" 1
+  log "sda2 /       <- rootfs_raw.img"; $PY "$LIB/mkdisk.py" copy "$img/rootfs_raw.img" "$BASE" 2
+  log "sda3 swap";                      $PY "$LIB/mkdisk.py" mkswap "$BASE" 3
+  if [ "$with_vr" = 1 ] && [ -f "$img/vr_raw.img" ]; then
+    log "sda11 /vr    <- vr_raw.img";   $PY "$LIB/mkdisk.py" copy "$img/vr_raw.img" "$BASE" 11
+  else
+    log "sda11 /vr    (empty; built with --no-vr)"; mkfs_part 11 vr
+  fi
+
+  log "sda7 /rw_data (seeded like installer-shell)"
+  local st="$WORK/.rw_seed"; rm -rf "$st"; seed_rw_data "$st"
+  mkfs_part 7 rw_data "$st"; fix_owner 7 "$st"; rm -rf "$st"
+
+  log "sda8-10,12,13 (empty ext4)"
+  mkfs_part 8 log_data; mkfs_part 9 backup; mkfs_part 10 usr_data
+  mkfs_part 12 gracenote; mkfs_part 13 common_data
+  # sda5/sda6 (A/B upgrade slots) are left unformatted, as on a never-upgraded unit.
+
+  log "applying emulator shim to sda2"; apply_shim
+  log "done: $(du -h "$BASE" | cut -f1) on disk. Next: g80emu new <name> && g80emu run <name>"
+}
+
+# ---------------------------------------------------------------- overlays
+ovl() { echo "$OVL/$1.qcow2"; }
+
+cmd_new() {
+  local name="${1:?usage: g80emu new <name>}"
+  [ -f "$BASE" ] || die "no base image; run: g80emu build"
+  [ -f "$(ovl "$name")" ] && die "overlay '$name' exists"
+  qemu-img create -q -f qcow2 -b "$BASE" -F raw "$(ovl "$name")"
+  log "created overlay $(ovl "$name")"
+}
+
+cmd_rm() { local f; f="$(ovl "${1:?name}")"; [ -f "$f" ] || die "no overlay $1"; rm -f "$f"; log "removed $1"; }
+cmd_list() { ls -lh "$OVL" 2>/dev/null | awk 'NR>1 {print $NF, $5}' | sed 's/\.qcow2//'; }
+
+cmd_snap() {  # snap <name> <tag> | snap <name> --revert <tag> | snap <name> --list
+  local f; f="$(ovl "${1:?name}")"; shift
+  is_running && die "stop the VM first"
+  case "${1:-}" in
+    --list) qemu-img snapshot -l "$f" ;;
+    --revert) qemu-img snapshot -a "${2:?tag}" "$f"; log "reverted to ${2}" ;;
+    *) qemu-img snapshot -c "${1:?tag}" "$f"; log "snapshot ${1} created" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- FAT media
+cmd_fatimg() {  # fatimg <dir> <out.img> [sizeMB] — MBR + FAT32 partition 1, like an SD/USB stick
+  local dir="${1:?dir}" out="${2:?out.img}" mb="${3:-256}"
+  command -v mformat >/dev/null || die "mtools missing: brew install mtools"
+  [ -d "$dir" ] || die "$dir is not a directory"
+  rm -f "$out"; dd if=/dev/zero of="$out" bs=1m count=0 seek="$mb" 2>/dev/null
+  $PY - "$out" "$mb" <<'EOF'
+import struct, sys
+path, mb = sys.argv[1], int(sys.argv[2])
+mbr = bytearray(512)
+mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff", 2048, mb * 2048 - 2048)
+mbr[510:512] = b"\x55\xaa"
+open(path, "r+b").write(mbr)
+EOF
+  mformat -i "$out@@1M" -F -v "${G80_FAT_LABEL:-G80EMU}" ::   # label = automount folder name for USB sticks
+  # dotglob: cards carry the hidden .lge.upgrade.xml
+  if [ -n "$(ls -A "$dir")" ]; then (shopt -s dotglob; mcopy -s -i "$out@@1M" "$dir"/* ::); fi
+  log "built $out (${mb} MB FAT32) from $dir"
+}
+
+as_img() {  # dir -> temporary FAT image; image -> itself
+  local src="$1" tag="$2" mb="${3:-}"
+  if [ -d "$src" ]; then
+    if [ -z "$mb" ]; then
+      local needed; needed=$(du -sm "$src" | awk '{print int($1 * 1.15) + 32}')
+      # A magic card carries a pristine g80mod/oem_stock/IBOX.tar (~413 MB) for
+      # self-restore; `unmagic` re-inflates the root IBOX.tar from a debloated
+      # stand-in back to that size, so the image must hold BOTH at once or the
+      # restore runs out of space (findings.md F3). Add the oem_stock size as
+      # headroom whenever a magic card is detected.
+      if [ -f "$src/g80mod/oem_stock/IBOX.tar" ]; then
+        local extra; extra=$(du -sm "$src/g80mod/oem_stock" | awk '{print int($1) + 16}')
+        needed=$((needed + extra))
+      fi
+      # QEMU sd-card requires power-of-2 size (e.g. 256, 512, 1024 MB)
+      local p=256
+      while [ "$p" -lt "$needed" ]; do
+        p=$((p * 2))
+      done
+      mb="$p"
+    fi
+    mkdir -p "$RUN"
+    cmd_fatimg "$src" "$RUN/$tag.img" "$mb" >/dev/null
+    echo "$RUN/$tag.img"
+  else
+    echo "$src"
+  fi
+}
+
+# ---------------------------------------------------------------- run
+is_running() { [ -f "$RUN/qemu.pid" ] && ps -p "$(cat "$RUN/qemu.pid")" >/dev/null 2>&1; }  # ps: also sees a root-owned QEMU
+
+boot_params() {  # read kernel + append from the overlay's own /boot/extlinux/extlinux.conf
+  local disk="$1" out="$2" off size bp="$RUN/bootpart.raw"
+  off=$(( $(part_field 1 2) / 512 )); size=$(( $(part_field 1 3) / 512 ))
+  qemu-img dd -f qcow2 -O raw bs=512 skip="$off" count="$size" if="$disk" of="$bp" 2>/dev/null
+  "$DEBUGFS" -R "dump /extlinux/extlinux.conf $out/extlinux.conf" "$bp" >/dev/null 2>&1
+  [ -s "$out/extlinux.conf" ] || die "cannot read extlinux.conf from sda1"
+  # pick the label carrying "menu default", else the first label
+  awk '
+    /^[ \t]*label/   { n++; lbl[n]=$2 }
+    /menu default/   { def=n }
+    /^[ \t]*kernel/  { k[n]=$2 }
+    /^[ \t]*append/  { sub(/^[ \t]*append[ \t]+/, ""); a[n]=$0 }
+    END { i = def ? def : 1; print k[i]; print a[i] }' "$out/extlinux.conf" > "$out/boot.txt"
+  local kern; kern="$(sed -n 1p "$out/boot.txt")"
+  "$DEBUGFS" -R "dump /$kern $out/vmlinuz" "$bp" >/dev/null 2>&1
+  [ "$(wc -c < "$out/vmlinuz" 2>/dev/null || echo 0)" -gt 1000000 ] \
+    || "$DEBUGFS" -R "dump /extlinux/$kern $out/vmlinuz" "$bp" >/dev/null 2>&1
+  [ "$(wc -c < "$out/vmlinuz")" -gt 1000000 ] || die "cannot extract kernel $kern from sda1"
+  rm -f "$bp"
+}
+
+cmd_run() {
+  need
+  local name="${1:?usage: g80emu run <name> [options]}"; shift
+  local disk; disk="$(ovl "$name")"; [ -f "$disk" ] || die "no overlay '$name' (g80emu new $name)"
+  is_running && die "a VM is already running (g80emu stop)"
+  local gui=0 sd="" usb="" usbbus="ehci.0" usbport=1 usbdesc="console (1-1)" extra="" kernel="" hostusb="" phone=0 ibox=0 full_ibox=0
+  local micom=1 micom_opts="" micom_opts_set=0 gps=1 gps_opts="" gps_opts_set=0 can=1 can_opts="" can_opts_set=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --gui) gui=1 ;;
+      --micom) micom_opts="$2"; micom_opts_set=1; shift ;;   # options for micom_sim.py, e.g. "--sysopt 0001..."
+      --no-micom) micom=0 ;;
+      --gps) gps_opts="$2"; gps_opts_set=1; shift ;;         # options for gps_sim.py
+      --no-gps) gps=0 ;;
+      --can) can_opts="$2"; can_opts_set=1; shift ;;         # options for can_sim.py, e.g. "--decoder emulator/can_decoders.py"
+      --no-can) can=0 ;;
+      --sd)
+        if [[ "$2" == *.gz ]]; then
+          [ -f "$2" ] || die "compressed SD image not found: $2"
+          sd="$2"
+        else
+          sd="$(as_img "$2" sd)"
+        fi
+        shift ;;
+      --usb) usb="$(as_img "$2" usb)"; usbbus="ehci.0"; usbport=1; usbdesc="console (1-1)"; shift ;;
+      --usb-rear) usb="$(as_img "$2" usb)"; usbbus="ehci_rear.0"; usbport=1; usbdesc="rear (2-1)"; shift ;;
+      --usb-host) hostusb="$2"; shift ;;        # <vid>:<pid> hex, a real device on this machine
+      --phone) phone=1 ;;                       # allow `g80emu phone plug` later (no -daemonize)
+      --full-ibox) full_ibox=1; ibox=1 ;;       # full dual-ECU iBox emulation (QEMU ARM Android 2.3.4)
+      --ibox) ibox=1 ;;                         # iBox projection network (ports 5288 and 5299)
+      --append) extra="$2"; shift ;;
+      --kernel) kernel="$2"; shift ;;
+      *) die "unknown option $1" ;;
+    esac; shift
+  done
+  mkdir -p "$RUN"; rm -f "$RUN"/{vmlinuz,boot.txt,extlinux.conf}
+  boot_params "$disk" "$RUN"
+  # "vga=current" is a syslinux-only value; QEMU's loader rejects it.
+  local append; append="$(sed -n 2p "$RUN/boot.txt" | sed 's/vga=current//') $extra"
+  [ -n "$kernel" ] && cp "$kernel" "$RUN/vmlinuz"
+  log "kernel: $(sed -n 1p "$RUN/boot.txt")${kernel:+ (overridden: $kernel)}"
+  log "append: $append"
+
+  local args=(
+    -name "g80-$name-inst$INSTANCE" -machine pc -cpu n270 -smp 2 -m 1024
+    -kernel "$RUN/vmlinuz" -append "$append"
+    -drive "file=$disk,format=qcow2,if=ide,index=0,cache=writeback"
+    -nic none   # guest kernel has no PCI NIC driver; frees slot 2 for VGA
+    -vga none -device VGA,addr=02.0,edid=on,xres=1280,yres=720   # car panel is 1280x720
+    -audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0
+    # HID on EHCI: the guest kernel fails to enumerate full-speed devices on UHCI.
+    # tablet = touch (VNC clicks) + wheel = jog dial (g80-jogd); kbd = hard keys (X keysyms)
+    # The PCI and USB topology match the car layout discovered during Human Excursion 1 (2026-11-16):
+    # EG20T behind 00:17.0 -> 01:00.0:
+    #   02:02.1: EHCI bus 1 (single console/front port 1-1, role-switched)
+    #   02:04.0: SD host controller (SD card slot -> /navi)
+    #   02:08.3: EHCI bus 2 (rear ports 2-1..2-3; carries HID tablet and keyboard)
+    # The factory udev rules (91-usb-storage.rules, 91-sd-partition.rules) and UISM match these
+    # exact sysfs paths; with other addresses USB automounts and SD updates fail (SHIMS H3/H9).
+    # "edu" at 02.0 and 08.0 provide inert function 0 so the guest scans functions 1 and 3.
+    # Omit -usb (PIIX3 UHCI at 00:01.2): UHCI would steal usb1 and push 02:02.1 to usb2,
+    # breaking 91-usb-storage.rules and UISM's usb1/1-1 front-port match (SHIMS H9).
+    -device pci-bridge,id=usbbr1,chassis_nr=1,addr=17.0,shpc=off
+    -device pci-bridge,id=usbbr2,bus=usbbr1,chassis_nr=2,addr=00.0,shpc=off
+    -device edu,id=edu0,bus=usbbr2,addr=02.0,multifunction=on
+    -device usb-ehci,id=ehci,bus=usbbr2,addr=02.1
+    -device edu,id=edu1,bus=usbbr2,addr=08.0,multifunction=on
+    -device usb-ehci,id=ehci_rear,bus=usbbr2,addr=08.3
+    -device usb-tablet,bus=ehci_rear.0,port=2,id=tablet0 -device usb-kbd,bus=ehci_rear.0,port=3,id=kbd0
+    -serial "tcp:127.0.0.1:$SERIAL_PORT,server,nowait"
+    # MICOM channels: guest ttyS1/2/3 = /dev/ttyAM0/3/4 (shim udev rule)
+    -serial "tcp:127.0.0.1:$((SERIAL_PORT + 2)),server,nowait"
+    -serial "tcp:127.0.0.1:$((SERIAL_PORT + 3)),server,nowait"
+    -serial "tcp:127.0.0.1:$((SERIAL_PORT + 4)),server,nowait"
+    # MICOM MCU: PCI UART -> guest ttyS4 -> /dev/micom; host end = micom_sim.py
+    -chardev "socket,id=micom,host=127.0.0.1,port=$MICOM_PORT,server=on,wait=off"
+    -device pci-serial,chardev=micom
+    # GPS receiver: second PCI UART behind bridge (02:09.0 -> g80emu_gps.ko /dev/ttyPCH1); host end = gps_sim.py
+    -chardev "socket,id=gps,host=127.0.0.1,port=$GPS_PORT,server=on,wait=off"
+    -device pci-serial,bus=usbbr2,addr=09.0,chardev=gps
+    # can0 link: third PCI UART behind the same bridge (02:0a.0 -> g80emu_can.ko, can-install); host end = can_sim.py
+    -chardev "socket,id=can,host=127.0.0.1,port=$CAN_PORT,server=on,wait=off"
+    -device pci-serial,bus=usbbr2,addr=0a.0,chardev=can
+    -monitor "tcp:127.0.0.1:$MON_PORT,server,nowait"
+    -qmp "tcp:127.0.0.1:$QMP_PORT,server,nowait"
+    -pidfile "$RUN/qemu.pid"
+  )
+  if [ -n "$sd" ]; then
+    if [[ "$sd" == *.gz ]]; then
+      nbd_start "$sd"
+      args+=(-device sdhci-pci,bus=usbbr2,addr=04.0 -drive "if=none,id=sdcard0,file=nbd://127.0.0.1:$NBD_PORT,format=raw,snapshot=on" -device sd-card,drive=sdcard0)
+      log "SD card slot: $sd  (NBD 127.0.0.1:$NBD_PORT, snapshot=on -> /navi)"
+    else
+      args+=(-device sdhci-pci,bus=usbbr2,addr=04.0 -drive "if=none,id=sdcard0,file=$sd,format=raw" -device sd-card,drive=sdcard0)
+      log "SD card slot: $sd  (guest /dev/mmcblk0p1 -> /navi)"
+    fi
+  else
+    args+=(-device sdhci-pci,bus=usbbr2,addr=04.0 -drive "if=none,id=sdcard0" -device sd-card,drive=sdcard0)
+    log "SD card slot: (empty, ready for hot-plug)"
+  fi
+  if [ -n "$usb" ]; then
+    args+=(-drive "if=none,id=usb0,file=$usb,format=raw" -device "usb-storage,bus=$usbbus,port=$usbport,id=stick0,drive=usb0")
+    log "USB stick: $usb  ($usbdesc)"
+  fi
+  if [ -n "$hostusb" ]; then
+    # Pass a real USB device (libusb) to the guest's console EHCI root hub (02:02.1 port 1 = 1-1).
+    local hv="${hostusb%%:*}" hp="${hostusb#*:}"
+    # guest-reset=off: without root macOS refuses the device reset (and the capture) that QEMU
+    # does on every guest port reset, and QEMU then drops the device. Control transfers and
+    # interface claims still work unprivileged.
+    args+=(-device "usb-host,bus=ehci.0,port=1,id=hostusb0,guest-reset=off,vendorid=0x$hv${hp:+,productid=0x$hp}")
+    log "host USB device $hostusb -> guest console port 1-1"
+  fi
+  if [ "$ibox" = 1 ]; then
+    # Frame feed for the /dev/video/ibox stand-in (SHIMS R10): a raw second IDE disk (guest sdb).
+    # The host writes frames into the file (emulator/ibox_feed.py), the guest shim reads them
+    # with O_DIRECT. The guest kernel has no NIC driver, so there is no network path.
+    [ -f "$RUN/iboxfb.img" ] || dd if=/dev/zero of="$RUN/iboxfb.img" bs=1m count=8 2>/dev/null
+    args+=(-drive "file=$RUN/iboxfb.img,format=raw,if=ide,index=1,cache=writeback,file.locking=off")
+    log "iBox display feed: $RUN/iboxfb.img (guest /dev/sdb)"
+  fi
+  if [ "$micom" = 1 ]; then
+    # The MICOM simulator must be connected before micommanager's first frames: the chardev is
+    # server=on,wait=off, so QEMU drops whatever the guest writes while no client is attached.
+    # Losing the boot exchange (0160, 0197, 0201 Ask Sys Boot Type, ...) leaves UISM waiting for
+    # the power state forever: the home screen stays black although later requests are answered
+    # (findings.md F11). Start it now; it retries until QEMU's socket listens.
+    if micom_running && [ "$micom_opts_set" = 1 ] && [ "$micom_opts" != "$(cat "$RUN/micom.opts" 2>/dev/null)" ]; then
+      micom_stop
+    fi
+    # shellcheck disable=SC2086  # micom_opts is a word list on purpose
+    micom_start $micom_opts
+  else
+    log "MICOM simulator not started (--no-micom): the UI stays black unless 'g80emu micom' connects before the guest's micommanager starts"
+  fi
+  if [ "$gps" = 1 ]; then
+    if gps_running && [ "$gps_opts_set" = 1 ] && [ "$gps_opts" != "$(cat "$RUN/gps.opts" 2>/dev/null)" ]; then
+      gps_stop
+    fi
+    # shellcheck disable=SC2086
+    gps_start $gps_opts
+  fi
+  if [ "$can" = 1 ]; then
+    # Frames the guest sends while no can_sim.py is connected are dropped by QEMU (wait=off).
+    if can_running && [ "$can_opts_set" = 1 ] && [ "$can_opts" != "$(cat "$RUN/can.opts" 2>/dev/null)" ]; then
+      can_stop
+    fi
+    # shellcheck disable=SC2086
+    can_start $can_opts
+  fi
+  if [ "$gui" = 1 ]; then
+    args+=(-display cocoa)
+    nohup qemu-system-i386 "${args[@]}" > "$RUN/qemu.log" 2>&1 &
+  elif [ -n "$hostusb" ] || [ "$phone" = 1 ]; then
+    # No -daemonize here: on macOS libusb (IOKit/ObjC) aborts in a forked child.
+    args+=(-display none -vnc "127.0.0.1:$VNC_DISPLAY")
+    local inject=""
+    if [ "$(id -u)" = 0 ] && [ "$(uname)" = Darwin ]; then
+      # Root on macOS: load the capture interposer so QEMU can take the phone from the host's
+      # drivers (lib/usbcapture.c). Without root only `phone plug` (control-only) works.
+      local lu; lu="$(brew --prefix libusb 2>/dev/null || echo /opt/homebrew/opt/libusb)"
+      cc -dynamiclib -o "$RUN/usbcapture.dylib" "$LIB/usbcapture.c" -I"$lu/include/libusb-1.0" -L"$lu/lib" -lusb-1.0 \
+        || die "could not build usbcapture.dylib"
+      inject="$RUN/usbcapture.dylib"
+      log "running as root: USB capture interposer loaded ('g80emu phone plug --full' is available)"
+    fi
+    $PY - "$inject" "$RUN/qemu.log" qemu-system-i386 "${args[@]}" <<'PYEOF'
+import sys, os, subprocess
+inject, logfile, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+env = dict(os.environ)
+if inject:
+    env["DYLD_INSERT_LIBRARIES"] = inject
+with open(logfile, "wb") as f:
+    subprocess.Popen(cmd, env=env, stdout=f, stderr=f, stdin=subprocess.DEVNULL, start_new_session=True)
+PYEOF
+    local i=0; while [ ! -s "$RUN/qemu.pid" ] && [ $i -lt 50 ]; do i=$((i+1)); perl -e 'select(undef,undef,undef,0.1)'; done
+    log "headless; VNC at 127.0.0.1:$((5900 + VNC_DISPLAY))"
+  else
+    args+=(-display none -vnc "127.0.0.1:$VNC_DISPLAY" -daemonize)
+    qemu-system-i386 "${args[@]}" > "$RUN/qemu.log" 2>&1
+    log "headless; VNC at 127.0.0.1:$((5900 + VNC_DISPLAY))"
+  fi
+  echo "$name" > "$RUN/name"
+  log "started. g80emu wait  → then: g80emu exec '<cmd>' | g80emu shell | g80emu shot"
+  if [ "$full_ibox" = 1 ]; then
+    log "Co-orchestrating full iBox ARM VM (--full-ibox)..."
+    cmd_ibox start
+    log "Starting MOST gateway and touch display bridge..."
+    nohup $PY "$HERE/ibox/most_gateway.py" > "$RUN/ibox_gateway.log" 2>&1 &
+    echo $! > "$RUN/ibox_gateway.pid"
+    nohup $PY "$HERE/ibox/display_bridge.py" --feed-disk "$RUN/iboxfb.img" > "$RUN/ibox_bridge.log" 2>&1 &
+    echo $! > "$RUN/ibox_bridge.pid"
+  fi
+}
+
+mon() { printf '%s\n' "$*" | nc -w 2 127.0.0.1 "$MON_PORT" >/dev/null; }
+
+# ---------------------------------------------------------------- NBD compressed SD server + GPS simulator
+ensure_gznbd() {
+  mkdir -p "$WORK"
+  if [ ! -x "$WORK/gznbd" ] || [ "$LIB/gznbd.c" -nt "$WORK/gznbd" ]; then
+    log "building indexed-gzip NBD server ($WORK/gznbd)..."
+    cc -O2 -Wall -Wextra -Werror "$LIB/gznbd.c" -lz -o "$WORK/gznbd" || die "failed to compile gznbd.c"
+  fi
+}
+
+nbd_running() {
+  [ -f "$RUN/nbd.pid" ] && ps -p "$(cat "$RUN/nbd.pid")" -o command= 2>/dev/null | grep -q gznbd
+}
+
+nbd_start() {
+  local gz="$1"
+  nbd_stop
+  ensure_gznbd
+  mkdir -p "$RUN"
+  local idx="$WORK/$(basename "$gz").idx"
+  if [ ! -f "$idx" ]; then
+    log "building gzip random-access index for $(basename "$gz") (first time only, ~45s)..."
+  fi
+  "$WORK/gznbd" serve "$gz" "$idx" --port "$NBD_PORT" --pow2 --pidfile "$RUN/nbd.pid" --daemon > "$RUN/nbd.log" 2>&1 \
+    || die "gznbd failed to start (see $RUN/nbd.log)"
+  $PY - "$NBD_PORT" <<'EOF'
+import socket, sys, time
+port = int(sys.argv[1])
+for _ in range(50):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+        sys.exit(0)
+    except OSError:
+        time.sleep(0.1)
+sys.exit(1)
+EOF
+  log "gznbd serving $(basename "$gz") on nbd://127.0.0.1:$NBD_PORT (pid $(cat "$RUN/nbd.pid"))"
+}
+
+nbd_stop() {
+  if nbd_running; then kill "$(cat "$RUN/nbd.pid")" 2>/dev/null || true; fi
+  rm -f "$RUN/nbd.pid"
+}
+
+gps_running() {
+  [ -f "$RUN/gps.pid" ] && ps -p "$(cat "$RUN/gps.pid")" -o command= 2>/dev/null | grep -q gps_sim.py
+}
+
+gps_start() {
+  if gps_running; then
+    log "GPS simulator already running (pid $(cat "$RUN/gps.pid"), opts: $(cat "$RUN/gps.opts" 2>/dev/null))"
+    return 0
+  fi
+  mkdir -p "$RUN"
+  echo "$(date +%T).000 === gps_sim start, instance $INSTANCE, opts: ${*:-(defaults)}" >> "$RUN/gps.log"
+  nohup $PY "$HERE/gps_sim.py" --port "$GPS_PORT" --log "$RUN/gps.log" "$@" > "$RUN/gps.out" 2>&1 &
+  echo $! > "$RUN/gps.pid"
+  echo "$*" > "$RUN/gps.opts"
+  log "GPS simulator started (pid $!, ${*:-default options}); log: $RUN/gps.log (g80emu gps log)"
+}
+
+gps_stop() {
+  if gps_running; then kill "$(cat "$RUN/gps.pid")" 2>/dev/null || true; fi
+  rm -f "$RUN/gps.pid"
+}
+
+cmd_gps() {  # gps [sim opts] | log | status | stop
+  case "${1:-}" in
+    log) [ -f "$RUN/gps.log" ] || die "no GPS log yet ($RUN/gps.log)"; exec tail -n 40 -f "$RUN/gps.log" ;;
+    status)
+      if gps_running; then
+        echo "running: pid $(cat "$RUN/gps.pid"), port $GPS_PORT, opts: $(cat "$RUN/gps.opts" 2>/dev/null), log $RUN/gps.log"
+      else
+        echo "stopped (port $GPS_PORT)"
+      fi; return 0 ;;
+    stop) gps_stop; log "GPS simulator stopped"; return 0 ;;
+  esac
+  gps_stop
+  gps_start "$@"
+}
+
+# ---------------------------------------------------------------- CAN simulator (can0 host end, SHIMS.md H15)
+can_running() {
+  [ -f "$RUN/can.pid" ] && ps -p "$(cat "$RUN/can.pid")" -o command= 2>/dev/null | grep -q can_sim.py
+}
+
+can_start() {  # [sim opts]: background can_sim.py; frames -> $RUN/can.log (candump lines), stdout -> can.out
+  if can_running; then
+    log "CAN simulator already running (pid $(cat "$RUN/can.pid"), opts: $(cat "$RUN/can.opts" 2>/dev/null))"
+    return 0
+  fi
+  mkdir -p "$RUN"
+  echo "$(date +%T).000 === can_sim start, instance $INSTANCE, opts: ${*:-(defaults)}" >> "$RUN/can.out"
+  nohup $PY "$HERE/can_sim.py" --port "$CAN_PORT" --ctl-port "$CAN_CTL_PORT" --log "$RUN/can.log" "$@" >> "$RUN/can.out" 2>&1 &
+  echo $! > "$RUN/can.pid"
+  echo "$*" > "$RUN/can.opts"
+  log "CAN simulator started (pid $!, ${*:-default options}); frames: $RUN/can.log, ctl 127.0.0.1:$CAN_CTL_PORT (g80emu can log)"
+}
+
+can_stop() {
+  if can_running; then kill "$(cat "$RUN/can.pid")" 2>/dev/null || true; fi
+  rm -f "$RUN/can.pid"
+}
+
+cmd_can() {  # can [sim opts] | log | status | stop | send <id> <hex> | expect <id> [secs] | last <id>
+  case "${1:-}" in
+    log) [ -f "$RUN/can.out" ] || die "no CAN log yet ($RUN/can.out)"; exec tail -n 40 -f "$RUN/can.out" ;;
+    status)
+      if can_running; then
+        echo "running: pid $(cat "$RUN/can.pid"), port $CAN_PORT, opts: $(cat "$RUN/can.opts" 2>/dev/null), log $RUN/can.log"
+        printf 'status\n' | nc -w 2 127.0.0.1 "$CAN_CTL_PORT" || true
+      else
+        echo "stopped (port $CAN_PORT)"
+      fi; return 0 ;;
+    stop) can_stop; log "CAN simulator stopped"; return 0 ;;
+    send) shift; exec $PY "$HERE/can_sim.py" --ctl-port "$CAN_CTL_PORT" --send "$@" ;;
+    expect) exec $PY "$HERE/can_sim.py" --ctl-port "$CAN_CTL_PORT" --expect "${2:?usage: g80emu can expect <id>[,<id>] [secs]}" --timeout "${3:-30}" ;;
+    last) exec $PY "$HERE/can_sim.py" --ctl-port "$CAN_CTL_PORT" --last "${2:?usage: g80emu can last <id>}" ;;
+  esac
+  can_stop
+  can_start "$@"
+}
+
+# ---------------------------------------------------------------- MICOM simulator
+micom_running() {  # a micom_sim.py whose pid we recorded is alive (pid reuse checked via the command line)
+  [ -f "$RUN/micom.pid" ] && ps -p "$(cat "$RUN/micom.pid")" -o command= 2>/dev/null | grep -q micom_sim.py
+}
+
+micom_start() {  # [sim opts]: background MICOM simulator for this instance (no-op if one runs)
+  if micom_running; then
+    log "MICOM simulator already running (pid $(cat "$RUN/micom.pid"), opts: $(cat "$RUN/micom.opts" 2>/dev/null))"
+    return 0
+  fi
+  mkdir -p "$RUN"
+  echo "$(date +%T).000 === micom_sim start, instance $INSTANCE, opts: ${*:-(defaults)}" >> "$RUN/micom.log"
+  nohup $PY "$HERE/micom_sim.py" --port "$MICOM_PORT" --ctl-port "$MICOM_CTL_PORT" --mon-port "$MON_PORT" --reply-all \
+    --log "$RUN/micom.log" "$@" > "$RUN/micom.out" 2>&1 &
+  echo $! > "$RUN/micom.pid"
+  echo "$*" > "$RUN/micom.opts"
+  log "MICOM simulator started (pid $!, ${*:-default options}); log: $RUN/micom.log (g80emu micom log)"
+}
+
+micom_stop() {
+  if micom_running; then kill "$(cat "$RUN/micom.pid")" 2>/dev/null || true; fi
+  rm -f "$RUN/micom.pid"
+}
+
+cmd_micom() {  # micom [sim opts] | log | status | stop
+  case "${1:-}" in
+    log) [ -f "$RUN/micom.log" ] || die "no MICOM log yet ($RUN/micom.log)"; exec tail -n 40 -f "$RUN/micom.log" ;;
+    status)
+      if micom_running; then
+        echo "running: pid $(cat "$RUN/micom.pid"), opts: $(cat "$RUN/micom.opts" 2>/dev/null), ctl 127.0.0.1:$MICOM_CTL_PORT, log $RUN/micom.log"
+      else echo "stopped"; fi
+      return 0 ;;
+    stop) micom_stop; log "MICOM simulator stopped"; return 0 ;;
+  esac
+  if micom_running; then
+    if [ $# -eq 0 ] || [ "$*" = "$(cat "$RUN/micom.opts" 2>/dev/null)" ]; then
+      log "MICOM simulator already running (pid $(cat "$RUN/micom.pid"); 'run' starts it). Follow it: g80emu micom log"
+      return 0
+    fi
+    if is_running; then
+      log "WARNING: restarting the simulator under a running guest. Frames sent while it reconnects are lost,"
+      log "and the boot-time answers (0201 boot type, 0204 Ask Sys Option) were already read. For new options"
+      log "to take effect at boot: g80emu stop; g80emu run <name> --micom '$*'"
+    fi
+    micom_stop
+  fi
+  micom_start "$@"
+}
+
+cmd_sd() {  # sd insert <name|dir|img> | eject | status : hot-swap SD card (/navi)
+  is_running || die "no VM running"
+  $PY "$REPO/tools/manage_images.py" sd "$@" --mon "$MON_PORT" --qmp "$QMP_PORT" --run-dir "$RUN"
+}
+
+cmd_usb() {  # usb plug [--rear] <dir|img> | unplug : hot-plug a USB stick, like inserting it in the car
+  is_running || die "no VM running"
+  $PY "$REPO/tools/manage_images.py" usb "$@" --mon "$MON_PORT" --qmp "$QMP_PORT" --run-dir "$RUN"
+}
+
+cmd_stop() {
+  cmd_ibox stop 2>/dev/null || true
+  micom_stop
+  gps_stop
+  can_stop
+  [ -f "$RUN/web.pid" ] && { kill "$(cat "$RUN/web.pid")" 2>/dev/null || true; rm -f "$RUN/web.pid"; }
+  if is_running; then
+    mon quit || kill "$(cat "$RUN/qemu.pid")"
+    local i=0; while is_running && [ $i -lt 30 ]; do i=$((i+1)); perl -e 'select(undef,undef,undef,0.1)'; done
+    rm -f "$RUN/qemu.pid"; log "stopped"
+  else
+    log "not running"
+  fi
+  nbd_stop
+}
+
+cmd_shot() {
+  is_running || die "not running"
+  local out="${1:-$RUN/screen.png}"
+  mon "screendump $RUN/screen.ppm"
+  local i=0; while [ ! -s "$RUN/screen.ppm" ] && [ $i -lt 20 ]; do i=$((i+1)); perl -e 'select(undef,undef,undef,0.1)'; done
+  sips -s format png "$RUN/screen.ppm" --out "$out" >/dev/null && rm -f "$RUN/screen.ppm"
+  echo "$out"
+}
+
+cmd_status() {
+  if is_running; then echo "running: $(cat "$RUN/name") (pid $(cat "$RUN/qemu.pid"))"; else echo "stopped"; fi
+  [ -f "$BASE" ] && echo "base: $BASE ($(du -h "$BASE" | cut -f1) on disk)" || echo "base: not built"
+  echo "overlays:"; cmd_list | sed 's/^/  /'
+}
+
+ser() { $PY "$LIB/serial_exec.py" "$SERIAL_PORT" "$@"; }
+
+cmd_logfix() {  # restart the guest's syslogd if the boot-time race killed it (SHIMS.md 5.3)
+  # Factory race: rc.sysinit starts syslogd at nice 19; DHAVN_logrotate (S99) sends it SIGHUP as
+  # soon as it starts. sysklogd installs its SIGHUP handler only at the end of init(), so an
+  # early HUP kills the child; the parent then sleeps 300 s and exits, and nothing restarts it.
+  # Under TCG the starved nice-19 child loses this race on most boots; log.log then stays empty.
+  ser exec 'n=0; while ! pidof DHAVN_logrotate >/dev/null && [ $n -lt 40 ]; do sleep 1; n=$((n+1)); done; sleep 2
+    if ps ax | grep -q "[s]yslogd.*defunct" || ! pidof syslogd >/dev/null; then
+      killall -9 syslogd 2>/dev/null; rm -f /var/run/syslogd.pid; (umask 000; /sbin/syslogd -m 0)
+      echo "==> guest syslogd was dead (boot race with DHAVN_logrotate); restarted"
+    fi' 90
+}
+
+cmd_phone() {  # phone plug [--full] | unplug : this machine's iPhone on the guest's console USB port
+  is_running || die "not running"
+  case "${1:-}" in
+    plug)
+      pgrep -f "qemu-system-i386.*-daemonize" >/dev/null && die "start the VM with: g80emu run <name> --phone"
+      local full=0 vid=05ac what=iPhone a
+      for a in "${@:2}"; do
+        case "$a" in
+          --full) full=1 ;;
+          # Android: matched by Google's vendor id only, so QEMU re-attaches the phone by itself when
+          # it re-enumerates as an AOA accessory (18d1:2d00/2d01). Other makes: G80_ANDROID_VID=<hex>.
+          --android) vid="${G80_ANDROID_VID:-18d1}"; what="Android phone" ;;
+          *) die "usage: g80emu phone plug [--full] [--android] | unplug" ;;
+        esac
+      done
+      if [ "$full" != 1 ]; then
+        # Unprivileged QEMU cannot take the phone away from macOS, so SET_CONFIGURATION fails and
+        # every later request then fails too. Keep the guest from configuring new USB devices:
+        # the phone enumerates, descriptors and control requests (Apple 0x53, 0x51) work, but no
+        # interface driver binds (no iPod source, no iAP). --full skips this; it needs QEMU as root.
+        ser exec 'for f in /sys/bus/usb/devices/usb*/authorized_default; do echo 0 > $f; done' 30
+        log "control-only mode (guest will not configure the phone). Full mode needs root: see docs/10 §4.5"
+      fi
+      mon "device_add usb-host,bus=ehci.0,port=1,id=phone0,guest-reset=off,vendorid=0x$vid"   # port 1 on 02:02.1 = console port "1-1"
+      log "$what plugged in (guest console port 1-1)" ;;
+    unplug)
+      mon "device_del phone0"
+      ser exec 'for f in /sys/bus/usb/devices/usb*/authorized_default; do echo 1 > $f; done' 30
+      log "phone unplugged" ;;
+    *) die "usage: g80emu phone plug [--full] [--android] | unplug" ;;
+  esac
+}
+
+cmd_ibox_install() {  # iBox stand-ins (SHIMS.md R10, R11): compile on the host, link + install in the running guest
+  is_running || die "not running (g80emu run <name>)"
+  local t="$WORK/.ibox"; rm -rf "$t"
+  "$SHIM/v4l2_ibox/build.sh" "$t" >/dev/null
+  "$SHIM/ibox_most/build.sh" "$t" >/dev/null
+  ser push "$t/v4l2_ibox.o" /tmp/v4l2_ibox.o
+  ser push "$t/ibox_most.o" /tmp/ibox_most.o
+  # The factory binaries are kept as <name>.real; a wrapper script preloads the stand-in.
+  ser exec 'set -e; cd /tmp; mount -o remount,rw /; mkdir -p /usr/lib/g80emu
+    gcc -shared -o /usr/lib/g80emu/v.new v4l2_ibox.o -lpthread -ldl
+    gcc -shared -o /usr/lib/g80emu/m.new ibox_most.o /lib/libdbus-1.so.3 -ldl -lpthread
+    chmod 755 /usr/lib/g80emu/*.new
+    mv -f /usr/lib/g80emu/v.new /usr/lib/g80emu/libv4l2_ibox.so
+    mv -f /usr/lib/g80emu/m.new /usr/lib/g80emu/libibox_most.so
+    wrap() { # <binary> <library>
+      [ -f "/app/bin/$1.real" ] || mv "/app/bin/$1" "/app/bin/$1.real"
+      printf "#!/bin/sh\n# g80emu iBox stand-in (SHIMS.md)\nexport LD_PRELOAD=/usr/lib/g80emu/%s\nexec /app/bin/%s.real \"\$@\"\n" "$2" "$1" > "/app/bin/$1"
+      chmod 755 "/app/bin/$1"; chown meego:meego "/app/bin/$1"
+    }
+    wrap AppIBox libv4l2_ibox.so
+    wrap DHAVN_MOSTManager libibox_most.so
+    # The frame feed disk (g80emu run --ibox = IDE primary slave) must be readable by the apps (uid meego).
+    echo "SUBSYSTEM==\"block\", KERNEL==\"sd?\", KERNELS==\"0:0:1:0\", ATTRS{model}==\"QEMU HARDDISK*\", MODE=\"0666\"" > /etc/udev/rules.d/99-g80emu-iboxfeed.rules
+    grep -q libv4l2_ibox /etc/g80emu-shim || echo "  /app/bin/AppIBox, DHAVN_MOSTManager -> wrappers preloading /usr/lib/g80emu/lib{v4l2_ibox,ibox_most}.so; 99-g80emu-iboxfeed.rules" >> /etc/g80emu-shim
+    sync; mount -o remount,ro / 2>/dev/null || true; ls -l /app/bin/AppIBox* /app/bin/DHAVN_MOSTManager* /usr/lib/g80emu' 120
+  rm -rf "$t"
+  log "installed. Restart the VM with:  g80emu stop; g80emu run <name> --ibox; g80emu micom --sysopt 000100000002000000"
+  log "then feed a picture:  g80emu aa  (Android Auto), or emulator/ibox_feed.py iphone|file|test   (Home > Bluelink > Apps shows it)"
+  log "undo: mv /app/bin/AppIBox.real /app/bin/AppIBox; mv /app/bin/DHAVN_MOSTManager.real /app/bin/DHAVN_MOSTManager; rm /etc/udev/rules.d/99-g80emu-iboxfeed.rules"
+}
+
+cmd_micom_rule() {  # install the current /dev/micom udev rule into a running overlay (findings.md F1)
+  # base.img predates the `ttyS4 -> /dev/micom` line in 99-g80emu-micom.rules, so a
+  # fresh overlay boots without /dev/micom: micommanager can't open the MICOM UART,
+  # MICOM never handshakes, and the UI stays in AppStandBy (black). This installs the
+  # current rule and creates the node live (no reboot needed). Idempotent; persists in
+  # the overlay. Run once after `g80emu run`, before `g80emu micom`.
+  is_running || die "not running (g80emu run <name>)"
+  ser push "$SHIM/99-g80emu-micom.rules" /tmp/99-g80emu-micom.rules
+  ser exec 'set -e; mount -o remount,rw / 2>/dev/null || true
+    cp /tmp/99-g80emu-micom.rules /etc/udev/rules.d/99-g80emu-micom.rules
+    chmod 0644 /etc/udev/rules.d/99-g80emu-micom.rules
+    # create the node now so the running stack sees it without a reboot
+    if [ -e /dev/ttyS4 ] && [ ! -e /dev/micom ]; then
+      ln -sf ttyS4 /dev/micom
+      stty -F /dev/ttyS4 115200 raw -echo -ixon -ixoff -icrnl -opost clocal -hupcl 2>/dev/null || true
+    fi
+    udevadm trigger --subsystem-match=tty 2>/dev/null || true
+    sync; mount -o remount,ro / 2>/dev/null || true
+    ls -l /dev/micom' 60
+  log "installed /dev/micom rule. If the UI was already black, restart: g80emu stop; run <name>; micom-rule; micom"
+}
+
+cmd_fixup() {  # bring an overlay of the Nov-11 base.img up to the current shim (SHIMS D1a, D4, jogd)
+  # base.img predates three later fixes, so a fresh overlay stalls UISM's load sequence at VR
+  # (AppVR cannot create its lock dir / persistman DB: "another Process Running!!") and never
+  # launches XMDATA/SETTING, and it has no /dev/input/micom/rotary_encoders (no jog spin):
+  #   D1a  /rw_data/data/** and /rw_data/tracker/** owned meego:meego
+  #   D4   /rw_data/data/AppEngineeringMode exists
+  #   J0   /sbin/g80-jogd + its inittab line (must start before UISM: reboot afterwards)
+  # Idempotent; persists in the overlay. Run once after the first boot, then restart the VM.
+  is_running || die "not running (g80emu run <name>)"
+  ser push "$SHIM/g80-jogd" /tmp/g80-jogd
+  ser exec 'set -e; mount -o remount,rw / 2>/dev/null || true
+    mkdir -p /rw_data/data/AppEngineeringMode
+    chown -R meego:meego /rw_data/data /rw_data/tracker
+    cp /tmp/g80-jogd /sbin/g80-jogd; chmod 755 /sbin/g80-jogd
+    grep -q g80-jogd /etc/inittab || printf "# g80emu shim: MICOM rotary-encoder stand-in (uinput)\nJ0:2345:respawn:/sbin/g80-jogd\n" >> /etc/inittab
+    sync; mount -o remount,ro / 2>/dev/null || true
+    ls -ld /rw_data/data/AppEngineeringMode; grep -c g80-jogd /etc/inittab' 60
+  log "overlay fixed up (D1a, D4, jogd). Restart: g80emu stop; g80emu run <name>"
+}
+
+cmd_gl_install() {  # EGL/GLES2 stand-in (SHIMS.md R7): compile on the host, link + install in the running guest
+  is_running || die "not running (g80emu run <name>)"
+  local t="$WORK/.gl"; rm -rf "$t"
+  "$SHIM/gl/build.sh" "$t" >/dev/null
+  ser push "$t/g80gl_egl.o" /tmp/g80gl_egl.o
+  ser push "$t/g80gl_gles2.o" /tmp/g80gl_gles2.o
+  # The guest's gcc cannot compile (cc1 lacks libgmp) but it links. The factory EMGD libraries
+  # (lib*.so.1.5.15.3226) stay in place; only the two SONAME symlinks are repointed.
+  ser exec 'set -e; cd /tmp; mount -o remount,rw /; mkdir -p /usr/lib/g80emu-gl
+    gcc -shared -Wl,-soname,libEGL.so.1 -o /usr/lib/g80emu-gl/egl.new g80gl_egl.o /usr/lib/libX11.so.6 -ldl
+    gcc -shared -Wl,-soname,libGLESv2.so.2 -o /usr/lib/g80emu-gl/gles2.new g80gl_gles2.o -ldl
+    chmod 755 /usr/lib/g80emu-gl/*.new
+    mv -f /usr/lib/g80emu-gl/egl.new /usr/lib/g80emu-gl/libEGL.so.1      # rename: running apps keep the old file
+    mv -f /usr/lib/g80emu-gl/gles2.new /usr/lib/g80emu-gl/libGLESv2.so.2
+    ln -sfn g80emu-gl/libEGL.so.1 /usr/lib/libEGL.so.1
+    ln -sfn g80emu-gl/libGLESv2.so.2 /usr/lib/libGLESv2.so.2
+    grep -q g80emu-gl /etc/g80emu-shim || echo "  /usr/lib/libEGL.so.1, libGLESv2.so.2 -> g80emu-gl/ (EGL/GLES2 on Mesa swrast GLX)" >> /etc/g80emu-shim
+    sync; mount -o remount,ro / 2>/dev/null || echo "(root stays read-write until the VM restarts)"; ls -l /usr/lib/libEGL.so.1 /usr/lib/libGLESv2.so.2' 120
+  rm -f /tmp/g80gl_egl.o /tmp/g80gl_gles2.o
+  rm -rf "$t"
+  log "installed. Restart the VM (g80emu stop; run; micom) so every app loads it."
+  log "undo: ln -sfn libEGL.so.1.5.15.3226 /usr/lib/libEGL.so.1; ln -sfn libGLESv2.so.1.5.15.3226 /usr/lib/libGLESv2.so.2"
+}
+
+cmd_gps_install() {  # GPS UART kernel module + hw_version init hook (SHIMS.md)
+  is_running || die "not running (g80emu run <name>)"
+  local t="$WORK/.gps_ko"; rm -rf "$t"
+  "$SHIM/gps_uart/build.sh" "$t" >/dev/null
+  ser push "$t/g80emu_gps.ko" /tmp/g80emu_gps.ko
+  rm -rf "$t"
+  ser exec 'set -e; mount -o remount,rw / 2>/dev/null || true
+    mkdir -p /lib/modules/g80emu
+    mv -f /tmp/g80emu_gps.ko /lib/modules/g80emu/g80emu_gps.ko
+    chmod 644 /lib/modules/g80emu/g80emu_gps.ko
+    cat > /etc/rc.d/init.d/g80emu_gps <<'\''INIT'\''
+#!/bin/sh
+# g80emu GPS UART module + built-in micom hw_version (loads before S60gps_set)
+case "$1" in
+  start)
+    echo 8 > /sys/module/micom/parameters/hw_version 2>/dev/null || true
+    [ -e /sys/bus/pci/drivers/serial/0000:02:09.0 ] && echo -n 0000:02:09.0 > /sys/bus/pci/drivers/serial/unbind 2>/dev/null || true
+    grep -q "^g80emu_gps " /proc/modules 2>/dev/null || insmod /lib/modules/g80emu/g80emu_gps.ko
+    [ -e /sys/bus/pci/drivers/g80emu_gps/0000:02:09.0 ] || echo -n 0000:02:09.0 > /sys/bus/pci/drivers/g80emu_gps/bind 2>/dev/null || true
+    n=0
+    while [ ! -e /dev/ttyPCH1 ] && [ $n -lt 20 ]; do sleep 0.2; n=$((n+1)); done
+    if [ ! -e /dev/ttyPCH1 ] && [ -r /sys/class/tty/ttyPCH1/dev ]; then
+      IFS=: read MAJ MIN < /sys/class/tty/ttyPCH1/dev
+      mknod -m 0660 /dev/ttyPCH1 c "$MAJ" "$MIN"
+      chown meego:dialout /dev/ttyPCH1 2>/dev/null || true
+    fi
+    ;;
+  stop)
+    rmmod g80emu_gps 2>/dev/null || true
+    ;;
+esac
+INIT
+    chmod 755 /etc/rc.d/init.d/g80emu_gps
+    for rl in 3 4 5; do
+      ln -sf ../init.d/g80emu_gps "/etc/rc.d/rc${rl}.d/S59g80emu_gps"
+    done
+    /etc/rc.d/init.d/g80emu_gps start
+    grep -q g80emu_gps /etc/g80emu-shim 2>/dev/null || echo "  /lib/modules/g80emu/g80emu_gps.ko + S59g80emu_gps -> /dev/ttyPCH1 + micom hw_version=8" >> /etc/g80emu-shim
+    sync; mount -o remount,ro / 2>/dev/null || true
+    ls -l /dev/ttyPCH1
+    printf "hw_version="; cat /sys/module/micom/parameters/hw_version
+    cat /proc/tty/driver/pch_uart' 120
+  log "installed GPS UART kernel module. Reboot (g80emu stop; run ...) so DHAVN_GPSset and AppGPS/AppNavi use /dev/ttyPCH1 from boot."
+}
+
+cmd_can_install() {  # can0 stand-in (SHIMS.md R14): g80emu_can.ko + init hook + cansend_g80 test tool
+  is_running || die "not running (g80emu run <name>)"
+  local t="$WORK/.can_ko"; rm -rf "$t"
+  "$SHIM/can_uart/build.sh" "$t" >/dev/null
+  ser push "$t/g80emu_can.ko" /tmp/g80emu_can.ko
+  ser push "$t/cansend_g80" /tmp/cansend_g80
+  rm -rf "$t"
+  # Loaded from an inittab sysinit line placed BEFORE "si::sysinit:/etc/rc.d/rc.sysinit" (sysinit lines run
+  # in file order), so can0 exists from the start, as the car's built-in micomspi makes it:
+  #  * the factory DHAVN_UcsDaemon (started by rc.sysinit:101) crashes on any "net" udev event it sees:
+  #    it strcmp()s ID_MODEL_ID, NULL for can0 (udevmon.c:160-161). Loaded after rc.sysinit, or live,
+  #    can0's add event reaches it (seen 2026-12-06). Loaded before udevd starts, only coldplug sees it.
+  #  * every QCAN app resolves can0 once at start-up (docs/41 §9.2); an rc5 S-link would race UISM
+  #    ("l5:5:once" is not waited for, uxlaunch starts in parallel).
+  #  * 8250_pci is a module not loaded yet, so 02:0a.0 is unbound and the driver takes it on insmod.
+  # can0 is left down: the factory rc.local (S99local) sets the bitrate and brings it up, as on the car.
+  ser exec 'set -e; mount -o remount,rw / 2>/dev/null || true
+    mkdir -p /lib/modules/g80emu
+    mv -f /tmp/g80emu_can.ko /lib/modules/g80emu/g80emu_can.ko
+    chmod 644 /lib/modules/g80emu/g80emu_can.ko
+    mv -f /tmp/cansend_g80 /usr/bin/cansend_g80
+    chmod 755 /usr/bin/cansend_g80
+    cat > /etc/rc.d/init.d/g80emu_can <<'\''INIT'\''
+#!/bin/sh
+# g80emu can0 stand-in (SHIMS.md R14): g80emu_can.ko registers can0 (loopback CAN netdev) and
+# drives the QEMU pci-serial 0000:02:0a.0 as its host link (can_sim.py). Run from inittab
+# (C0::sysinit) BEFORE rc.sysinit: no /proc or /sys yet, udevd and DHAVN_UcsDaemon not started,
+# 8250_pci not loaded (02:0a.0 unbound). Also usable later by hand (unbinds serial first).
+D=0000:02:0a.0
+case "$1" in
+  start)
+    [ -e /sys/bus/pci/drivers/serial/$D ] && echo -n $D > /sys/bus/pci/drivers/serial/unbind
+    if [ -r /proc/modules ]; then grep -q "^g80emu_can " /proc/modules || insmod /lib/modules/g80emu/g80emu_can.ko
+    else insmod /lib/modules/g80emu/g80emu_can.ko; fi
+    [ -d /sys/bus/pci/drivers/g80emu_can ] && [ ! -e /sys/bus/pci/drivers/g80emu_can/$D ] && echo -n $D > /sys/bus/pci/drivers/g80emu_can/bind
+    true
+    ;;
+  stop)
+    ip link set can0 down 2>/dev/null
+    rmmod g80emu_can 2>/dev/null || true
+    ;;
+esac
+INIT
+    chmod 755 /etc/rc.d/init.d/g80emu_can
+    grep -v "g80emu_can start\|g80emu shim: can0" /etc/inittab > /tmp/inittab.can
+    awk "/^si::sysinit:/ { print \"# g80emu shim: can0 stand-in, before rc.sysinit (SHIMS.md R14)\"; print \"C0::sysinit:/etc/rc.d/init.d/g80emu_can start\" } { print }" /tmp/inittab.can > /tmp/inittab.new
+    grep -q "^C0::sysinit:" /tmp/inittab.new && cat /tmp/inittab.new > /etc/inittab; rm -f /tmp/inittab.can /tmp/inittab.new
+    grep -q g80emu_can /etc/g80emu-shim 2>/dev/null || echo "  /lib/modules/g80emu/g80emu_can.ko + inittab C0 -> can0 (host link 02:0a.0); /usr/bin/cansend_g80" >> /etc/g80emu-shim
+    sync; mount -o remount,ro / 2>/dev/null || true
+    grep -n "sysinit" /etc/inittab; ls -l /lib/modules/g80emu/g80emu_can.ko /usr/bin/cansend_g80' 120
+  log "installed can0 stand-in (not loaded now: see SHIMS.md R14). Reboot (g80emu stop; run ...): can0 then exists"
+  log "before UISM starts the QCAN apps, and the factory rc.local brings it up at 1 Mbit/s."
+  log "host side: g80emu can log | g80emu can send <id> <hex> | g80emu can expect <id> [secs]; guest: cansend_g80"
+}
+
+usage() {
+  cat <<EOF
+g80emu — Genesis G80 9.2" DIS firmware emulator (QEMU i386)
+
+  build [--no-vr]           build base.img from factory images (once)
+  new <name>                create a disposable overlay for an experiment
+  run <name> [opts]         boot it.  --gui  --sd <dir|img|img.gz>  --usb <dir|img> (console port)
+                                      --usb-rear <dir|img>
+                                      --phone (needed for 'phone plug')  --ibox (projection net)
+                                      --full-ibox (dual-ECU co-orchestration with QEMU ARM iBox)
+                                      --usb-host <vid>:<pid>
+                                      --append "<kernel args>"  --kernel <bzImage>
+                                      --micom "<sim opts>" (e.g. "--sysopt 000100000002000000")
+                                      --no-micom (don't start the MICOM simulator)
+                                      --gps "<sim opts>"   --no-gps (don't start gps_sim.py)
+                                      --can "<sim opts>"   --no-can (don't start can_sim.py)
+  wait [secs]               block until the guest serial shell answers; also restarts the
+                            guest's syslogd if the boot race killed it (logfix)
+  exec '<cmd>' [secs]       run a command as root in the guest (exit code passes through)
+  push <local> <remote>     copy a file into the guest (over serial; small files)
+  pull <remote> <local>     copy a file out of the guest
+  shell                     interactive serial root shell (Ctrl-C to leave)
+  shot [out.png]            screenshot the head unit display
+  micom [sim opts] | log | status | stop
+                            MICOM simulator. 'run' starts it in the background before the
+                            guest boots (it must catch the boot exchange, or the UI stays
+                            black: findings.md F11). 'micom' alone ensures it runs; with
+                            options it restarts it (boot-time answers need a VM restart:
+                            run <name> --micom "<opts>"). 'micom log' follows the log
+  web [--port N]            car control panel (keys, jog dial, touch screen mirror,
+                            MICOM log) at http://127.0.0.1:$WEB_PORT/
+  phone plug [--full] [--android] | unplug   pass this machine's iPhone (or, with --android,
+                            Android phone) through as if plugged into the console USB port
+                            (VM started with --phone). Default is control-only; --full needs
+                            QEMU running as root. G80_ANDROID_VID=<hex> overrides Android VID (18d1)
+  sd insert <name|dir|img> | eject | status  hot-swap SD card (/navi)
+  usb plug [--rear] <dir|img> | unplug       insert / pull a USB stick while the VM runs
+  gl-install                build + install the EGL/GLES2 stand-in into the running overlay
+  fixup                     bring an old-base overlay up to SHIMS D1a/D4 + jogd (then restart)
+                            (once per overlay; without it QGLWidget apps crash and the
+                            app load sequence stops before Settings)
+  gps-install               build + install micom.ko & g80emu_gps.ko (/dev/ttyPCH1) into overlay
+  gps [opts] | log | status | stop
+                            GPS NMEA/HIPPO serial simulator on port $GPS_PORT (gps_sim.py)
+  can-install               build + install g80emu_can.ko (can0, host link 02:0a.0), its inittab hook and
+                            the guest test tool cansend_g80 into the running overlay (then reboot)
+  can [opts] | log | status | stop | send <id> <hex> | expect <id>[,<id>] [secs] | last <id>
+                            can0 host end (can_sim.py) on port $CAN_PORT, control $CAN_CTL_PORT; 'run' starts
+                            it; frames in \$RUN/can.log (candump lines). opts e.g.
+                            --decoder emulator/can_decoders.py
+  ibox-install              build + install the iBox stand-ins into the running overlay (once per
+                            overlay): the /dev/video/ibox picture source and the iBox's answers
+                            on MOST. Then run with --ibox and feed frames with ibox_feed.py
+  micom-rule                install the /dev/micom udev rule into a fresh overlay (needed until
+                            base.img is rebuilt; without it MICOM never handshakes = black screen).
+                            Run once after 'run', before 'micom'.
+  ibox-dummy start [opts] | stop | restart | status
+                            start the iBox ADB dummy server inside the guest
+                            opts: --state adb-open|closed|silent  --mac XX:XX:XX:XX:XX:XX  --host IP
+  ibox-swdl start | stop | restart | status
+                            bring the headless SWDL stand-in up for a no-car flash: launch the
+                            wrapped DHAVN_MOSTManager (preloading libibox_most.so, SHIMS R11) on
+                            the meego session bus so com.dhavn.mostmanager.qtdbus is claimed and
+                            /swdl + /diagnosis answer the quick flash (findings.md F6). Runs
+                            ibox-install first if the stand-in is not yet installed in the overlay.
+  ibox start [opts] | stop | status | apps | mode <id> | touch <x> <y> | shell [cmd] | shot [out.png]
+                            manage the co-orchestrated full iBox (ARM Android 2.3.4 userspace & App Grid)
+                            opts: --qemu, --gui, --ram <MB>, --disk <path>
+  aa [--no-audio] [--dpi N] Android Auto from the Android phone plugged into this machine, shown on
+                            the iBox screen (Home > Bluelink > Apps); touches from 'g80emu web'.
+                            Waits for the phone. VM started with --ibox, after ibox-install
+  stop | status | list | rm <name>
+  snap <name> <tag> | snap <name> --revert <tag> | snap <name> --list
+  fatimg <dir> <out.img> [MB]   build an SD-card/USB-stick image from a folder
+
+Paths: firmware \$G80_FW_DIR=$FW
+       work     \$G80_EMU_DIR=$WORK
+EOF
+}
+
+cmd_ibox() {
+  local act="${1:-status}"; shift || true
+  case "$act" in
+    start)
+      local gui=0 qemu=0 extra=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --gui) gui=1 ;;
+          --qemu) qemu=1 ;;
+          *) extra="$extra $1" ;;
+        esac; shift
+      done
+      mkdir -p "$RUN"
+      [ -f "$RUN/iboxfb.img" ] || dd if=/dev/zero of="$RUN/iboxfb.img" bs=1m count=8 2>/dev/null
+
+      # 1. Start authentic FrameDaemon & App Grid engine (writes to iboxfb.img, listens on UDP 5277)
+      if [ -f "$RUN/ibox_framed.pid" ] && kill -0 "$(cat "$RUN/ibox_framed.pid")" 2>/dev/null; then
+        log "iBox FrameDaemon already running (pid $(cat "$RUN/ibox_framed.pid"))"
+      else
+        nohup $PY "$HERE/ibox/ibox_framed.py" --feed-disk "$RUN/iboxfb.img" --touch-port 5277 > "$RUN/ibox_framed.log" 2>&1 &
+        echo $! > "$RUN/ibox_framed.pid"
+        log "iBox FrameDaemon & App Grid engine started (pid $(cat "$RUN/ibox_framed.pid"))"
+      fi
+
+      # 2. Optional QEMU ARM VM
+      if [ "$qemu" = 1 ]; then
+        local qemu_ibox="$HERE/ibox/qemu_run.sh"
+        [ -x "$qemu_ibox" ] || die "cannot find executable $qemu_ibox"
+        if [ -f "$RUN/ibox_qemu.pid" ] && kill -0 "$(cat "$RUN/ibox_qemu.pid")" 2>/dev/null; then
+          log "iBox QEMU VM already running (pid $(cat "$RUN/ibox_qemu.pid"))"
+        else
+          local qemu_args=(--daemon)
+          [ "$gui" = 1 ] && qemu_args+=(--display default)
+          [ -n "$extra" ] && qemu_args+=($extra)
+          "$qemu_ibox" "${qemu_args[@]}"
+          log "iBox QEMU VM started (pid $(cat "$RUN/ibox_qemu.pid" 2>/dev/null || echo '?')); serial on port 31550, ADB on 31594"
+        fi
+      fi
+      ;;
+    stop)
+      if [ -f "$RUN/ibox_framed.pid" ]; then
+        local pid; pid="$(cat "$RUN/ibox_framed.pid")"
+        kill "$pid" 2>/dev/null || true
+        rm -f "$RUN/ibox_framed.pid"
+        log "iBox FrameDaemon stopped (pid $pid)"
+      fi
+      if [ -f "$RUN/ibox_qemu.pid" ]; then
+        local pid; pid="$(cat "$RUN/ibox_qemu.pid")"
+        kill "$pid" 2>/dev/null || true
+        rm -f "$RUN/ibox_qemu.pid"
+        log "iBox QEMU VM stopped (pid $pid)"
+      fi
+      if [ -f "$RUN/ibox_gateway.pid" ]; then
+        kill "$(cat "$RUN/ibox_gateway.pid")" 2>/dev/null || true
+        rm -f "$RUN/ibox_gateway.pid"
+      fi
+      if [ -f "$RUN/ibox_bridge.pid" ]; then
+        kill "$(cat "$RUN/ibox_bridge.pid")" 2>/dev/null || true
+        rm -f "$RUN/ibox_bridge.pid"
+      fi
+      pkill -f "emulator/ibox/most_gateway.py" 2>/dev/null || true
+      pkill -f "emulator/ibox/display_bridge.py" 2>/dev/null || true
+      pkill -f "emulator/ibox/ibox_framed" 2>/dev/null || true
+      log "iBox stopped"
+      ;;
+    status)
+      if [ -f "$RUN/ibox_framed.pid" ] && kill -0 "$(cat "$RUN/ibox_framed.pid")" 2>/dev/null; then
+        echo "iBox FrameDaemon: running (pid $(cat "$RUN/ibox_framed.pid"))"
+        echo "  Feed disk: $RUN/iboxfb.img"
+        echo "  Touch UDP: 127.0.0.1:5277"
+      else
+        echo "iBox FrameDaemon: stopped"
+      fi
+      if [ -f "$RUN/ibox_qemu.pid" ] && kill -0 "$(cat "$RUN/ibox_qemu.pid")" 2>/dev/null; then
+        echo "iBox QEMU VM: running (pid $(cat "$RUN/ibox_qemu.pid"))"
+        if nc -z 127.0.0.1 31594 2>/dev/null; then
+          echo "  ADB TCP 31594: OPEN"
+        else
+          echo "  ADB TCP 31594: listening / waiting for guest boot..."
+        fi
+        if nc -z 127.0.0.1 31550 2>/dev/null; then
+          echo "  Serial TCP 31550: OPEN"
+        fi
+      else
+        echo "iBox QEMU VM: stopped"
+      fi
+      ;;
+    shell)
+      if nc -z 127.0.0.1 31594 2>/dev/null; then
+        echo "Connecting to iBox via ADB (127.0.0.1:31594)..."
+        adb connect 127.0.0.1:31594 2>/dev/null || true
+        exec adb -s 127.0.0.1:31594 shell "$@"
+      else
+        echo "ADB port not yet ready; connecting to serial console (port 31550)..."
+        exec nc 127.0.0.1 31550
+      fi
+      ;;
+    apps)
+      is_running || die "DIS VM not running"
+      log "Opening iBox Apps grid on DIS (Mode 193)..."
+      ser exec 'p=$(pgrep -f MOSTManager | head -n1); addr=$(tr "\0" "\n" < /proc/$p/environ 2>/dev/null | grep DBUS_SESSION_BUS_ADDRESS | cut -d= -f2-); [ -n "$addr" ] && su meego -c "DBUS_SESSION_BUS_ADDRESS=\"$addr\" dbus-send --session --dest=com.dhavn.mostmanager.qtdbus --type=method_call /hmi local.CHMIAdaptor.SetModeStatusIBOX uint32:1 uint32:193"' 10
+      log "SetModeStatusIBOX(1, 193) sent; AppIBox foregrounded on DIS display"
+      ;;
+    touch)
+      [ $# -ge 2 ] || die "usage: g80emu ibox touch <x> <y> [action]"
+      local tx="$1" ty="$2" tact="${3:-tap}"
+      $PY -c "import socket, json; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(json.dumps({'x': float('$tx'), 'y': float('$ty'), 'action': '$tact'}).encode(), ('127.0.0.1', 5277))"
+      log "Dispatched touch to iBox ($tx, $ty, $tact)"
+      ;;
+    mode)
+      [ $# -ge 1 ] || die "usage: g80emu ibox mode <mode_id>"
+      local mid="$1"
+      $PY -c "import socket, json; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(json.dumps({'mode': int('$mid')}).encode(), ('127.0.0.1', 5277))"
+      log "Switched iBox display to Mode $mid"
+      ;;
+    shot)
+      local out="${1:-$RUN/ibox_screen.png}"
+      $PY -c "import sys, os; sys.path.insert(0, '$REPO'); from emulator.ibox.ibox_framed import AppGridRenderer; r = AppGridRenderer(); r.render_current_screen().save('$out')"
+      log "iBox screen snapshot saved to $out"
+      echo "$out"
+      ;;
+    *)
+      die "usage: g80emu ibox {start [--qemu] [--gui]|stop|status|apps|mode <id>|touch <x> <y> [action]|shell [cmd]|shot [out.png]}"
+      ;;
+  esac
+}
+
+cmd_ibox_dummy() {
+  is_running || die "not running"
+  local act="${1:-status}"; shift || true
+  case "$act" in
+    start)
+      local state="adb-open" mac="00:11:20:00:00:01" host="172.16.0.101"
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --state) state="$2"; shift 2 ;;
+          --mac) mac="$2"; shift 2 ;;
+          --host) host="$2"; shift 2 ;;
+          *) shift ;;
+        esac
+      done
+      ser push "$HERE/ibox_dummy.py" /tmp/ibox_dummy.py
+      ser exec "ifconfig lo:1 $host netmask 255.255.0.0 up 2>/dev/null || true; pkill -f 'ibox_dummy.py' 2>/dev/null || true; nohup python /tmp/ibox_dummy.py --host $host --state $state --mac $mac > /tmp/ibox_dummy.log 2>&1 & sleep 1; ps ax | grep '[i]box_dummy.py'" 30
+      log "ibox-dummy started: $host (state=$state, mac=$mac)" ;;
+    stop)
+      ser exec "pkill -f 'ibox_dummy.py' 2>/dev/null || true; ifconfig lo:1 down 2>/dev/null || true; echo 'dummy stopped'" 10 ;;
+    restart)
+      cmd_ibox_dummy stop
+      cmd_ibox_dummy start "$@" ;;
+    status)
+      ser exec "ps ax | grep '[i]box_dummy.py'; ifconfig lo:1 2>&1" 10 ;;
+    *) die "usage: g80emu ibox-dummy start [--state adb-open|closed|silent] [--mac XX:XX:XX:XX:XX:XX] [--host IP] | stop | restart | status" ;;
+  esac
+}
+
+cmd_ibox_swdl() {  # headless SWDL stand-in (SHIMS.md R11): bring libibox_most.so up so that
+                   # com.dhavn.mostmanager.qtdbus is claimed on the meego *session* bus and the
+                   # /swdl + /diagnosis objects answer the flash sequence with no car present.
+                   #
+                   # On the bench there is no MOSTManager to request that bus name (findings.md
+                   # F6), so the quick flash can only fail gracefully. This launches the wrapped
+                   # DHAVN_MOSTManager headless, as the meego user, on the meego session bus: its
+                   # LD_PRELOAD shim (R11, self-register) claims the name and exposes the SWDL
+                   # interface, making a real end-to-end flash reachable headlessly. The flasher
+                   # (ibox_flash.py) then talks to it exactly as it does to the car.
+  is_running || die "not running (g80emu run <name>)"
+  local act="${1:-status}"; shift || true
+  local NAME="com.dhavn.mostmanager.qtdbus"
+  case "$act" in
+    start)
+      # 1. the stand-in library + MOSTManager wrapper must be installed/active in this overlay.
+      if ! ser exec '[ -f /usr/lib/g80emu/libibox_most.so ] && [ -f /app/bin/DHAVN_MOSTManager.real ] && echo HAVE' 20 2>/dev/null | grep -q HAVE; then
+        log "libibox_most.so / MOSTManager wrapper not installed in this overlay — running ibox-install first"
+        cmd_ibox_install
+      fi
+      # 2. launch the wrapped DHAVN_MOSTManager headless, as meego, on the meego session bus
+      #    (same bus the flasher and the UI apps use; discovered the way AppUpgrade does).
+      ser exec '
+        P=$(pidof UIStateManagerDaemon 2>/dev/null | tr " " "\n" | head -1)
+        [ -z "$P" ] && P=$(pgrep -u meego 2>/dev/null | head -1)
+        BUS="$DBUS_SESSION_BUS_ADDRESS"
+        [ -z "$BUS" ] && [ -n "$P" ] && BUS=$(tr "\0" "\n" < /proc/$P/environ 2>/dev/null | sed -n "s/^DBUS_SESSION_BUS_ADDRESS=//p" | head -1)
+        echo "swdl host session bus: ${BUS:-none}"
+        # Persist the EXACT bus we launch the shim on, so the name-check and status
+        # blocks (separate ser exec invocations) query the same bus instead of
+        # re-deriving it from a possibly-different meego process. Re-deriving was
+        # the cause of a false SWDL_NAME=ABSENT in the full E2E: the shim claimed
+        # the name on this bus while the checker looked at another.
+        [ -n "$BUS" ] && printf %s "$BUS" > /tmp/ibox_swdl.bus
+        # Free the bus name: the boot MOSTManager owns it but (no MOST hardware)
+        # never answers SWDL. Our shim provides /swdl + /diagnosis + /hmi itself.
+        pkill -f "/app/bin/DHAVN_MOSTManager" 2>/dev/null || true
+        pkill -f "g80emu-swdl-host" 2>/dev/null || true
+        sleep 1
+        # Host the R11 shim in a TRIVIAL process (not the real Qt DHAVN_MOSTManager):
+        # the real one opens a second session-bus connection and contends for the
+        # same name + the shared libdbus connection, which breaks shim ownership
+        # and servicing. A plain sleep with the preload lets the shim
+        # G80_IBOX_MOST_SELFREG constructor claim the name cleanly and run its own
+        # dispatch loop (findings.md F6; proven in isolation). Tracked by pidfile
+        # for stop/status. Runs as meego so it owns the name on the meego session bus.
+        PL=/usr/lib/g80emu/libibox_most.so
+        if id meego >/dev/null 2>&1; then
+          su meego -c "G80_IBOX_MOST_SELFREG=1 DBUS_SESSION_BUS_ADDRESS=$BUS LD_PRELOAD=$PL nohup sleep 2000000000 >/tmp/ibox_swdl.log 2>&1 & echo \$! > /tmp/ibox_swdl.pid"
+        else
+          G80_IBOX_MOST_SELFREG=1 DBUS_SESSION_BUS_ADDRESS=$BUS LD_PRELOAD=$PL nohup sleep 2000000000 >/tmp/ibox_swdl.log 2>&1 & echo $! > /tmp/ibox_swdl.pid
+        fi
+        sleep 2
+        { [ -f /tmp/ibox_swdl.pid ] && kill -0 "$(cat /tmp/ibox_swdl.pid)" 2>/dev/null && echo "swdl host pid $(cat /tmp/ibox_swdl.pid) running"; } || echo "(swdl host not running — see /tmp/ibox_swdl.log)"
+      ' 120
+      # 3. wait (bounded — never hangs) for the bus name to appear, then report CLAIMED/ABSENT.
+      log "waiting for $NAME on the session bus (bounded)…"
+      ser exec '
+        NAME="com.dhavn.mostmanager.qtdbus"
+        BUS=$(cat /tmp/ibox_swdl.bus 2>/dev/null)
+        if [ -z "$BUS" ]; then
+          P=$(pgrep -u meego 2>/dev/null | head -1)
+          BUS=$(tr "\0" "\n" < /proc/$P/environ 2>/dev/null | sed -n "s/^DBUS_SESSION_BUS_ADDRESS=//p" | head -1)
+        fi
+        i=0
+        while [ $i -lt 20 ]; do
+          if su meego -c "DBUS_SESSION_BUS_ADDRESS=$BUS dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames" 2>/dev/null | grep -q "$NAME"; then
+            echo "SWDL_NAME=CLAIMED ($NAME)"; exit 0
+          fi
+          i=$((i+1)); sleep 1
+        done
+        echo "SWDL_NAME=ABSENT ($NAME not on the session bus yet — needs the SHIMS R11 self-register shim)"
+      ' 60
+      log "swdl stand-in up (stop with: g80emu ibox-swdl stop)" ;;
+    status)
+      ser exec '
+        NAME="com.dhavn.mostmanager.qtdbus"
+        { [ -f /tmp/ibox_swdl.pid ] && kill -0 "$(cat /tmp/ibox_swdl.pid)" 2>/dev/null && echo "swdl host pid $(cat /tmp/ibox_swdl.pid) running"; } || echo "(no swdl host running)"
+        BUS=$(cat /tmp/ibox_swdl.bus 2>/dev/null)
+        if [ -z "$BUS" ]; then
+          P=$(pgrep -u meego 2>/dev/null | head -1)
+          BUS=$(tr "\0" "\n" < /proc/$P/environ 2>/dev/null | sed -n "s/^DBUS_SESSION_BUS_ADDRESS=//p" | head -1)
+        fi
+        if su meego -c "DBUS_SESSION_BUS_ADDRESS=$BUS dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames" 2>/dev/null | grep -q "$NAME"; then
+          echo "SWDL_NAME=CLAIMED ($NAME)"
+        else
+          echo "SWDL_NAME=ABSENT ($NAME)"
+        fi
+      ' 30 ;;
+    stop)
+      ser exec '[ -f /tmp/ibox_swdl.pid ] && kill "$(cat /tmp/ibox_swdl.pid)" 2>/dev/null; rm -f /tmp/ibox_swdl.pid /tmp/ibox_swdl.bus; pkill -f "sleep 2000000000" 2>/dev/null; echo "swdl host stopped"' 15 ;;
+    restart)
+      cmd_ibox_swdl stop
+      cmd_ibox_swdl start ;;
+    *) die "usage: g80emu ibox-swdl start | stop | restart | status" ;;
+  esac
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  build) cmd_build "$@" ;;
+  new) cmd_new "$@" ;;
+  rm) cmd_rm "$@" ;;
+  list) cmd_list ;;
+  snap) cmd_snap "$@" ;;
+  run) cmd_run "$@" ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  shot) cmd_shot "$@" ;;
+  wait) ser wait "${1:-300}" && cmd_logfix ;;
+  logfix) cmd_logfix ;;
+  exec) ser exec "$@" ;;
+  push) ser push "$@" ;;
+  pull) ser pull "$@" ;;
+  shell) is_running || die "not running"; echo "(serial root shell; Ctrl-C to leave)"; nc 127.0.0.1 "$SERIAL_PORT" ;;
+  fatimg) cmd_fatimg "$@" ;;
+  gl-install) cmd_gl_install ;;
+  gps-install) cmd_gps_install ;;
+  can-install) cmd_can_install ;;
+  ibox-install) cmd_ibox_install ;;
+  micom-rule) cmd_micom_rule ;;
+  fixup) cmd_fixup ;;
+  aa) is_running || die "not running (g80emu run <name> --ibox)"
+      [ -f "$RUN/iboxfb.img" ] || die "start the VM with --ibox"
+      pkill -f "ibox_feed.py" 2>/dev/null || true      # one writer for the feed disk
+      exec $PY "$HERE/ibox_feed.py" android --disk "$RUN/iboxfb.img" --run-dir "$RUN" "$@" ;;
+  ibox) cmd_ibox "$@" ;;
+  ibox-dummy) cmd_ibox_dummy "$@" ;;
+  ibox-swdl) cmd_ibox_swdl "$@" ;;
+  phone) cmd_phone "$@" ;;
+  sd) cmd_sd "$@" ;;
+  usb) cmd_usb "$@" ;;
+  web) exec $PY "$HERE/carpanel.py" --port "$WEB_PORT" --qmp "$QMP_PORT" --mon "$MON_PORT" --micom-ctl "$MICOM_CTL_PORT" --run-dir "$RUN" --micom-log "$RUN/micom.log" "$@" ;;
+  micom) cmd_micom "$@" ;;
+  gps) cmd_gps "$@" ;;
+  can) cmd_can "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac

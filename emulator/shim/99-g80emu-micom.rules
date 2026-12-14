@@ -1,0 +1,15 @@
+# g80emu shim: /dev/ttyAM0/3/4 are UART links to on-board peripherals.
+# UIStateManagerDaemon calls ttyAM0/ttyAM3 its "front"/"rear" UARTs (likely the
+# display/touch MCUs whose ATMEL firmware is in update/HU/firmware/DH_LCD_*),
+# and ttyAM4 is used near the upgrade-status code. Without these nodes the
+# daemon FD_SETs fd -1 and aborts. In QEMU they are extra 16550 UARTs (COM2-4)
+# whose host ends are TCP sockets (see `g80emu run`).
+# The MICOM MCU itself is SPI -> /dev/micom on the car. In QEMU it is a 5th
+# UART (pci-serial -> ttyS4) whose host end is emulator/micom_sim.py (tcp 4560).
+# micommanager_userspace only read()/write()s the node, so a raw tty is a
+# drop-in byte stream. Raw mode is essential: cooked mode mangles 0x03/0x0a/
+# 0x0d/0x11/0x13 bytes in the binary frames (see docs/11).
+KERNEL=="ttyS1", SYMLINK+="ttyAM0", MODE="0666"
+KERNEL=="ttyS2", SYMLINK+="ttyAM3", MODE="0666"
+KERNEL=="ttyS3", SYMLINK+="ttyAM4", MODE="0666"
+KERNEL=="ttyS4", SYMLINK+="micom", MODE="0666", RUN+="/bin/stty -F /dev/ttyS4 115200 raw -echo -ixon -ixoff -icrnl -opost clocal -hupcl"

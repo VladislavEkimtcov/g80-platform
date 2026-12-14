@@ -1,0 +1,162 @@
+#!/usr/bin/python
+# g80-jogd: emulator-only stand-in for the MICOM rotary-encoder input device.
+#
+# On the car the kernel "micom" driver creates three evdev devices with vendor
+# 0x016e (product 1 touchscreen, 2 buttons, 3 rotary encoders), and udev's
+# /lib/udev/is_micom links them under /dev/input/micom/. UIStateManagerDaemon's
+# JogDialListener reads /dev/input/micom/rotary_encoders and turns each
+# input_event (type != 0, value = signed detents) into:
+#     code 0 -> EVT_KEY_HU_JOG_DIAL_ENCODER  (103, head-unit TUNE knob)
+#     code 1 -> EVT_KEY_CCP_JOG_DIAL_ENCODER (104, centre-console jog dial)
+#     code 2 -> EVT_KEY_RRC_JOG_DIAL_ENCODER (105, rear-seat controller)
+# (IDs from the DWARF enum in /usr/lib/debug/app/bin/*.debug; the comments in
+# /usr/src/debug name 103 as CCP, which is stale.)
+#
+# QEMU has no such device, so this daemon creates it through /dev/uinput and
+# feeds it from the QEMU USB tablet, which it grabs exclusively:
+#     wheel                      -> CCP jog
+#     wheel + right button held  -> RRC jog
+#     wheel + middle button held -> HU tune knob
+#     pointer + left button      -> forwarded to a clone pointer ("g80emu touch")
+#                                   so X still gets touches but never the wheel
+# (Hard keys need no help: they are plain X keysyms grabbed by UISM, which the
+# QEMU USB keyboard already produces.)
+#
+# Must start before UISM (inittab), because UISM opens the device only once.
+# Python 2.6 (guest). Part of the g80emu shim; NOT present on the car.
+import errno, fcntl, os, select, struct, sys, time
+
+UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT, UI_SET_ABSBIT = 0x40045564, 0x40045565, 0x40045566, 0x40045567
+UI_DEV_CREATE = 0x5501
+EVIOCGRAB = 0x40044590
+EVIOCGNAME = lambda n: 0x80004506 | (n << 16)
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
+REL_WHEEL = 8
+ABS_X, ABS_Y = 0, 1
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
+ENC_HU, ENC_CCP, ENC_RRC = 0, 1, 2
+ABS_MAX = 0x7FFF  # QEMU usb-tablet range
+EVFMT = "llHHi"
+EVSZ = struct.calcsize(EVFMT)
+VERBOSE = "-v" in sys.argv
+DEBUG_FLAG, DEBUG_LOG = "/tmp/g80-jogd.debug", "/tmp/g80-jogd.log"
+
+
+def log(msg):
+    if VERBOSE:
+        sys.stderr.write("g80-jogd: %s\n" % msg)
+
+
+def uinput(name, vendor, product, evbits, keys=(), rels=(), absmax=None):
+    fd = os.open("/dev/uinput", os.O_WRONLY)
+    for e in evbits:
+        fcntl.ioctl(fd, UI_SET_EVBIT, e)
+    for k in keys:
+        fcntl.ioctl(fd, UI_SET_KEYBIT, k)
+    for r in rels:
+        fcntl.ioctl(fd, UI_SET_RELBIT, r)
+    amax = [0] * 64
+    for a, m in (absmax or {}).items():
+        fcntl.ioctl(fd, UI_SET_ABSBIT, a)
+        amax[a] = m
+    # struct uinput_user_dev: name[80], input_id{bustype,vendor,product,version},
+    # ff_effects_max, absmax/absmin/absfuzz/absflat[64]
+    dev = struct.pack("80sHHHHi", name, 0x19, vendor, product, 1, 0)
+    dev += struct.pack("64i", *amax) + "\0" * (3 * 64 * 4)
+    os.write(fd, dev)
+    fcntl.ioctl(fd, UI_DEV_CREATE)
+    return fd
+
+
+def emit(fd, events):
+    t = time.time()
+    s, us = int(t), int((t % 1) * 1e6)
+    # 2.6.37 uinput_write() injects only ONE event per write() (returns 16), so
+    # a batched frame would silently lose everything after its first event.
+    for ty, c, v in events:
+        os.write(fd, struct.pack(EVFMT, s, us, ty, c, v))
+
+
+def dev_name(fd):
+    return fcntl.ioctl(fd, EVIOCGNAME(256), "\0" * 256).split("\0", 1)[0]
+
+
+def find_tablets(have):
+    """Open and grab any new QEMU USB tablet event devices."""
+    for n in sorted(os.listdir("/dev/input")):
+        p = "/dev/input/" + n
+        if not n.startswith("event") or p in have.values():
+            continue
+        try:
+            fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        name = dev_name(fd)
+        if name.startswith("QEMU") and "Tablet" in name:
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, 1)
+            except IOError, e:
+                log("cannot grab %s: %s" % (p, e))
+            have[fd] = p
+            log("grabbed %s (%s)" % (p, name))
+        else:
+            os.close(fd)
+
+
+def main():
+    enc = uinput("LG IVI MICOM Rotary Encoders (g80emu)", 0x016E, 0x0003, (EV_REL,),
+                 rels=(0, 1, 2))
+    touch = uinput("g80emu touch", 0x0627, 0x0002, (EV_KEY, EV_ABS),
+                   keys=(BTN_LEFT,), absmax={ABS_X: ABS_MAX, ABS_Y: ABS_MAX})
+    log("encoder + touch devices created")
+    tablets, held, last_scan = {}, set(), 0
+    while True:
+        if time.time() - last_scan > 3:
+            find_tablets(tablets)
+            last_scan = time.time()
+        try:
+            ready = select.select(list(tablets), [], [], 1.0)[0]
+        except select.error:
+            continue
+        for fd in ready:
+            try:
+                data = os.read(fd, EVSZ * 64)
+            except OSError, e:
+                if e.errno != errno.EAGAIN:
+                    log("lost %s" % tablets[fd])
+                    os.close(fd)
+                    del tablets[fd]
+                continue
+            # Touch events are emitted IMMEDIATELY, one synthetic SYN at the
+            # end of the read. Buffering until the tablet's own EV_SYN and
+            # resetting the buffer per read (the old design) loses or delays
+            # touches whenever a batch and its SYN straddle two reads - the
+            # emulator's touches then arrive in late bursts or not at all,
+            # while the wheel path (emitted inline) stayed perfect.
+            touched = False
+            for i in range(0, len(data) - EVSZ + 1, EVSZ):
+                _, _, typ, code, val = struct.unpack(EVFMT, data[i:i + EVSZ])
+                if os.path.exists(DEBUG_FLAG):  # touch it in the guest to trace raw input
+                    open(DEBUG_LOG, "a").write("%s %d %d %d\n" % (tablets[fd], typ, code, val))
+                if typ == EV_ABS and code in (ABS_X, ABS_Y):
+                    emit(touch, [(typ, code, val)])
+                    touched = True
+                elif typ == EV_KEY and code == BTN_LEFT:
+                    emit(touch, [(typ, code, val)])
+                    touched = True
+                elif typ == EV_KEY and code in (BTN_RIGHT, BTN_MIDDLE):
+                    if val:
+                        held.add(code)
+                    else:
+                        held.discard(code)
+                elif typ == EV_REL and code == REL_WHEEL and val:
+                    which = ENC_RRC if BTN_RIGHT in held else ENC_HU if BTN_MIDDLE in held else ENC_CCP
+                    # wheel down (val < 0) = clockwise = +1, like turning the dial right
+                    emit(enc, [(EV_REL, which, -val), (EV_SYN, 0, 0)])
+                    log("%s %+d" % (("HU", "CCP", "RRC")[which], -val))
+            if touched:
+                emit(touch, [(EV_SYN, 0, 0)])
+
+
+if __name__ == "__main__":
+    main()

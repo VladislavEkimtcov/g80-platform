@@ -1,0 +1,6 @@
+#!/bin/dash
+# g80emu shim: login program for the serial console (ignores agetty's args).
+export HOME=/root TERM=vt100 PS1='g80emu# '
+export PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin:/app/bin
+cd /
+exec /bin/bash --noprofile --norc +H -i

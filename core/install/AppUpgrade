@@ -1,0 +1,1003 @@
+#!/bin/bash
+# G80 Apps: checked installer / restorer for the "Apps" launcher in the SiriusXM Data slot (app 25).
+# Spec: apps/specs/70_cartridge.md (the cartridge: one armed OEM card), rules from apps/specs/60_cards.md.
+# Grew out of the Pandora-slot installer (archived: attic/pandora_slot/).
+#
+# Runs in place of the factory updater (docs/13 section 6.1) from an ARMED card: make_cartridge.sh --arm
+# moved the card's own AppUpgrade, .lge.upgrade.xml and *.ver into g80apps/.installer/stash/ and put ours
+# (version + 1, so Update is offered) at the card root. After a successful run this installer DISARMS the
+# card: the stashed factory files go back to the root, ours to g80apps/.installer/armed/ (section 4.3).
+# When the card carries the guided screens (g80apps/.installer/guide/guide.py) and this copy is not
+# already the guide's child, it hands over to the guide (python), which shows the steps and runs this
+# file again as its child (G80CP_CHILD=1).
+#
+# What it does is decided by g80apps/.installer/manifest on the card (paths relative to .installer/):
+#
+#   ACTION check|install|restore|stock
+#   SUPPORTED <software version> <build date> <kernel release>
+#   FACTORY <target path> <sha256 of the factory file> <software version>
+#   VERSION shell|launcher <dotted version>      what this card installs (version gate, section 4.2)
+#   FILE <target path> <payload file> <sha256 of the payload>
+#   SELFTEST <target path of a FILE> <args...>   run "<target>.g80new <args>" as meego before the
+#                                                rename: exit 0 + "selftest ok" or nothing changes
+#   TREE <dest under /usr_data/g80/> <payload dir> <listing file>
+#                                                listing lines: <sha256> <mode> <relative path>
+#   MKDIR <path under /usr_data/g80> <owner:group> <mode>
+#   UNLINK <path under /usr_data/g80/>           remove a file; missing is fine
+#   REQUIRE <shell command that must succeed>
+#
+# g80apps/.installer/STATE (written by make_cartridge.sh, updated by the disarm):
+#   state armed|disarming|disarmed    action <action>
+#   stash <file name> <sha256>        a card-root file that was moved into stash/ when the card was armed
+#   root <file name> <sha256>         a file make_cartridge.sh put at the card root (ours)
+#
+# Actions: check (all checks, no change), install (FILE + SELFTEST + MKDIR + TREE + UNLINK, then the
+# live swap of app 25), restore (FILE targets back to the factory backup, /app/g80cp removed, live
+# swap to the factory app; /usr_data/g80 is left in place), stock (writes /usr_data/g80/disabled.once
+# only). Apps themselves are not installed: they run from the card (g80apps/<id>/).
+#
+# Rules (docs/13 section 10.4):
+#   * Every check runs before anything is written. One failed check = no change.
+#   * A file is only replaced if its current content is the factory file for the running software
+#     version, or a replacement this installer put there (the payload, or a hash in /app/g80cp/state).
+#   * The factory file is kept in /app/g80cp/backup and verified before and after it is copied.
+#   * Temporary file + verify + rename; the root filesystem is read-write only while writing.
+#   * One run at a time (lock), a tree swap interrupted by a crash is finished or undone at the
+#     next run.
+#   * Apps on the unit newer than on the card: refused, the card stays armed (rebuild it on the Mac).
+#   * The disarm runs only after a successful run, one rename at a time with sync after each:
+#     .lge.upgrade.xml first (from then on Update is no longer offered), then *.ver, AppUpgrade last.
+#     A power cut inside the disarm leaves a half-disarmed card that only the Mac repairs (spec 70
+#     section 4.3); the guide therefore keeps "do not turn off the car" up until the disarm is done.
+# A report is written to g80probe/<action>_<timestamp>/REPORT.txt on the card, ending in RESULT:.
+# Restart (owner, 2026-12-01): the home screen (AppHomeMenu) reads its icons and labels once at start, so an
+# install or restore that replaced a FILE target writes RESTART (why) next to the report and "restart=1" to
+# G80CP_STATUS; the guide shows its closing line, then restarts the unit the factory updater's way (MICOM
+# LgeDBus_ResetHWPeripheral). Not for a card left armed, a refused run or "already installed".
+# Every report records the boot id and uptime, so the next card run shows that the unit restarted.
+#
+# Host test mode (apps/install/test_installer.sh): G80_ROOT=<dir> prefixes every absolute path
+# (/proc/mounts -> $G80_ROOT/proc_mounts, /proc -> $G80_ROOT/proc, uname -r -> $G80_ROOT/uname_r),
+# mount/su/kill are simulated (no real process is ever signalled), G80_TEST_NOSU=1 runs SELFTEST
+# directly, G80_TEST_OWNER replaces meego:meego, G80_TEST_RELAUNCH=1 makes a simulated SIGTERM
+# write UISM's relaunch lines (=silent: only a new app 25 process appears), G80_TEST_START=<cmd> stands in for the fallback start,
+# G80_TEST_FAIL_TREE=<dest> makes that tree's install fail (rollback test), G80_TEST_CUT=disarm<n> kills
+# this run right after disarm step n (1-3: a power cut), G80_TEST_DAMAGE_STASH=<name> damages that stash
+# file just before the disarm.
+
+INSTALLER_VERSION=5
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export LANG=C LC_ALL=C
+umask 022
+
+R=${G80_ROOT:-}
+TEST=""; [ -n "$R" ] && TEST=1
+MOUNTS=/proc/mounts; PROC=/proc
+[ -n "$TEST" ] && { MOUNTS=$R/proc_mounts; PROC=$R/proc; }
+
+STATE_DIR=$R/app/g80cp
+BACKUP_DIR=$STATE_DIR/backup
+STATE_FILE=$STATE_DIR/state
+G80=$R/usr_data/g80
+UISM_LOG=$R/log_data/log/log.log
+SHELL_LOG=$G80/log/shell.log
+MEEGO=meego:meego
+[ -n "$TEST" ] && MEEGO=${G80_TEST_OWNER:-$(id -un):$(id -gn)}
+STAMP=$(date +%Y%m%d_%H%M%S 2>/dev/null || echo unknown)_$$
+DEFAULT_ARGV="bg -vext_display :0.2 -l:7 -cv:1 -vv:17 -screen :front -sv:2 -pst:1 -lm:0 -bdv:0"
+
+# ------------------------------------------------------------ portable helpers (unit = GNU coreutils)
+if command -v gsha256sum >/dev/null 2>&1; then sha() { gsha256sum "$1" 2>/dev/null | cut -c1-64; }
+elif command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
+else sha() { shasum -a 256 "$1" 2>/dev/null | cut -c1-64; }; fi
+if stat -c %s / >/dev/null 2>&1; then
+    fsize() { stat -c %s "$1" 2>/dev/null; }; fowner() { stat -c '%U:%G' "$1" 2>/dev/null; }; fmode() { stat -c %a "$1" 2>/dev/null; }
+elif command -v gstat >/dev/null 2>&1; then
+    fsize() { gstat -c %s "$1" 2>/dev/null; }; fowner() { gstat -c '%U:%G' "$1" 2>/dev/null; }; fmode() { gstat -c %a "$1" 2>/dev/null; }
+else
+    fsize() { stat -f %z "$1" 2>/dev/null; }; fowner() { stat -f '%Su:%Sg' "$1" 2>/dev/null; }; fmode() { stat -f %Lp "$1" 2>/dev/null; }
+fi
+nap() { sleep 0.5 2>/dev/null || sleep 1; }
+# mount: real on the unit, recorded in test mode
+domount() { if [ -n "$TEST" ]; then echo "mount $*" >> "$R/mount.log"; return 0; fi; mount "$@"; }
+
+# ------------------------------------------------------------ locate the card
+# the SD card at /navi, then USB sticks (mounted under /rw_data/media/; /media is a symlink to it).
+# /proc/mounts writes a space in a mount point as \040 (a stick labelled "NO NAME"): unescaped here and read
+# line by line, never word-split (docs/37 H3.1).
+unesc_mp() { local m=${1//\\040/ }; m=${m//\\011/	}; printf '%s' "${m//\\134/\\}"; }
+usb_mps() {
+    local dev mp rest
+    while read -r dev mp rest; do
+        case "$mp" in /rw_data/media/*|/media/*) unesc_mp "$mp"; echo ;; esac
+    done < "$MOUNTS" 2>/dev/null
+}
+card_state_of() { awk '$1=="state" {print $2; exit}' "$R$1/g80apps/.installer/STATE" 2>/dev/null; }
+# The first ARMED card wins, so a disarmed Apps card left in /navi never hides an armed install / restore /
+# stock stick (docs/37 H3.2). A card with no armed STATE is taken only when no medium has an armed one (its
+# checks then say why it is refused). The guide hands its pick to this child run (G80CP_SRC_MP).
+SRC=""; SRC_MP=""; FIRST_MP=""
+pick_card() {
+    local mp=$1
+    [ -n "$mp" ] && [ -f "$R$mp/g80apps/.installer/manifest" ] || return 1
+    [ -n "$FIRST_MP" ] || FIRST_MP=$mp
+    case "$(card_state_of "$mp")" in armed|disarming) SRC=$R$mp; SRC_MP=$mp; return 0 ;; esac
+    return 1
+}
+if [ -n "${G80CP_SRC_MP:-}" ] && [ -f "$R$G80CP_SRC_MP/g80apps/.installer/manifest" ]; then
+    SRC=$R$G80CP_SRC_MP; SRC_MP=$G80CP_SRC_MP
+else
+    pick_card /navi || while IFS= read -r mp; do pick_card "$mp" && break; done <<EOF_MPS
+$(usb_mps)
+EOF_MPS
+    [ -n "$SRC" ] || { [ -n "$FIRST_MP" ] && { SRC=$R$FIRST_MP; SRC_MP=$FIRST_MP; }; }
+fi
+export G80CP_SRC_MP=$SRC_MP
+INST="$SRC/g80apps/.installer"
+MAN="$INST/manifest"
+CSTATE="$INST/STATE"
+
+# ------------------------------------------------------------ hand over to the guided screens
+# (only on the unit; the guide runs this file again as its child with G80CP_CHILD=1)
+if [ -z "${G80CP_CHILD:-}$TEST${G80CP_NOGUIDE:-}" ] && [ -n "$SRC" ] && [ -f "$INST/guide/guide.py" ] \
+   && command -v python >/dev/null 2>&1; then
+    G=/tmp/g80cp_guide_$$
+    rm -rf "$G"
+    if mkdir -p "$G" && cp "$INST"/guide/*.py "$G/" 2>/dev/null && cp "$SRC/AppUpgrade" "$G/AppUpgrade" 2>/dev/null \
+       && [ -f "$G/guide.py" ] && [ -f "$G/x15_guide.py" ] && [ -f "$G/x15_osd.py" ] && [ -f "$G/x15_ask.py" ] \
+       && [ -f "$G/x15_common.py" ]; then
+        chmod 755 "$G/AppUpgrade"
+        export DISPLAY="${DISPLAY:-:0}"
+        [ -f /home/meego/.Xauthority ] && export XAUTHORITY="${XAUTHORITY:-/home/meego/.Xauthority}"
+        exec python "$G/guide.py" "$SRC" "$G/AppUpgrade" "$G"
+    fi
+    rm -rf "$G"          # guide files incomplete: run without screens (the report still says it all)
+fi
+# The install card's guide asks first ("Install Apps launcher" / "Cancel", owner 2026-11-30): without the
+# guide nobody said yes, so an install that reaches this point without it changes nothing (below).
+NO_SCREEN=""
+[ -z "${G80CP_CHILD:-}$TEST${G80CP_NOGUIDE:-}" ] && NO_SCREEN=1
+
+ACTION=$(awk '$1=="ACTION" {print $2; exit}' "$MAN" 2>/dev/null)
+ACTION=${G80CP_ACTION:-${ACTION:-check}}
+
+mount_opts() { awk -v m="$1" '{ p = $2; gsub(/\\040/, " ", p); gsub(/\\011/, "\t", p); gsub(/\\134/, "\\", p) } p==m {print $4}' "$MOUNTS" | tail -1; }
+CARD_REMOUNTED=""
+OUT=""
+if [ -n "$SRC" ]; then
+    case ",$(mount_opts "$SRC_MP")," in
+        *,ro,*) domount -n -o remount,rw "$SRC_MP" 2>/dev/null && CARD_REMOUNTED=$SRC_MP ;;
+    esac
+    mkdir -p "$SRC/g80probe/${ACTION}_$STAMP" 2>/dev/null && OUT="$SRC/g80probe/${ACTION}_$STAMP"
+fi
+if [ -z "$OUT" ] || ! echo ok > "$OUT/.w" 2>/dev/null; then
+    OUT="$R/log_data/g80probe/${ACTION}_$STAMP"
+    mkdir -p "$OUT" 2>/dev/null || { OUT="$R/tmp/g80probe/${ACTION}_$STAMP"; mkdir -p "$OUT"; }
+fi
+rm -f "$OUT/.w"
+REPORT="$OUT/REPORT.txt"
+
+say()  { echo "$*" >> "$REPORT"; }
+FAILS=0
+pass() { say "  PASS  $*"; }
+fail() { say "  FAIL  $*"; FAILS=$((FAILS + 1)); }
+note() { say "  NOTE  $*"; }
+status() { [ -n "${G80CP_STATUS:-}" ] && printf '%s\n' "$@" >> "$G80CP_STATUS" 2>/dev/null; return 0; }
+status "out=$OUT" "action=$ACTION"
+
+ROOT_WAS_RO=""
+root_rw() {
+    case ",$(awk '$1!="rootfs" && $2=="/" {print $4}' "$MOUNTS" | tail -1)," in
+        *,ro,*) domount -n -o remount,rw / || return 1; ROOT_WAS_RO=1 ;;
+    esac
+    return 0
+}
+root_ro() {
+    sync
+    if [ -n "$ROOT_WAS_RO" ]; then
+        # kept set on failure: finish() tries again after the live swap, when the old app 25 (which holds
+        # the replaced file open) has gone
+        if domount -n -o remount,ro / 2>/dev/null; then ROOT_WAS_RO=""
+        else note "could not remount / read-only yet (the running app still holds the file that was replaced; tried again at the end, read-only after a restart in any case)"; fi
+    fi
+}
+# The lock is a symlink whose target is the owner's pid: `ln -s` creates it together with its content in
+# one atomic step and fails if it exists, so no run ever sees a lock without an owner. Only the owner
+# removes it.
+LOCK=$R/tmp/g80cp.lock
+HAVE_LOCK=""
+unlock() { [ -n "$HAVE_LOCK" ] && [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"; HAVE_LOCK=""; }
+# finish <code> <text>: the last act of every run. Codes are read by guide.py.
+RESTART_WHY=""
+finish() {
+    root_ro
+    unlock
+    say ""
+    if [ -n "$RESTART_WHY" ]; then
+        case "$1" in
+            installed|installed_restart_failed|restored|restored_restart_failed)
+                echo "$RESTART_WHY" > "$OUT/RESTART"
+                status "restart=1"
+                say "RESTART: the guide restarts the unit after its closing line (the home screen shows the old icons and labels until then); changed:$RESTART_WHY" ;;
+        esac
+    fi
+    say "RESULT: $2"
+    echo "$2" > "$OUT/RESULT"
+    echo "$1" > "$OUT/RESULT_CODE"
+    status "result=$2" "code=$1"
+    sync
+    [ -n "$CARD_REMOUNTED" ] && domount -n -o remount,ro "$CARD_REMOUNTED" 2>/dev/null
+    sync
+    exit 0
+}
+trap 'root_ro; unlock' EXIT
+
+say "G80 Apps installer v$INSTALLER_VERSION   action: $ACTION   $(date)"
+say "started with: $*${TEST:+   (HOST TEST MODE, root $R)}"
+say ""
+
+# ------------------------------------------------------------ one run at a time
+# A lock whose owner is gone is stale. Taking it over: rename it to a name of our own (rename is atomic,
+# so of two runs that judged the same lock stale only one gets it), check that what was renamed is the
+# stale lock judged (not a lock another run took meanwhile: that one is put back), then create ours.
+# Anything unclear (not a pid lock, owner alive, lost a race) = busy: this run changes nothing.
+mkdir -p "$R/tmp" 2>/dev/null
+# mklock <pid>: create the lock symlink, or fail if anything is at $LOCK. -n: never follow an existing
+# symlink; a real directory is refused first (ln would create the link inside it and succeed).
+mklock() { [ -d "$LOCK" ] && [ ! -L "$LOCK" ] && return 1; ln -sn "$1" "$LOCK" 2>/dev/null; }
+take_lock() {
+    local op got
+    mklock "$$" && { HAVE_LOCK=1; return 0; }
+    op=$(readlink "$LOCK" 2>/dev/null) || return 1
+    case "$op" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$op" -gt 1 ] && kill -0 "$op" 2>/dev/null && return 1
+    mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null || return 1
+    got=$(readlink "$LOCK.stale.$$" 2>/dev/null)
+    if [ "$got" != "$op" ]; then
+        [ -n "$got" ] && mklock "$got"
+        rm -f "$LOCK.stale.$$"
+        return 1
+    fi
+    rm -f "$LOCK.stale.$$"
+    mklock "$$" || return 1
+    HAVE_LOCK=1
+    say "  NOTE  removed a stale lock (pid $op)"
+    return 0
+}
+[ "$ACTION" = install ] && [ -n "$NO_SCREEN" ] && finish noscreen "NO CHANGE MADE: the guided screen (Install Apps launcher / Cancel) could not start, so nobody confirmed the install"
+take_lock || finish busy "NO CHANGE MADE: another installer run (pid $(readlink "$LOCK" 2>/dev/null || echo unknown)) is still active"
+
+# ------------------------------------------------------------ facts about this unit
+ALLVER=$(grep -v '^[0-9]\{4\}-' "$R/etc/version.txt" 2>/dev/null | tr '\n' ' ')
+BUILD=$(grep '^[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]' "$R/etc/version.txt" 2>/dev/null | tail -1)
+if [ -n "$TEST" ]; then KREL=$(cat "$R/uname_r" 2>/dev/null); else KREL=$(uname -r); fi
+say "This head unit"
+say "  software versions : $ALLVER"
+say "  build date        : $BUILD"
+say "  kernel            : $KREL"
+say "  boot id           : $(cat "$PROC/sys/kernel/random/boot_id" 2>/dev/null)"
+say "  uptime (s)        : $(cut -d' ' -f1 "$PROC/uptime" 2>/dev/null)"
+say "  /usr_data/g80     : $(ls "$G80" 2>/dev/null | tr '\n' ' ')"
+say ""
+
+say "Current files (sha256, size, owner, mode)"
+if [ -f "$MAN" ]; then
+    awk '$1=="FILE" {print $2}' "$MAN" | while read -r t; do
+        say "  $t  $(sha "$R$t")  $(fsize "$R$t") $(fowner "$R$t") $(fmode "$R$t")"
+    done
+fi
+[ -f "$STATE_FILE" ] && { say "  $STATE_FILE:"; sed 's/^/    /' "$STATE_FILE" >> "$REPORT"; }
+say ""
+
+# ------------------------------------------------------------ helpers used by checks and writes
+under_g80() {   # <path> -> 0 if it is /usr_data/g80 or below it, without .. components
+    case "/$1/" in */../*|*/./*) return 1 ;; esac
+    case "$1" in /usr_data/g80|/usr_data/g80/*) return 0 ;; esac
+    return 1
+}
+fact_sha() {   # <target>: its factory sha256 for the running software version (FACTORY lines)
+    awk -v t="$1" -v v="$MATCHED_VER" '$1=="FACTORY" && $2==t && $4==v {print $3; exit}' "$MAN"
+}
+backup_of() {   # <target>: where the verified factory copy of target is kept
+    echo "$BACKUP_DIR/$(echo "$1" | tr '/' '_')"
+}
+state_sha_ok() {   # <target> <sha>: the sha is one this installer put at target (state file)
+    [ -f "$STATE_FILE" ] && awk -v t="$1" -v s="$2" '$1=="file" && $2==t && $3==s {f=1} END {exit !f}' "$STATE_FILE"
+}
+listing_ok() {   # <listing>: every line "<64 hex> <3-4 octal> <safe relative path>"
+    awk 'NF != 3 || $1 !~ /^[0-9a-f]+$/ || length($1) != 64 || $2 !~ /^[0-7][0-7][0-7][0-7]?$/ ||
+         $3 ~ /^\// || $3 ~ /(^|\/)\.\.?(\/|$)/ {bad=1} END {exit bad || NR == 0}' "$1"
+}
+# tree_match <dir> <listing> <check modes 0|1>: the files under dir are exactly the listing, with its
+# hashes (and modes). Prints the first difference on failure.
+tree_match() {
+    local dir=$1 lst=$2 modes=$3 h m rel got
+    [ -d "$dir" ] || { echo "missing folder"; return 1; }
+    while read -r h m rel; do
+        [ -f "$dir/$rel" ] && [ ! -L "$dir/$rel" ] || { echo "missing $rel"; return 1; }
+        [ "$(sha "$dir/$rel")" = "$h" ] || { echo "hash differs: $rel"; return 1; }
+        if [ "$modes" = 1 ]; then got=$(fmode "$dir/$rel"); [ "$((8#${got:-0}))" = "$((8#$m))" ] || { echo "mode $got not $m: $rel"; return 1; }; fi
+    done < "$lst"
+    got=$(cd "$dir" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort)
+    if [ "$got" != "$(awk '{print $3}' "$lst" | sort)" ]; then
+        echo "extra file(s): $(printf '%s\n' "$got" | grep -v -x -F -f <(awk '{print $3}' "$lst") | head -3 | tr '\n' ' ')"
+        return 1
+    fi
+    return 0
+}
+# tree_recover <dest>: finish or undo a swap a crash interrupted (spec 60 section 2)
+tree_recover() {
+    local d=$1 new=$1.g80new old=$1.g80old
+    if [ ! -e "$d" ] && [ -d "$old" ]; then
+        if [ -d "$new" ]; then mv "$new" "$d" && say "  recover  $d: finished an interrupted swap (new tree verified before the swap)"
+        else mv "$old" "$d" && say "  recover  $d: undid an interrupted swap"; fi
+    fi
+    if [ -e "$d" ] && [ -d "$old" ]; then
+        rm -rf "$old" && say "  recover  $d: removed the old tree left by an interrupted swap"
+    fi
+    if [ -d "$new" ]; then
+        rm -rf "$new" && say "  recover  $d: removed an unfinished copy"
+    fi
+    return 0
+}
+# tree_install <dest> <payload dir> <listing>: copy, verify, chown, swap (spec 60 section 2)
+tree_install() {
+    local d=$1 pay=$2 lst=$3 new=$1.g80new old=$1.g80old h m rel why
+    [ -n "$TEST" ] && [ "$R${G80_TEST_FAIL_TREE:-}" = "$d" ] && { say "  ERROR    (test) forced tree failure"; return 1; }
+    rm -rf "$new"; mkdir -p "$(dirname "$d")" "$new" || return 1
+    while read -r h m rel; do
+        mkdir -p "$new/$(dirname "$rel")" && cp -f "$pay/$rel" "$new/$rel" && chmod "$m" "$new/$rel" \
+            || { say "  ERROR    copy of $rel failed"; rm -rf "$new"; return 1; }
+    done < "$lst"
+    sync
+    why=$(tree_match "$new" "$lst" 1) || { say "  ERROR    $new did not verify: $why"; rm -rf "$new"; return 1; }
+    chown -R "$MEEGO" "$new" || { say "  ERROR    chown $MEEGO $new failed"; rm -rf "$new"; return 1; }
+    if [ -e "$d" ]; then
+        mv "$d" "$old" || { rm -rf "$new"; return 1; }
+    fi
+    if ! mv "$new" "$d"; then
+        [ -d "$old" ] && mv "$old" "$d"
+        rm -rf "$new"; return 1
+    fi
+    rm -rf "$old"
+    sync
+    why=$(tree_match "$d" "$lst" 1) || { say "  ERROR    $d did not verify after the swap: $why"; return 1; }
+    return 0
+}
+# run_selftest <executable> <args...>: as meego, 10 s limit, must exit 0 and print "selftest ok"
+run_selftest() {
+    local exe=$1 log
+    shift
+    log="$OUT/selftest_$(basename "$exe").txt"
+    if [ -n "${G80_TEST_NOSU:-}" ]; then
+        "$exe" "$@" > "$log" 2>&1 &
+    else
+        su meego -c "$exe $*" > "$log" 2>&1 &
+    fi
+    local pid=$! n=0 rc
+    while kill -0 $pid 2>/dev/null && [ $n -lt 20 ]; do nap; n=$((n + 1)); done
+    if kill -0 $pid 2>/dev/null; then
+        kill -9 $pid 2>/dev/null
+        [ -z "$TEST" ] && pkill -9 -f "$exe" 2>/dev/null
+        wait $pid 2>/dev/null
+        say "        selftest of $exe: no answer within 10 s (killed)"
+        return 1
+    fi
+    wait $pid; rc=$?
+    say "        selftest of $exe $*: exit $rc, output: $(head -c 300 "$log" | tr '\n' '|')"
+    [ $rc = 0 ] && grep -q 'selftest ok' "$log"
+}
+
+# is_our_shell <executable>: it carries the shell's protocol greeting (a file test: nothing is run). The
+# factory AppXMData, or any binary we do not know, ignores --version and would start a second app 25.
+SHELL_MARK='hello g80shell/1'
+is_our_shell() { [ -f "$1" ] && LC_ALL=C grep -a -q -F "$SHELL_MARK" "$1" 2>/dev/null; }
+# run_version <executable>: its "--version" output (5 s limit, as meego); empty if it gives none
+run_version() {
+    local exe=$1 log="$OUT/version_$$.txt" pid n=0
+    if [ -n "${G80_TEST_NOSU:-}" ]; then "$exe" --version > "$log" 2>&1 &
+    else su meego -c "$exe --version" > "$log" 2>&1 & fi
+    pid=$!
+    while kill -0 $pid 2>/dev/null && [ $n -lt 10 ]; do nap; n=$((n + 1)); done
+    if kill -0 $pid 2>/dev/null; then
+        kill -9 $pid 2>/dev/null
+        # killing su leaves its child running: end the probe itself (only it has "--version" in its argv;
+        # the running app 25 has not)
+        [ -z "$TEST" ] && pkill -9 -f "$exe --version" 2>/dev/null
+        wait $pid 2>/dev/null; rm -f "$log"; return 0
+    fi
+    wait $pid 2>/dev/null
+    head -1 "$log" | awk '{print $2}'
+    rm -f "$log"
+}
+# vercmp <a> <b>: -1, 0 or 1 for dotted numeric versions ("1.10" > "1.9")
+vercmp() {
+    awk -v a="$1" -v b="$2" 'BEGIN { na = split(a, x, "."); nb = split(b, y, "."); n = na > nb ? na : nb
+        for (i = 1; i <= n; i++) { p = x[i] + 0; q = y[i] + 0; if (p < q) { print -1; exit } if (p > q) { print 1; exit } }
+        print 0 }'
+}
+# The card's STATE (written by make_cartridge.sh): stash_hash <name> = the sha256 recorded for the stashed
+# card-root file. stash_bad lists the stashed files that no longer verify: each must be in stash/ with its
+# hash, or (an earlier disarm that was cut off) already back at the card root with that hash.
+stash_hash() { awk -v n="$1" '$1=="stash" && $2==n {print $3; exit}' "$CSTATE" 2>/dev/null; }
+stash_bad() {
+    local n h
+    awk '$1=="stash" {print $2, $3}' "$CSTATE" 2>/dev/null | while read -r n h; do
+        [ "$(sha "$INST/stash/$n")" = "$h" ] && continue
+        [ ! -e "$INST/stash/$n" ] && [ "$(sha "$SRC/$n")" = "$h" ] && continue
+        printf '%s ' "$n"
+    done
+}
+card_state() { awk '$1=="state" {print $2; exit}' "$CSTATE" 2>/dev/null; }
+
+# ------------------------------------------------------------ checks (no writes)
+say "Checks"
+if [ -n "$TEST" ]; then pass "host test mode: root check skipped"
+else [ "$(id -u)" = 0 ] && pass "running as root" || fail "not running as root"; fi
+[ -f "$MAN" ] && pass "manifest found on the card ($MAN)" || fail "g80apps/.installer/manifest not found on the card"
+case "$ACTION" in check|install|restore|stock) pass "action '$ACTION' is known" ;; *) fail "unknown action '$ACTION'" ;; esac
+[ -n "$(sha "$0")" ] && pass "sha256 tool works" || fail "sha256 tool missing"
+
+MATCHED_VER=""
+if [ -f "$MAN" ]; then
+    while read -r kw v b k; do
+        [ "$kw" = SUPPORTED ] || continue
+        if grep -q -x -F "$v" "$R/etc/version.txt" 2>/dev/null && [ "$b" = "$BUILD" ] && [ "$k" = "$KREL" ]; then
+            MATCHED_VER=$v
+        fi
+    done < "$MAN"
+fi
+if [ "$ACTION" = stock ]; then
+    note "stock writes only a marker in /usr_data/g80; the version gate does not apply"
+else
+    [ -n "$MATCHED_VER" ] && pass "software $MATCHED_VER ($BUILD, kernel $KREL) is a supported version" \
+                          || fail "this software version is not in the supported list; nothing will be changed"
+fi
+
+# --- the card must be armed with a valid stash (else there is nothing to disarm to: spec 70 section 4.2)
+if [ -f "$CSTATE" ]; then
+    case "$(card_state)" in
+        armed) pass "the card is armed ($ACTION)" ;;
+        disarming) pass "the card is armed; an earlier disarm was cut off (this run finishes it)" ;;
+        *) fail "the card's STATE says '$(card_state)', not armed: rebuild the card on the Mac" ;;
+    esac
+    BAD=$(stash_bad)
+    [ -z "$BAD" ] && pass "stash: $(grep -c '^stash ' "$CSTATE") card file(s) kept in g80apps/.installer/stash verify" \
+                  || fail "stash file(s) do not match STATE: $BAD(rebuild the card on the Mac)"
+else
+    fail "no g80apps/.installer/STATE: the card was not armed by make_cartridge.sh"
+fi
+
+# --- version gate (install, check): Apps on the unit newer than on this card = refused, card stays armed
+UNIT_NEWER=""
+if [ "$ACTION" = install ] || [ "$ACTION" = check ]; then
+    CARD_SHELL_V=$(awk '$1=="VERSION" && $2=="shell" {print $3; exit}' "$MAN" 2>/dev/null)
+    CARD_LAUNCHER_V=$(awk '$1=="VERSION" && $2=="launcher" {print $3; exit}' "$MAN" 2>/dev/null)
+    [ -n "$CARD_SHELL_V" ] && [ -n "$CARD_LAUNCHER_V" ] && pass "this card installs shell $CARD_SHELL_V, launcher $CARD_LAUNCHER_V" \
+                                                    || fail "the manifest has no VERSION shell / launcher lines"
+    UNIT_SHELL_V=""
+    t=$R/app/bin/AppXMData
+    if is_our_shell "$t"; then
+        UNIT_SHELL_V=$(run_version "$t")     # never run the factory app (or one we do not know)
+    fi
+    UNIT_LAUNCHER_V=$(head -1 "$G80/launcher/VERSION" 2>/dev/null | tr -d ' \r')
+    say "        on this unit: shell ${UNIT_SHELL_V:-none}, launcher ${UNIT_LAUNCHER_V:-none}"
+    if [ -n "$UNIT_SHELL_V" ] && [ -n "$CARD_SHELL_V" ] && [ "$(vercmp "$UNIT_SHELL_V" "$CARD_SHELL_V")" = 1 ]; then UNIT_NEWER="shell $UNIT_SHELL_V"; fi
+    if [ -n "$UNIT_LAUNCHER_V" ] && [ -n "$CARD_LAUNCHER_V" ] && [ "$(vercmp "$UNIT_LAUNCHER_V" "$CARD_LAUNCHER_V")" = 1 ]; then
+        UNIT_NEWER="${UNIT_NEWER:+$UNIT_NEWER, }launcher $UNIT_LAUNCHER_V"
+    fi
+    [ -n "$UNIT_NEWER" ] && note "this unit has a newer Apps ($UNIT_NEWER) than the card: nothing will be changed"
+fi
+
+N_FILES=0; ALL_FACTORY=1; ALL_OURS=1
+N_TREES=0; TREES_SAME=1; TREE_KB=0; MARKERS=""
+if [ -f "$MAN" ]; then
+    # --- FILE lines (root filesystem)
+    while read -r kw target payload psha; do
+        [ "$kw" = FILE ] || continue
+        N_FILES=$((N_FILES + 1))
+        t=$R$target
+        cur=$(sha "$t")
+        fsha=$(fact_sha "$target")
+        bak=$(backup_of "$target")
+
+        case "$ACTION" in stock) fail "$target: a $ACTION card must not list FILE lines"; continue ;; esac
+        case "$target" in */../*) fail "$target: path not allowed" ;; /app/*|/usr/*|/etc/*) pass "$target: path is in an allowed area" ;; *) fail "$target: path not allowed" ;; esac
+        [ -n "$fsha" ] && pass "$target: factory hash known for $MATCHED_VER" || fail "$target: no factory hash known for this version"
+        [ -f "$t" ] && [ ! -L "$t" ] && pass "$target: exists and is a regular file" || fail "$target: missing or not a regular file"
+
+        if [ "$cur" = "$fsha" ] && [ -n "$fsha" ]; then
+            say "        $target is the factory file"; ALL_OURS=0
+        elif [ "$cur" = "$psha" ]; then
+            say "        $target is already this card's replacement"; ALL_FACTORY=0
+        elif [ -n "$cur" ] && state_sha_ok "$target" "$cur"; then
+            say "        $target is an earlier replacement from this installer (state file)"; ALL_FACTORY=0; ALL_OURS=0
+        else
+            fail "$target: content is neither the known factory file nor a replacement from this installer (sha256 $cur)"
+            ALL_FACTORY=0; ALL_OURS=0
+        fi
+
+        if [ "$ACTION" != restore ]; then
+            p="$INST/$payload"
+            [ -f "$p" ] && [ "$(sha "$p")" = "$psha" ] && pass "$target: payload on the card is intact" \
+                                                       || fail "$target: payload $payload missing or damaged on the card"
+            if [ -e "$bak" ] && [ "$(sha "$bak")" != "$fsha" ]; then
+                if [ -n "$fsha" ] && [ "$cur" = "$fsha" ]; then
+                    pass "$target: the old backup does not verify; it is copied again from the factory file in place"
+                else
+                    fail "$target: an existing backup does not match the factory file"
+                fi
+            fi
+        elif [ "$cur" != "$fsha" ]; then
+            [ -f "$bak" ] && [ "$(sha "$bak")" = "$fsha" ] && pass "$target: backup present and identical to the factory file" \
+                                                          || fail "$target: backup missing or not identical to the factory file"
+        fi
+    done < "$MAN"
+
+    # --- SELFTEST lines: each names a FILE target; check/install try the payload from /tmp first
+    while read -r kw target args; do
+        [ "$kw" = SELFTEST ] || continue
+        payload=$(awk -v t="$target" '$1=="FILE" && $2==t {print $3; exit}' "$MAN")
+        [ -n "$payload" ] && pass "SELFTEST $target: has a FILE line" || { fail "SELFTEST $target: no FILE line for it"; continue; }
+        case "$ACTION" in check|install)
+            tmpx="$R/tmp/g80cp_selftest_$$"
+            if cp -f "$INST/$payload" "$tmpx" 2>/dev/null && chmod 755 "$tmpx"; then
+                if run_selftest "$tmpx" $args; then pass "SELFTEST $target: the payload passes its self-test (run from /tmp)"
+                else note "SELFTEST $target: the payload did not pass from /tmp (it is run again, binding, at the target)"; fi
+            fi
+            rm -f "$tmpx" ;;
+        esac
+    done < "$MAN"
+
+    # --- MKDIR / UNLINK / TREE lines (/usr_data/g80)
+    while read -r kw a b c d; do
+        case "$kw" in
+        MKDIR)
+            under_g80 "$a" && pass "MKDIR $a: under /usr_data/g80" || fail "MKDIR $a: not under /usr_data/g80"
+            case "$c" in [0-7][0-7][0-7]) ;; *) fail "MKDIR $a: bad mode '$c'" ;; esac ;;
+        UNLINK)
+            case "$a" in /usr_data/g80/*) under_g80 "$a" && pass "UNLINK $a: under /usr_data/g80" || fail "UNLINK $a: path not allowed" ;;
+                         *) fail "UNLINK $a: not under /usr_data/g80/" ;; esac
+            [ -e "$R$a" ] && MARKERS="$MARKERS $a"
+            [ -d "$R$a" ] && fail "UNLINK $a: is a folder" ;;
+        TREE)
+            N_TREES=$((N_TREES + 1))
+            [ -z "$d" ] || fail "TREE $a: unknown option '$d'"
+            case "$a" in /usr_data/g80/*) under_g80 "$a" && pass "TREE $a: under /usr_data/g80/" || fail "TREE $a: path not allowed" ;;
+                         *) fail "TREE $a: dest must be under /usr_data/g80/" ;; esac
+            pay="$INST/$b"; lst="$INST/$c"
+            case "$ACTION" in
+            restore|stock) fail "TREE $a: a $ACTION card must not list TREE lines" ;;
+            *)
+                if [ -f "$lst" ] && listing_ok "$lst"; then
+                    why=$(tree_match "$pay" "$lst" 0) && pass "TREE $a: payload $b matches its listing ($(wc -l < "$lst" | tr -d ' ') files)" \
+                                                        || fail "TREE $a: payload $b on the card does not match its listing: $why"
+                    kb=$(du -sk "$pay" 2>/dev/null | awk '{print $1}')
+                    TREE_KB=$((TREE_KB + ${kb:-0}))
+                    if ! tree_match "$R$a" "$lst" 1 >/dev/null 2>&1; then TREES_SAME=0; fi
+                else
+                    fail "TREE $a: listing $c missing or malformed"
+                fi
+                [ -e "$R$a.g80new" ] || [ -e "$R$a.g80old" ] && note "TREE $a: an interrupted swap was found; install finishes or undoes it first" ;;
+            esac ;;
+        esac
+    done < "$MAN"
+
+    case "$ACTION" in
+    install|check|restore)
+        [ "$N_FILES" -gt 0 ] && pass "$N_FILES file(s) listed in the manifest" || fail "manifest lists no files" ;;
+    esac
+
+    case "$ACTION" in install|check)
+        while read -r kw cmd; do
+            [ "$kw" = REQUIRE ] || continue
+            if bash -c "$cmd" >/dev/null 2>&1; then pass "requirement met: $cmd"; else fail "requirement not met: $cmd"; fi
+        done < "$MAN"
+        if [ "$N_FILES" -gt 0 ]; then
+            need=$(awk '$1=="FILE" {print $2}' "$MAN" | while read -r t; do fsize "$R$t"; done | awk '{s+=$1} END {print int(s/1024)*3 + 2048}')
+            free=$(df -Pk "$R/" | awk 'NR==2 {print $4}')
+            [ "${free:-0}" -ge "${need:-0}" ] && pass "free space on / is ${free} KB (need ${need} KB)" || fail "not enough free space on / (${free} KB, need ${need} KB)"
+        fi
+        if [ "$N_TREES" -gt 0 ]; then
+            need=$((TREE_KB * 3 + 10240))
+            free=$(df -Pk "$R/usr_data" 2>/dev/null | awk 'NR==2 {print $4}')
+            [ "${free:-0}" -ge "$need" ] && pass "free space on /usr_data is ${free} KB (need ${need} KB)" || fail "not enough free space on /usr_data (${free:-?} KB, need ${need} KB)"
+        fi ;;
+    esac
+    if [ "$ACTION" = stock ]; then
+        [ -d "$G80" ] && pass "/usr_data/g80 exists" || note "/usr_data/g80 does not exist: Apps is not installed"
+    fi
+fi
+say ""
+
+# ------------------------------------------------------------ decide
+[ "$FAILS" -gt 0 ] && finish nochange "NO CHANGE MADE: $FAILS check(s) failed"
+[ "$ACTION" = check ] && finish check_ok "CHECK ONLY: all checks passed, nothing was changed${UNIT_NEWER:+ (but this unit has a newer Apps: $UNIT_NEWER)}"
+[ -n "$UNIT_NEWER" ] && finish unit_newer "NO CHANGE MADE: this unit has a newer Apps ($UNIT_NEWER) than the card; the card stays armed, rebuild it on the Mac"
+
+# ------------------------------------------------------------ disarm (spec 70 section 4.3)
+# Order: .lge.upgrade.xml first (from then on Update is no longer offered), then *.ver, AppUpgrade last;
+# one rename per step, sync after each. A copy of ours goes to g80apps/.installer/armed/ first.
+disarm_order() {
+    awk '$1=="stash" || $1=="root" {print $2}' "$CSTATE" | sort -u |
+        awk '{ r = ($0 == ".lge.upgrade.xml") ? 1 : ($0 ~ /\.ver$/) ? 2 : ($0 == "AppUpgrade") ? 4 : 3; print r, $0 }' |
+        sort -n | cut -d' ' -f2-
+}
+state_set() {   # <armed|disarming|disarmed>
+    { echo "state $1"; grep -v '^state ' "$CSTATE"; } > "$CSTATE.new" && sync && mv -f "$CSTATE.new" "$CSTATE" && sync
+}
+disarm() {
+    local n h step=0 bad
+    say ""
+    say "Disarm (the card's own update files go back to its root)"
+    [ -n "$TEST" ] && [ -n "${G80_TEST_DAMAGE_STASH:-}" ] && echo damaged >> "$INST/stash/$G80_TEST_DAMAGE_STASH"
+    [ -f "$CSTATE" ] || { say "  ERROR    no STATE on the card"; return 1; }
+    bad=$(stash_bad)
+    [ -z "$bad" ] || { say "  ERROR    stash file(s) do not match STATE: $bad- nothing moved"; return 1; }
+    if ! { echo ok > "$INST/.w" && rm -f "$INST/.w"; } 2>/dev/null; then
+        say "  ERROR    the card is not writable"; return 1
+    fi
+    mkdir -p "$INST/armed" || { say "  ERROR    cannot create g80apps/.installer/armed"; return 1; }
+    for n in $(disarm_order); do
+        h=$(stash_hash "$n")
+        if [ -f "$SRC/$n" ] && [ "$(sha "$SRC/$n")" != "$h" ]; then
+            cp -f "$SRC/$n" "$INST/armed/$n" || { say "  ERROR    cannot keep a copy of $n"; return 1; }
+        fi
+    done
+    sync
+    state_set disarming || { say "  ERROR    cannot update STATE"; return 1; }
+    for n in $(disarm_order); do
+        step=$((step + 1))
+        h=$(stash_hash "$n")
+        if [ -n "$h" ]; then
+            if [ -f "$INST/stash/$n" ]; then
+                mv -f "$INST/stash/$n" "$SRC/$n" || { say "  ERROR    could not put $n back (the card is half disarmed)"; return 1; }
+                sync
+            fi
+            [ "$(sha "$SRC/$n")" = "$h" ] || { say "  ERROR    $n at the card root does not verify (the card is half disarmed)"; return 1; }
+            say "  step $step  $n: the card's own file is back (verified)"
+        else
+            rm -f "$SRC/$n"; sync
+            say "  step $step  $n: ours removed (a copy is in g80apps/.installer/armed/)"
+        fi
+        [ -n "$TEST" ] && [ "${G80_TEST_CUT:-}" = "disarm$step" ] && kill -9 $$
+    done
+    state_set disarmed || { say "  ERROR    cannot update STATE (the files are back)"; return 1; }
+    say "  card disarmed: Update now offers the card's own package"
+    return 0
+}
+# succeed <code> <text>: a run that did its job: disarm the card, then finish
+succeed() {
+    if disarm; then finish "$1" "$2; the card is disarmed"; fi
+    finish "${1}_armed" "$2; CARD LEFT ARMED: bring it to the Mac"
+}
+
+if [ "$ACTION" = install ] && [ "$ALL_OURS" = 1 ] && [ "$TREES_SAME" = 1 ] && [ -z "$MARKERS" ]; then
+    succeed already "NO CHANGE MADE: already installed"
+fi
+if [ "$ACTION" = restore ] && [ "$ALL_FACTORY" = 1 ]; then
+    if [ -d "$STATE_DIR" ]; then
+        root_rw && rm -rf "$STATE_DIR"
+        say "Removed leftover $STATE_DIR"
+    fi
+    succeed factory_already "NO CHANGE MADE: factory files are already in place"
+fi
+
+# replace_file <source> <target> <expected sha256> <owner:group> <mode> [@ST@ <selftest args...>]
+# Writes <target>.g80new, verifies it, runs the self-test if asked, then renames it over the target.
+SELFTEST_FAILED=""
+replace_file() {
+    local src=$1 target=$2 want=$3 own=$4 mode=$5 tmp="$2.g80new"
+    cp -f "$src" "$tmp" || return 1
+    chown "$own" "$tmp" && chmod "$mode" "$tmp" || { rm -f "$tmp"; return 1; }
+    sync
+    [ "$(sha "$tmp")" = "$want" ] || { rm -f "$tmp"; return 1; }
+    if [ "${6:-}" = @ST@ ]; then
+        shift 6
+        if ! run_selftest "$tmp" "$@"; then SELFTEST_FAILED="$target"; rm -f "$tmp"; return 1; fi
+        say "  selftest $target ok"
+    fi
+    mv -f "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+    sync
+    [ "$(sha "$target")" = "$want" ]
+}
+restore_list() {   # <targets...>: factory copies back (rollback)
+    local target bak
+    root_rw
+    for target in "$@"; do
+        bak=$(backup_of "$target")
+        if replace_file "$bak" "$R$target" "$(sha "$bak")" "$(fowner "$bak")" "$(fmode "$bak")"; then
+            say "  restored $target"
+        else
+            say "  ERROR    could not restore $target; factory copy is at $bak"; ROLLBACK_BAD=1
+        fi
+    done
+    root_ro
+}
+
+# ------------------------------------------------------------ live swap of app 25 (spec 60 section 3,
+# amended 2026-11-30): SIGTERM -> the app sends 3225 -> UISM relaunches /app/bin/AppXMData itself.
+# Fallback (no relaunch within 15 s): SIGKILL leftovers, start it ourselves as meego.
+alive() { if [ -n "$TEST" ]; then [ -d "$PROC/$1" ]; else kill -0 "$1" 2>/dev/null; fi; }
+sig() {   # <TERM|KILL> <pid>
+    if [ -n "$TEST" ]; then
+        echo "kill -$1 $2" >> "$R/kill.log"
+        if [ -d "$PROC/$2" ] && { [ "$1" = KILL ] || [ ! -f "$PROC/$2/ignore_term" ]; }; then
+            rm -rf "$PROC/$2"
+            if [ "$1" = TERM ] && [ -n "${G80_TEST_RELAUNCH:-}" ] && [ -f "$R/app25_pids_hint" ] && grep -q -x "$2" "$R/app25_pids_hint"; then
+                mkdir -p "$PROC/9999"; printf '/app/bin/AppXMData\0bg\0' > "$PROC/9999/cmdline"
+                [ "$G80_TEST_RELAUNCH" = silent ] && return 0     # a copy appears, no log lines
+                mkdir -p "$(dirname "$UISM_LOG")"
+                echo "$(date) OnHandleAbnormalTermination appId 25" >> "$UISM_LOG"
+                echo "$(date) Launch XMDATA " >> "$UISM_LOG"
+                if [ "$(sha "$R/app/bin/AppXMData")" = "$(sha "$BACKUP_DIR/_app_bin_AppXMData" 2>/dev/null)" ] || [ ! -d "$BACKUP_DIR" ]; then
+                    echo "$(date) Register XMDATA " >> "$UISM_LOG"
+                else
+                    mkdir -p "$G80/log"; echo "$(date) registered as app25 (12 ms)" >> "$SHELL_LOG"
+                fi
+            fi
+        fi
+        return 0
+    fi
+    kill -"$1" "$2" 2>/dev/null
+}
+proc_argv0() { tr '\0' '\n' < "$PROC/$1/cmdline" 2>/dev/null | head -1; }
+proc_exe() { readlink "$PROC/$1/exe" 2>/dev/null; }
+app25_pids() {
+    local d p e a
+    for d in "$PROC"/[0-9]*; do
+        p=${d##*/}; [ "$p" = $$ ] && continue
+        e=$(proc_exe "$p"); a=$(proc_argv0 "$p")
+        case "$e" in /app/bin/AppXMData|"/app/bin/AppXMData (deleted)"|/app/g80cp/backup/_app_bin_AppXMData*) echo "$p"; continue ;; esac
+        [ "$a" = /app/bin/AppXMData ] && echo "$p"
+    done
+}
+g80_pids() {   # the launcher (/usr_data/g80) and apps running from a card (<medium>/g80apps/)
+    local d p
+    for d in "$PROC"/[0-9]*; do
+        p=${d##*/}
+        case "$(proc_exe "$p")" in /usr_data/g80/*|/navi/g80apps/*|/rw_data/media/*/g80apps/*) echo "$p" ;; esac
+    done
+}
+uism_pid() {
+    local d
+    for d in "$PROC"/[0-9]*; do
+        tr '\0' '\n' < "$d/cmdline" 2>/dev/null | head -1 | grep -q 'UIStateManagerDaemon' && { echo "${d##*/}"; return; }
+    done
+}
+lines_of() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
+new_lines() { tail -n +$(($2 + 1)) "$1" 2>/dev/null; }   # <file> <line count before>
+q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# live_swap <shell|factory>: returns 0 when the new app 25 is registered
+live_swap() {
+    local mode=$1 olds g80s u envs argv n0 s0 n launched reg p cand script
+    say ""
+    say "Live swap of app 25 ($mode)"
+    olds=$(app25_pids | tr '\n' ' ')
+    g80s=$(g80_pids | tr '\n' ' ')
+    u=$(uism_pid)
+    say "  app 25 running: ${olds:-none}; /usr_data/g80 processes: ${g80s:-none}; UISM pid: ${u:-none}"
+    envs=""; [ -n "$u" ] && envs=$(tr '\0' '\n' < "$PROC/$u/environ" 2>/dev/null | grep -E '^(DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|PATH|HOME)=')
+    argv=""
+    for p in $olds; do argv=$(tr '\0' '\n' < "$PROC/$p/cmdline" 2>/dev/null | tail -n +2 | tr '\n' ' '); [ -n "$argv" ] && break; done
+    [ -n "$argv" ] || argv=$DEFAULT_ARGV
+    say "  argv for a fallback start: $argv"
+    n0=$(lines_of "$UISM_LOG"); s0=$(lines_of "$SHELL_LOG")
+    [ -n "$TEST" ] && printf '%s\n' $olds > "$R/app25_pids_hint"
+    if [ -n "$olds" ]; then
+        for p in $olds; do sig TERM "$p"; done
+        say "  SIGTERM sent to $olds at $(date +%H:%M:%S); waiting up to 15 s for UISM to relaunch it"
+        n=0; launched=""; reg=""
+        while [ $n -lt 30 ]; do
+            [ -z "$launched" ] && new_lines "$UISM_LOG" "$n0" | grep -a -q 'Launch XMDATA' && { launched=1; say "  UISM: 'Launch XMDATA' after $((n / 2)) s"; }
+            if [ -n "$launched" ]; then
+                if [ "$mode" = shell ]; then new_lines "$SHELL_LOG" "$s0" | grep -a -q -E '(^| )registered( |$)' && reg=1
+                else new_lines "$UISM_LOG" "$n0" | grep -a -q 'Register XMDATA' && reg=1; fi
+                [ -n "$reg" ] && break
+            fi
+            nap; n=$((n + 1))
+        done
+        for p in $olds; do alive "$p" && { sig KILL "$p"; say "  SIGKILL $p (still alive)"; }; done
+    else
+        say "  no app 25 was running: UISM will not relaunch it; starting it here"
+    fi
+    if [ -z "$launched" ]; then
+        [ -n "$olds" ] && say "  no relaunch by UISM within 15 s: starting it here"
+        cand=$(app25_pids | tr '\n' ' ')
+        if [ -n "$cand" ]; then
+            say "  an app 25 is alive already ($cand): not starting a second copy"
+        else
+            script=$R/tmp/g80cp_start_$$.sh
+            {
+                echo '#!/bin/sh'
+                echo 'cd /'
+                printf 'exec /usr/bin/env -i'
+                printf '%s\n' "$envs" | while IFS= read -r kv; do [ -n "$kv" ] && printf ' %s' "$(q "$kv")"; done
+                printf ' /usr/bin/setsid /app/bin/AppXMData'
+                for a in $argv; do printf ' %s' "$(q "$a")"; done
+                printf ' </dev/null >/dev/null 2>&1\n'
+            } > "$script"
+            chmod 755 "$script"
+            say "  start script: $(tail -1 "$script")"
+            if [ -n "$TEST" ]; then
+                echo "start $script" >> "$R/kill.log"
+                [ -n "${G80_TEST_START:-}" ] && bash -c "$G80_TEST_START" >/dev/null 2>&1
+            else
+                su meego -c "/bin/sh $script </dev/null >/dev/null 2>&1 &" </dev/null >/dev/null 2>&1
+            fi
+        fi
+        n=0; reg=""
+        while [ $n -lt 20 ]; do
+            if [ "$mode" = shell ]; then new_lines "$SHELL_LOG" "$s0" | grep -a -q -E '(^| )registered( |$)' && reg=1
+            else new_lines "$UISM_LOG" "$n0" | grep -a -q 'Register XMDATA' && reg=1; fi
+            [ -n "$reg" ] && break
+            nap; n=$((n + 1))
+        done
+        if [ "$mode" = factory ] && [ -n "$reg" ]; then   # alive for 5 s
+            n=0; while [ $n -lt 10 ] && [ -n "$(app25_pids)" ]; do nap; n=$((n + 1)); done
+            [ -n "$(app25_pids)" ] || { reg=""; say "  the started app did not stay alive"; }
+        fi
+    fi
+    # leftovers of the old launcher and its apps (the shell kills them on SIGTERM; make sure)
+    for p in $g80s; do alive "$p" && sig TERM "$p"; done
+    sleep 1
+    for p in $g80s; do alive "$p" && { sig KILL "$p"; say "  SIGKILL old /usr_data/g80 process $p"; }; done
+    if [ -n "$reg" ]; then
+        say "  app 25 registered with UISM (new pid(s): $(app25_pids | tr '\n' ' '))"
+        return 0
+    fi
+    say "  registration not seen: restart the car to finish"
+    return 1
+}
+
+# ------------------------------------------------------------ writes
+say "Changes"
+ROLLBACK_BAD=""
+do_mkdirs() {
+    local kw a b c
+    while read -r kw a b c; do
+        [ "$kw" = MKDIR ] || continue
+        [ "$b" = meego:meego ] && b=$MEEGO
+        if mkdir -p "$R$a" && chown "$b" "$R$a" && chmod "$c" "$R$a"; then say "  mkdir    $a ($b $c)"
+        else say "  ERROR    mkdir $a failed"; return 1; fi
+    done < "$MAN"
+}
+do_trees() {   # 0 = all trees in place; sets TREE_DONE
+    local kw a b c d
+    TREE_DONE=""
+    while read -r kw a b c d; do
+        [ "$kw" = TREE ] || continue
+        tree_recover "$R$a"
+        if tree_match "$R$a" "$INST/$c" 1 >/dev/null 2>&1; then say "  skip     $a (already this tree)"; continue; fi
+        if tree_install "$R$a" "$INST/$b" "$INST/$c"; then
+            say "  tree     $a ($(wc -l < "$INST/$c" | tr -d ' ') files, verified)"; TREE_DONE="$TREE_DONE $a"
+        else
+            say "  ERROR    could not install the tree $a (the old one is in place)"; return 1
+        fi
+    done < "$MAN"
+    return 0
+}
+do_unlinks() {
+    local kw a
+    while read -r kw a; do
+        [ "$kw" = UNLINK ] || continue
+        [ -e "$R$a" ] || continue
+        rm -f "$R$a" && say "  unlink   $a" || say "  ERROR    could not remove $a"
+    done < "$MAN"
+}
+
+if [ "$ACTION" = stock ]; then
+    [ -d "$G80" ] || succeed not_installed "NO CHANGE MADE: Apps is not installed on this unit"
+    tmp=$G80/disabled.once.g80new
+    if echo "$(date +%s) stock card" > "$tmp" && chown "$MEEGO" "$tmp" && sync && mv -f "$tmp" "$G80/disabled.once"; then
+        sync
+        say "  wrote    /usr_data/g80/disabled.once"
+        succeed apps_off "APPS OFF: the factory SiriusXM Data app runs from the next start (once; also while this card is in)"
+    fi
+    rm -f "$tmp"
+    finish nochange "NO CHANGE MADE: could not write /usr_data/g80/disabled.once"
+fi
+
+
+if [ "$ACTION" = install ]; then
+    do_mkdirs || finish nochange "NO CHANGE MADE: could not create the folders under /usr_data/g80"
+    root_rw || finish nochange "NO CHANGE MADE: could not make the root filesystem writable"
+    mkdir -p "$BACKUP_DIR" || finish nochange "NO CHANGE MADE: could not create $BACKUP_DIR"
+    DONE_LIST=""
+    OK=1
+    while read -r kw target payload psha; do
+        [ "$kw" = FILE ] || continue
+        t=$R$target
+        [ "$(sha "$t")" = "$psha" ] && { say "  skip     $target (already this replacement)"; continue; }
+        fsha=$(fact_sha "$target")
+        bak=$(backup_of "$target")
+        own=$(fowner "$t"); mode=$(fmode "$t")
+        # The backup is copied to <bak>.g80new, verified, then renamed: a copy cut off by a power loss
+        # never carries the backup's name (the shell's kill switch execs that file). A backup that does
+        # not verify while the target is still the factory file is renewed the same way.
+        if [ "$(sha "$t")" = "$fsha" ] && [ "$(sha "$bak")" != "$fsha" ]; then
+            rm -f "$bak.g80new"
+            if cp -p "$t" "$bak.g80new" && sync && [ "$(sha "$bak.g80new")" = "$fsha" ] && mv -f "$bak.g80new" "$bak"; then
+                sync
+            else
+                rm -f "$bak.g80new"
+            fi
+        fi
+        if [ "$(sha "$bak")" != "$fsha" ]; then
+            say "  ERROR    backup of $target did not verify"; OK=0; break
+        fi
+        say "  backup   $target -> ${bak#$R} (verified)"
+        stargs=$(awk -v t="$target" '$1=="SELFTEST" && $2==t {$1=""; $2=""; sub(/^ +/, ""); print; exit}' "$MAN")
+        hasst=$(awk -v t="$target" '$1=="SELFTEST" && $2==t {print 1; exit}' "$MAN")
+        if [ -n "$hasst" ]; then
+            # shellcheck disable=SC2086
+            replace_file "$INST/$payload" "$t" "$psha" "$own" "$mode" @ST@ $stargs; rc=$?
+        else
+            replace_file "$INST/$payload" "$t" "$psha" "$own" "$mode"; rc=$?
+        fi
+        if [ $rc = 0 ]; then
+            say "  replaced $target (verified, $own $mode)"
+            DONE_LIST="$DONE_LIST $target"
+        else
+            say "  ERROR    could not replace $target${SELFTEST_FAILED:+ (the new file failed its self-test)}"; OK=0; break
+        fi
+    done < "$MAN"
+    root_ro
+
+    if [ "$OK" = 1 ]; then
+        do_trees || OK=0
+    fi
+    if [ "$OK" = 0 ]; then
+        say "  rolling back"
+        # shellcheck disable=SC2086
+        [ -n "$DONE_LIST" ] && restore_list $DONE_LIST
+        [ -n "$ROLLBACK_BAD" ] && finish rollback_failed "INSTALL FAILED, ROLLBACK INCOMPLETE: see the lines above; the factory copies are in /app/g80cp/backup"
+        [ -n "$SELFTEST_FAILED" ] && finish selftest_failed "NO CHANGE MADE: $SELFTEST_FAILED failed its self-test on this unit${DONE_LIST:+ (earlier files rolled back)}"
+        [ -z "$DONE_LIST" ] && finish nochange "NO CHANGE MADE: see the ERROR lines above"
+        finish rolledback "INSTALL FAILED AND WAS ROLLED BACK: see the lines above"
+    fi
+    do_unlinks
+    root_rw && {
+        {
+            echo "installer_version $INSTALLER_VERSION"
+            echo "installed $STAMP"
+            echo "software $MATCHED_VER $BUILD $KREL"
+            awk '$1=="FILE" {print "file", $2, $4}' "$MAN"
+        } > "$STATE_FILE.g80new" && sync && mv -f "$STATE_FILE.g80new" "$STATE_FILE"
+    }
+    root_ro
+    RESTART_WHY=$DONE_LIST
+    if live_swap shell; then
+        succeed installed "INSTALLED: Apps is running"
+    fi
+    succeed installed_restart_failed "INSTALLED: restart the car to finish"
+fi
+
+if [ "$ACTION" = restore ]; then
+    root_rw || finish nochange "NO CHANGE MADE: could not make the root filesystem writable"
+    OK=1
+    while read -r kw target payload psha; do
+        [ "$kw" = FILE ] || continue
+        fsha=$(fact_sha "$target")
+        [ "$(sha "$R$target")" = "$fsha" ] && { say "  skip     $target (already the factory file)"; continue; }
+        bak=$(backup_of "$target")
+        if replace_file "$bak" "$R$target" "$fsha" "$(fowner "$bak")" "$(fmode "$bak")"; then
+            say "  restored $target (verified identical to the factory file)"
+            RESTART_WHY="$RESTART_WHY $target"
+        else
+            say "  ERROR    could not restore $target; factory copy is still at ${bak#$R}"; OK=0
+        fi
+    done < "$MAN"
+    if [ "$OK" = 1 ]; then
+        rm -rf "$STATE_DIR"
+        say "  removed  /app/g80cp"
+        say "  kept     /usr_data/g80 (harmless without the Apps app; remove it by hand if wanted)"
+        root_ro
+        if live_swap factory; then
+            succeed restored "RESTORED: the factory SiriusXM Data app is running again"
+        fi
+        succeed restored_restart_failed "RESTORED: restart the car to finish"
+    fi
+    finish restore_incomplete "RESTORE INCOMPLETE: see the lines above; backups were kept"
+fi
+finish nochange "NO CHANGE MADE: nothing to do for action $ACTION"

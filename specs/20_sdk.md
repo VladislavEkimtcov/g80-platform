@@ -1,0 +1,130 @@
+# Spec 20: libg80app, the app SDK (`apps/sdk/`)
+
+Owner: SDK agent. Read `00_common.md`. The public API is **already fixed** in `apps/sdk/g80app.h`,
+`g80_json.h`, `g80_log.h` (other agents code against them right now): implement them exactly. Add
+functions only if needed, never change a signature; report additions. `g80_rng.[ch]` is done (do not touch).
+
+## 1. Files
+
+```
+apps/sdk/g80app.c        g80_init, g80_run, the loop, timers, fd-3 protocol, X backend, headless backend
+apps/sdk/g80_draw.c      fonts (FreeType + cairo-ft), text, text_box, buttons, focus ring, background, toast
+                         drawing, png load. Usable WITHOUT a g80_app (the launcher uses it with its own loop)
+apps/sdk/g80_keys.c      key name table (g80_key_name / g80_key_from_name)
+apps/sdk/g80_json.c      JSON reader
+apps/sdk/g80_log.c       log ring
+apps/sdk/build.sh        target: apps/build/sdk/libg80app.a ; host: apps/build/host/sdk/libg80app.a
+apps/sdk/test.sh         host tests (all of §9)
+apps/sdk/demo/demo.c     a small demo app (buttons, list, text, toast, keys) used by the launcher agent's
+                         tests and by the integrator in the emulator; build to apps/build/sdk/demo
+```
+
+Build flavours: target (`xcc`, with Xlib backend, `-DG80_TARGET`) and host (`hcc`, `-DG80_HOST`, **no Xlib**:
+headless only). Consumers link `libg80app.a` plus `-- X11 cairo freetype m` (target) or Homebrew cairo,
+freetype (host). Provide `apps/sdk/flags.sh` that prints the include/link flags for each flavour, so other
+components' build scripts can do `$(apps/sdk/flags.sh host-cflags)` etc.
+
+## 2. Environment read by g80_init
+
+| Var | Meaning | Default |
+|---|---|---|
+| `G80_WID` | X window to draw into (decimal or 0x hex) | none: own 1280x627 toplevel at (0,93), mapped |
+| `G80_HEADLESS` | directory for PNG output; no X at all | unset |
+| `G80_SCRIPT` | headless input script (§6) | none |
+| `G80_LANG` | `en` `ru` `fr` `es` | `en` |
+| `G80_APP_DIR` | app folder (`<medium>/g80apps/<id>`, spec 70) | the current directory |
+| `G80_DATA_DIR` | the app's data folder `<medium>/Documents/<id>` (created if missing); `g80_save_path` lives here | `<app dir>/save` (dev runs only) |
+| `G80_FONT_DIR` | HDR.ttf / HDB.ttf | `/usr/share/fonts` |
+| `G80_LOG_DIR` | log ring dir (the launcher sets it to `G80_DATA_DIR`: app logs go to the card) | `/usr_data/g80/log` |
+| fd 3 | launcher socket if `fcntl(3, F_GETFD)` succeeds and it is a socket (`fstat` S_ISSOCK) | none: standalone |
+
+`g80_log_open(NULL, "app-<id>", 1 MB)` is called by `g80_init`. Saves: `g80_write_atomic` (temp + `fsync` +
+`rename`) is the helper spec 70 calls `g80_save_atomic`; apps are encouraged, not required, to use it.
+
+## 3. The loop (g80_run)
+
+`poll()` over the X fd (target), fd 3, and the next timer deadline. Order per iteration: read X events
+(Expose → redraw; ButtonPress/Motion/Release → on_pointer + tap synthesis; ConfigureNotify ignored), read fd 3
+lines (§5), fire due timers, then if a redraw is pending and the app is in the foreground (or has never drawn)
+and ≥ 16 ms since the last frame: call on_draw into the back buffer, draw the toast on top, copy to the
+window, `XFlush`. After the very first frame: send `ready`.
+Monotonic clock: `clock_gettime(CLOCK_MONOTONIC)` (link `rt` on target).
+
+## 4. X backend (target only)
+
+* `XOpenDisplay(NULL)`. With `G80_WID`: use that window; `XSelectInput(ExposureMask | ButtonPressMask |
+  ButtonReleaseMask | ButtonMotionMask | StructureNotifyMask)`. (X allows only **one** client to select
+  ButtonPress on a window: the launcher must not select it on app windows; spec 30 says so.) Get its size with
+  `XGetWindowAttributes` (expect 1280x627, but use what you get).
+* Back buffer: an X Pixmap of the window size and depth; `cairo_xlib_surface_create(dpy, pixmap, visual, w, h)`;
+  after drawing `XCopyArea` pixmap → window. Recreate on size change.
+* Without `G80_WID`: create a 1280x627 toplevel at (0,93), `WM_CLASS` = app id, map it.
+* X IO error: log and exit(1) (the launcher shows the grid again).
+
+## 5. fd-3 protocol `g80app/1` (spec 30 §5 is the master copy; summary)
+
+Incoming lines: `hello g80app/1 <lang> <w> <h>`, `fg`, `bg`, `key <name> <status> [<n>]`, `lang <code>`,
+`ping <n>` (answer `pong <n>` immediately, inside the SDK), `quit`, `menu <id>` (launcher 1.5.0, only for an
+`app.json` `menu_item`; the SDK has no callback for it yet, C apps do not declare one). Outgoing: `ready`, `back-handled`,
+`back-unhandled`, `title <text>`, `want-fg`, `log <text>`, `pong <n>`.
+* `key back press`: call on_key; if the app called `g80_back_unhandled()` during that call send
+  `back-unhandled`, else send `back-handled` (the launcher waits ≤ 150 ms for one of the two).
+* `bg`: set bg state, call on_bg, stop drawing, suspend timers without `G80_TIMER_BG`. `fg`: resume, on_fg,
+  redraw. Start state: foreground (the launcher only starts an app when it opens it).
+* `quit` or EOF on fd 3: on_quit, then exit(0). A launcher that disappears must not leave the app running.
+* Lines ≤ 4096 bytes; longer ones are dropped (logged). Writes are non-blocking with a 64 KB buffer.
+
+## 6. Headless backend (host tests and golden screens)
+
+`G80_HEADLESS=<dir>`: an ARGB32 image surface 1280x627, a virtual clock starting at 0, no X. With
+`G80_SCRIPT=<file>` the SDK reads the script line by line after the first frame:
+
+```
+wait <ms>                 advance the virtual clock (fire timers in order, redraw as needed)
+key <name> <status> [n]   as from the launcher
+tap <x> <y>               DOWN + UP at the same point (on_pointer x2, then on_tap)
+down|move|up <x> <y>      raw pointer
+fg | bg | quit | lang <c>
+shot <name>               force a redraw now and write <dir>/<name>.png
+expect-title <text>       fail (exit 3) if the last g80_set_title differs
+```
+
+Without a script: draw one frame, write `<dir>/initial.png`, run on_quit, exit 0. Script errors exit 2 with
+the line number. Protocol lines the app sends (`ready`, `title …`, `back-unhandled`, …) are appended to
+`<dir>/proto.txt`, so tests can check them. `g80_now_ms()` returns the virtual clock.
+
+## 7. Drawing helpers (g80_draw.c)
+
+* Fonts: FreeType `FT_New_Face` on `<G80_FONT_DIR>/HDR.ttf` / `HDB.ttf`, wrapped with
+  `cairo_ft_font_face_create_for_ft_face` (cairo 1.10 API), cached for the process. If a file is missing,
+  log once and fall back to `cairo_select_font_face("sans")`.
+* `g80_text_box`: UTF-8 aware word wrap (break at spaces; a single word wider than the box is broken by
+  characters), lines spaced 1.25 x size, shrink by 2 px steps until it fits or `min_px`; then ellipsis on the
+  last line.
+* `g80_fill_background`: linear gradient `G80_COL_BG_TOP` → `G80_COL_BG_BOTTOM`.
+* `g80_button_draw`: panel `G80_COL_PANEL` (or `fill`), radius 14, label `HDR` centred and fitted;
+  pressed: `G80_COL_PRESSED`; disabled: 40 % alpha; focused: `g80_focus_ring` = 3 px `G80_COL_FOCUS` stroke
+  plus two wider strokes at 35 % / 15 % alpha (glow).
+* Toast: panel at the bottom centre (max 900 px wide, 30 px text), fades out over the last 300 ms.
+* `g80_png_load`: `cairo_image_surface_create_from_png` (status checked).
+
+## 8. Log ring (g80_log.c)
+
+`<dir>/<name>.log`, `O_WRONLY|O_APPEND|O_CREAT`, 0644; before each write check the size (fstat) and when
+≥ max rename to `.log.1` (replacing it) and reopen. Each line: local time `YYYY-mm-dd HH:MM:SS.mmm` + text +
+`\n`, written with one `write()` (lines cut at 1024 bytes). Creates the directory if missing. Every error is
+swallowed. Mirror to stderr if `G80_LOG_STDERR=1`.
+
+## 9. Tests (`test.sh`, host)
+
+* JSON: valid documents (nesting, escapes, unicode, numbers incl. exponents, empty containers), invalid ones
+  (trailing comma, bad escape, depth 33, truncated) with the error offset, accessors on wrong types.
+* Log: rotation at a small max, 3 rotations keep exactly 2 files, unwritable dir does not crash.
+* Keys: every name ↔ enum round trip.
+* Headless: build `demo` for the host; scripts that press keys, tap buttons, go bg/fg, quit; check
+  `proto.txt` (ready, back-handled/back-unhandled, title) and that PNGs exist and differ where they should;
+  timers do not fire in bg; virtual clock ordering of timers.
+* fd-3 protocol: run the host demo with a socketpair as fd 3 from a test driver (fork/exec), send
+  hello/fg/bg/key/ping/quit, check replies and timing (pong immediate, back-* within 150 ms, exit on EOF).
+* Text: `g80_text_box` fits long German/Russian strings into a box (check returned size, no crash).
+* The target build must link (`build.sh` uses `xlink` for `demo` against X11 cairo freetype m rt).

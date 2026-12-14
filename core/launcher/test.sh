@@ -1,0 +1,1079 @@
+#!/usr/bin/env bash
+# test.sh — g80launcher host tests (spec 30 §8): headless launcher + real child processes (testapps/tapp.c,
+# raw g80app/1 so it can misbehave; plus the SDK demo app when it is built). Exit 0 = all pass.
+#   apps/launcher/test.sh            build (host + target) and run every case
+#   apps/launcher/test.sh <case>     run cases whose name contains <case> (host build only)
+set -uo pipefail
+L="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APPS="$(dirname "$L")"
+B="$APPS/build/host/launcher"
+FW="${G80_FW_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked}"
+export G80_FONT_DIR="$FW/rootfs/usr/share/fonts"
+export ASAN_OPTIONS="detect_leaks=0:abort_on_error=0"
+FILTER="${1:-}"
+
+"$L/build.sh" host >/dev/null || { echo "FAIL: host build"; exit 1; }
+if [ -z "$FILTER" ]; then "$L/build.sh" target >/dev/null || { echo "FAIL: target build / symcheck"; exit 1; }; fi
+
+W="$(mktemp -d "${TMPDIR:-/tmp}/g80launcher-test.XXXXXX")"
+[ -n "${KEEP:-}" ] && echo "keeping $W" || trap 'rm -rf "$W"' EXIT
+pass=0; fail=0; failed=()
+
+# Media (spec 70): each test root has the "SD card" at $ROOT/sd and USB sticks at $ROOT/usb1, $ROOT/usb2
+# (G80_MEDIA_ROOTS), a fake /proc/mounts at $ROOT/mounts (default: the SD card mounted ro, as /navi is) and
+# a fake mount command ($W/mount.sh) that flips ro/rw in that file and logs to $ROOT/mount.log.
+# Knobs: $ROOT/<medium>.fail_rw / .fail_ro make that remount fail (exit 32, like EBUSY).
+
+# mkapp <root> <id> <name> <order> [extra json members] [medium]  — a tapp-based app folder
+mkapp() {
+    local root="$1" id="$2" name="$3" order="$4" extra="${5:-}" med="${6:-sd}"
+    mkdir -p "$root/$med/g80apps/$id/bin"
+    cp "$B/tapp" "$root/$med/g80apps/$id/bin/tapp"
+    printf '{"id":"%s","name":"%s","version":1,"exec":"bin/tapp","protocol":"g80app/1","order":%s%s}\n' \
+        "$id" "$name" "$order" "$extra" > "$root/$med/g80apps/$id/app.json"
+}
+# mnt <root> <medium> <opts>: add (or replace) the medium's line in the fake mounts
+mnt() {
+    local f="$1/mounts"
+    touch "$f"
+    grep -v " $1/$2 " "$f" > "$f.tmp" || true
+    echo "/dev/fake_$2 $1/$2 vfat $3 0 0" >> "$f.tmp"
+    mv "$f.tmp" "$f"
+}
+# unmnt <root> <medium>: the medium leaves the mounts (card pulled)
+unmnt() { grep -v " $1/$2 " "$1/mounts" > "$1/mounts.tmp" || true; mv "$1/mounts.tmp" "$1/mounts"; }
+
+# run_case <name> <expected exit> <script>   (uses $ROOT prepared by the caller; output in $W/<name>)
+run_case() {
+    local name="$1" want="$2" script="$3" out="$W/$1" rc
+    if [ -n "$FILTER" ] && [[ "$name" != *"$FILTER"* ]]; then return; fi
+    rm -rf "$out"; mkdir -p "$out"
+    printf '%s\n' "$script" > "$out.script"
+    [ -f "$ROOT/mounts" ] || mnt "$ROOT" sd ro,relatime,fmask=0000
+    ( cd "$out" && G80_ROOT="$ROOT" G80_LOG_DIR="$ROOT/log" G80_HEADLESS="$out" G80_SCRIPT="$out.script" \
+        G80_MOUNTS="$ROOT/mounts" G80_MEDIA_ROOTS="$ROOT/sd:$ROOT/usb1:$ROOT/usb2" G80_MOUNT_CMD="$W/mount.sh" \
+        G80_SYS_BLOCK="$ROOT/sysblock" \
+        G80_MEMINFO="${MEMINFO:-$W/mem_ok}" perl -e 'alarm 120; exec @ARGV' "$B/g80launcher" ) > "$out.stderr" 2>&1
+    rc=$?
+    if [ "$rc" = "$want" ]; then
+        pass=$((pass + 1)); echo "ok   $name"
+    else
+        fail=$((fail + 1)); failed+=("$name"); echo "FAIL $name (exit $rc, want $want)"
+        sed 's/^/     | /' "$out.stderr" | tail -5
+        tail -15 "$out/trace.txt" 2>/dev/null | sed 's/^/     trace| /'
+    fi
+}
+
+# check_ok <name> <description> <command...>   extra assertions after a case
+check_ok() {
+    local name="$1" what="$2"; shift 2
+    if [ -n "$FILTER" ] && [[ "$name" != *"$FILTER"* ]]; then return; fi
+    if "$@"; then pass=$((pass + 1)); echo "ok   $name: $what"
+    else fail=$((fail + 1)); failed+=("$name: $what"); echo "FAIL $name: $what"; fi
+}
+png_ok() { [ -s "$1" ] && [ "$(wc -c < "$1")" -gt 4000 ]; }          # exists and is not a blank frame
+differ() { png_ok "$1" && png_ok "$2" && ! cmp -s "$1" "$2"; }
+same() { cmp -s "$1" "$2"; }
+
+cat > "$W/mount.sh" <<'EOS'
+#!/bin/sh
+# fake "mount -n -o remount,rw|ro <mp>": flips the option in <root>/mounts (root = the mp's parent)
+mode=$1 mp=$2 root=$(dirname "$2") name=$(basename "$2")
+echo "$mode $name" >> "$root/mount.log"
+want=${mode#remount,}
+[ -f "$root/$name.fail_$want" ] && exit 32
+grep -q " $mp " "$root/mounts" || exit 32
+awk -v mp="$mp" -v w="$want" '$2 == mp { sub(/^(ro|rw)/, w, $4) } { print }' "$root/mounts" > "$root/mounts.tmp.$$" &&
+    mv "$root/mounts.tmp.$$" "$root/mounts"
+EOS
+chmod 755 "$W/mount.sh"
+
+printf 'MemTotal: 1000000 kB\nMemFree: 40000 kB\nBuffers: 10240 kB\nCached: 20480 kB\n' > "$W/mem_ok"     # 69 MB
+printf 'MemTotal: 1000000 kB\nMemFree: 8000 kB\nBuffers: 1024 kB\nCached: 2048 kB\n' > "$W/mem_low"       # 10 MB
+
+# A beat check: the test app rewrites <dir>/beat every 20 ms of real time unless it is stopped
+# (run by the launcher's "check" command, which inherits G80_HEADLESS).
+cat > "$W/beat.sh" <<'EOS'
+f="$G80_HEADLESS/app-aa/beat"; a=$(cat "$f"); sleep 0.3; b=$(cat "$f")
+if [ "$1" = still ]; then [ "$a" = "$b" ]; else [ "$a" != "$b" ]; fi
+EOS
+BEAT_STILL="sh $W/beat.sh still"
+BEAT_MOVING="sh $W/beat.sh moving"
+
+# ------------------------------------------------------------------ grid: 0, 3, 9 apps
+ROOT="$W/r0"; mkdir -p "$ROOT"
+run_case grid0 0 "expect-sent ready
+expect-state apps=0
+expect-state focus=settings
+shot grid
+key jog press 5
+expect-state focus=settings
+key back press
+expect-sent back"
+
+ROOT="$W/r3"; mkapp "$ROOT" aa Alpha 10; mkapp "$ROOT" bb Bravo 20; mkapp "$ROOT" cc Charlie 5
+run_case grid3 0 "expect-state apps=3
+expect-state focus=cc
+shot grid
+key jog press 1
+expect-state focus=aa
+key jog press 2
+expect-state focus=settings
+key jog press -10
+expect-state focus=cc
+key down press
+expect-state focus=cc
+key right press
+expect-state page=0
+shot grid_focus0"
+check_ok grid0 "png exists, not blank" png_ok "$W/grid0/grid.png"
+check_ok grid3 "3-app grid differs from 0-app grid" differ "$W/grid0/grid.png" "$W/grid3/grid.png"
+check_ok grid3 "same state draws the same picture" same "$W/grid3/grid.png" "$W/grid3/grid_focus0.png"
+
+ROOT="$W/r9"; for i in 1 2 3 4 5 6 7 8 9; do mkapp "$ROOT" "a$i" "App $i" "$i"; done
+run_case grid9 0 "expect-state apps=9
+expect-state focus=a1
+shot p1
+key jog press 3
+expect-state focus=a4
+key down press
+expect-state focus=a8
+key up press
+expect-state focus=a4
+key right press
+expect-state page=1
+expect-state focus=settings
+shot p2
+key left press
+expect-state focus=a2
+key jog press 6
+expect-state focus=a8
+expect-state page=0
+key jog press 1
+expect-state page=1
+expect-state focus=a9
+key jog press 100
+expect-state focus=settings
+key jog press -100
+expect-state focus=a1
+key ur press
+expect-state focus=a1
+key jog release 1
+expect-state focus=a1"
+check_ok grid9 "page 2 differs from page 1" differ "$W/grid9/p1.png" "$W/grid9/p2.png"
+
+# ------------------------------------------------------------------ open, BACK, touch, title, lang
+ROOT="$W/ropen"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_TITLE":"Round 3"}'
+run_case open 0 "key push press
+expect-trace spawn aa
+expect-trace A> aa hello g80app/1 en 1280 627
+expect-state screen=app
+await ready
+expect-trace A< aa ready
+expect-trace map aa
+expect-state mapped=1
+shot app
+lang ru
+expect-trace A> aa lang ru
+key jog press 2
+expect-trace A> aa key jog press 2
+key back press
+expect-trace A< aa back-handled
+wait 300
+expect-state open=aa
+tap 50 40
+expect-trace A> aa key back press
+wait 300
+expect-state open=aa
+tap 640 400
+expect-trace ptr->app 640 400"
+check_ok open "app screen differs from the grid" differ "$W/grid3/grid.png" "$W/open/app.png"
+ROOT="$W/rnoready"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"noready"}'
+run_case starting 0 "key push press
+expect-state ready=0
+expect-state mapped=0
+shot starting
+wait 2990
+expect-not map aa
+wait 20
+expect-trace map aa
+expect-state ready=0
+shot mapped_not_ready
+wait 2100
+shot overlay_gone
+key back press
+await app back-handled
+expect-state open=aa"
+check_ok starting "starting overlay drawn" differ "$W/starting/starting.png" "$W/starting/overlay_gone.png"
+
+ROOT="$W/ropen"
+run_case title_tile 0 "key push press
+await ready
+await app title
+expect-state open=aa
+mark
+shell bg
+shell fg
+expect-trace A> aa fg
+shot with_title"
+
+ROOT="$W/rtc"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_TITLE":"Round 3","TAPP_MODE":"unhandled"}'
+run_case title_cleared_on_close 0 "key push press
+await ready
+await app title
+expect-state title:aa=Round 3
+key back press
+expect-trace close aa back-unhandled
+expect-state title:aa="
+
+ROOT="$W/runh"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled"}'
+run_case back_unhandled 0 "key push press
+await ready
+key back press
+expect-trace A< aa back-unhandled
+expect-trace close aa back-unhandled
+expect-trace A> aa quit
+expect-state screen=grid
+expect-state open=none
+await exit
+expect-trace reap aa exit=0
+expect-not signal aa TERM
+shot after"
+run_case back_button_touch 0 "tap 160 230
+expect-trace spawn aa
+await ready
+down 50 40
+up 50 40
+expect-trace A> aa key back press
+expect-trace close aa back-unhandled
+await exit
+expect-state screen=grid"
+
+ROOT="$W/rnob"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"noback"}'
+run_case back_noanswer 0 "key push press
+await ready
+key back press
+wait 140
+expect-state open=aa
+wait 20
+expect-trace back-timeout aa
+expect-state open=none
+expect-state screen=grid
+await exit"
+
+ROOT="$W/rnone"; mkdir -p "$ROOT/sd/g80apps/pp/bin"; cp "$B/tapp" "$ROOT/sd/g80apps/pp/bin/tapp"
+printf '{"id":"pp","name":"Plain","exec":"bin/tapp","protocol":"none"}\n' > "$ROOT/sd/g80apps/pp/app.json"
+run_case protocol_none 0 "key push press
+expect-trace spawn pp
+expect-not A> pp hello
+wait 3000
+expect-trace map pp
+key back press
+expect-trace close pp back (protocol none)
+wait 2000
+expect-trace signal pp TERM
+await exit"
+
+# ------------------------------------------------------------------ crash, ignore quit, hang
+ROOT="$W/rcrash"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"crashmenu"}'
+run_case crash 0 "key push press
+await ready
+key menu press
+await exit
+expect-trace reap aa signal=6
+expect-state screen=grid
+expect-state toast=Alpha stopped
+shot crash_toast"
+
+ROOT="$W/rign"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled,ignorequit"}'
+run_case ignore_quit 0 "key push press
+await ready
+key back press
+expect-trace A> aa quit
+expect-state screen=grid
+wait 1990
+expect-not signal aa TERM
+wait 20
+expect-trace signal aa TERM
+wait 1960
+expect-not signal aa KILL
+wait 40
+expect-trace signal aa KILL
+await exit
+expect-trace reap aa signal=9"
+
+ROOT="$W/rping"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"noping"}'
+run_case app_hang 0 "key push press
+await ready
+wait 10000
+expect-trace A> aa ping 1
+wait 20000
+expect-state open=aa
+wait 10000
+expect-trace signal aa KILL
+expect-state toast=Alpha is not responding
+await exit
+expect-trace reap aa signal=9"
+ROOT="$W/ropen"
+run_case app_ping_ok 0 "key push press
+await ready
+wait 10000
+await app pong 1
+wait 30000
+expect-state open=aa
+expect-trace A< aa pong 3"
+
+# ------------------------------------------------------------------ bg / fg (SIGSTOP / SIGCONT)
+ROOT="$W/ropen"
+run_case bg_fg 0 "key push press
+await ready
+check $BEAT_MOVING
+shell bg
+expect-trace A> aa bg
+wait 90
+expect-state stopped=0
+wait 20
+expect-trace signal aa STOP
+expect-state stopped=1
+check $BEAT_STILL
+wait 60000
+expect-not A> aa ping
+shell fg
+expect-trace signal aa CONT
+expect-trace A> aa fg
+expect-sent drawn
+check $BEAT_MOVING
+wait 10000
+await app pong
+expect-state stopped=0
+key back press
+await app back-handled"
+
+ROOT="$W/rres"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"env":{"TAPP_MODE":"wantfg"}'
+run_case resident_wantfg 0 "key push press
+await ready
+shell bg
+await app want-fg
+expect-sent want-fg
+wait 500
+expect-not signal aa STOP
+check $BEAT_MOVING
+shell fg
+expect-not signal aa CONT
+expect-trace A> aa fg"
+
+# ------------------------------------------------------------------ memory guard
+ROOT="$W/rmem"; mkapp "$ROOT" aa Alpha 1 ',"min_free_mb":20'
+MEMINFO="$W/mem_low" run_case memory_low 0 "key push press
+expect-trace refuse aa mem 10 < 20
+expect-not spawn
+expect-state screen=grid
+expect-state toast=Not enough memory for Alpha
+shot mem_toast
+wait 3100
+expect-state toast="
+# (the second open reads $G80_MEMINFO again; mem_low stays low, so it uses a switchable file)
+printf 'MemFree: 8000 kB\nBuffers: 1024 kB\nCached: 2048 kB\n' > "$W/mem_switch"
+MEMINFO="$W/mem_switch" run_case memory_switch 0 "key push press
+expect-trace refuse aa mem 10 < 20
+check cp $W/mem_ok $W/mem_switch
+key push press
+expect-trace spawn aa
+await ready"
+MEMINFO="$W/mem_ok" run_case memory_ok 0 "key push press
+expect-not refuse
+await ready"
+
+# ------------------------------------------------------------------ invalid manifests
+ROOT="$W/rbad"; A="$ROOT/sd/g80apps"
+mkapp "$ROOT" good Good 1
+mkapp "$ROOT" idmis Idmis 1; sed -i '' 's/"id":"idmis"/"id":"other"/' "$A/idmis/app.json"
+mkdir -p "$A/Bad.Name"; echo '{}' > "$A/Bad.Name/app.json"
+mkdir -p "$A/nojson"
+mkapp "$ROOT" badjson X 1; echo '{"id":"badjson",' > "$A/badjson/app.json"
+mkapp "$ROOT" noname X 1; sed -i '' 's/"name":"X",//' "$A/noname/app.json"
+mkapp "$ROOT" longname "$(printf 'N%.0s' $(seq 1 41))" 1
+mkapp "$ROOT" absexec X 1; sed -i '' 's#"bin/tapp"#"/bin/sh"#' "$A/absexec/app.json"
+mkapp "$ROOT" dotdot X 1; sed -i '' 's#"bin/tapp"#"../good/bin/tapp"#' "$A/dotdot/app.json"
+mkapp "$ROOT" noexec X 1; chmod -x "$A/noexec/bin/tapp"
+mkapp "$ROOT" missing X 1; rm "$A/missing/bin/tapp"
+mkapp "$ROOT" badproto X 1; sed -i '' 's#"g80app/1"#"g80app/2"#' "$A/badproto/app.json"
+mkapp "$ROOT" manyargs X 1 ",\"args\":[$(printf '"a",%.0s' $(seq 1 16))\"a\"]"
+mkapp "$ROOT" badenv X 1 ',"env":{"G80_WID":"1"}'
+mkapp "$ROOT" ldenv X 1 ',"env":{"LD_PRELOAD":"x"}'
+mkapp "$ROOT" lowenv X 1 ',"env":{"lower":"x"}'
+mkapp "$ROOT" badres X 1 ',"resident":"yes"'
+mkapp "$ROOT" badfull X 1 ',"fullscreen":1'
+mkapp "$ROOT" badclose X 1 ',"close_label":""'
+mkapp "$ROOT" badicon X 1 ',"icon":"../x.png"'
+mkapp "$ROOT" clamp Clamp 2 ',"min_free_mb":9999'
+mkapp "$ROOT" bigfile X 1; head -c 70000 /dev/zero | tr '\0' ' ' >> "$A/bigfile/app.json"
+run_case manifests 0 "expect-state apps=2
+expect-trace problem Bad.Name: folder name is not a valid id
+expect-trace problem absexec: exec must be a relative path
+expect-trace problem badclose: close_label must be 1-30 characters
+expect-trace problem badenv: env name G80_WID is not allowed
+expect-trace problem badfull: fullscreen must be true or false
+expect-trace problem badicon: icon must be a relative path
+expect-trace problem badjson: app.json is not valid JSON
+expect-trace problem badproto: protocol must be g80app/1 or none
+expect-trace problem badres: resident must be true or false
+expect-trace problem bigfile: app.json is larger than 64 KB
+expect-trace problem dotdot: exec must be a relative path without '..'
+expect-trace problem idmis: id does not match the folder
+expect-trace problem ldenv: env name LD_PRELOAD is not allowed
+expect-trace problem longname: name must be 1-40 characters
+expect-trace problem lowenv: env name lower is not allowed
+expect-trace problem manyargs: more than 16 args
+expect-trace problem missing: exec bin/tapp not found
+expect-trace problem noexec: exec bin/tapp is not executable
+expect-trace problem nojson: no app.json
+expect-trace problem noname: name missing
+expect-state problems=20
+expect-state focus=good
+key jog press 2
+key push press
+expect-state screen=settings
+shot settings
+key jog press 3
+shot settings_problem
+key jog press 100
+shot settings_scrolled
+key back press
+expect-state screen=grid
+key jog press -1
+expect-state focus=clamp
+key push press
+expect-trace refuse clamp mem 69 < 400"
+check_ok manifests "settings screen differs from grid" differ "$W/manifests/settings.png" "$W/manifests/settings_scrolled.png"
+
+# ------------------------------------------------------------------ settings: turn off flow
+ROOT="$W/roff"; mkapp "$ROOT" aa Alpha 1
+run_case turn_off 0 "key jog press 1
+key push press
+expect-state screen=settings
+key jog press 100
+key push press
+expect-state confirm=1
+shot confirm
+key push press
+expect-state confirm=0
+expect-state screen=settings
+check test ! -e $ROOT/disabled
+key push press
+key back press
+expect-state confirm=0
+key push press
+key jog press -1
+key push press
+expect-trace write disabled
+expect-sent off
+expect-state screen=off
+shot off
+check test -s $ROOT/disabled
+key jog press 1
+expect-state screen=off
+shell quit"
+check_ok turn_off "confirm dialog differs from off screen" differ "$W/turn_off/confirm.png" "$W/turn_off/off.png"
+ROOT="$W/roff2"; mkapp "$ROOT" aa Alpha 1
+run_case turn_off_touch 0 "tap 470 230
+expect-state screen=settings
+tap 640 151
+expect-state confirm=0
+tap 640 451
+expect-state confirm=1
+tap 800 548
+expect-state confirm=0
+tap 640 451
+tap 460 548
+expect-sent off
+check test -s $ROOT/disabled"
+
+# ------------------------------------------------------------------ shell protocol
+ROOT="$W/r3"
+run_case shell_proto 0 "expect-sent ready
+shell ping 7
+expect-sent pong 7
+shell hello g80shell/1 wid=0 lang=ru fg=1
+shell ping x
+expect-sent pong 7
+shell key nonsense press
+shell key jog press 99999
+shell this is not a line
+shell ev 1401 1 0 00ff
+shell wid 0
+expect-sent pong 7
+shell key jog press 1
+expect-state focus=aa
+shell bg
+expect-state fg=0
+shell fg
+expect-sent drawn
+shell ping 4294967295
+expect-sent pong 4294967295"
+
+ROOT="$W/ropen"
+run_case shell_quit 0 "key push press
+await ready
+wait 1000
+shell quit
+expect-trace A> aa quit
+wait 1700
+check false"
+check_ok shell_quit "exit 0 within 2 s of quit" \
+    awk '/# shell quit/ {q=$1} /^[0-9]+ exit 0/ {e=$1} END {exit !(q != "" && e != "" && e - q <= 2000)}' "$W/shell_quit/trace.txt"
+ROOT="$W/rign"
+run_case shell_quit_stubborn 0 "key push press
+await ready
+shell quit
+wait 1900
+check false"
+check_ok shell_quit_stubborn "exit within 2 s although the app ignores quit" \
+    awk '/# shell quit/ {q=$1} /^[0-9]+ exit 0/ {e=$1} END {exit !(q != "" && e != "" && e - q <= 2000)}' "$W/shell_quit_stubborn/trace.txt"
+
+# ------------------------------------------------------------------ media (spec 70): roots, rw, card pulled
+cat > "$W/mnt.sh" <<'EOS'
+#!/bin/sh
+# mnt.sh <root> <medium> <opts> | mnt.sh -u <root> <medium>: change the fake mounts from a launcher "check"
+if [ "$1" = -u ]; then grep -v " $2/$3 " "$2/mounts" > "$2/mounts.t"; mv "$2/mounts.t" "$2/mounts"; exit 0; fi
+grep -v " $1/$2 " "$1/mounts" > "$1/mounts.t"; echo "/dev/fake_$2 $1/$2 vfat $3 0 0" >> "$1/mounts.t"; mv "$1/mounts.t" "$1/mounts"
+EOS
+chmod 755 "$W/mnt.sh"
+MNT="sh $W/mnt.sh"
+
+ROOT="$W/rmedia"; mkapp "$ROOT" aa Alpha 1; mkapp "$ROOT" bb Bravo 2 "" usb1; mkapp "$ROOT" aa Other 3 "" usb1
+mkapp "$ROOT" cc Charlie 4 "" usb2
+mnt "$ROOT" sd ro,relatime,fmask=0000; mnt "$ROOT" usb2 rw,nosuid,nodev,noexec; mnt "$ROOT" usb1 rw,relatime
+run_case media_roots 0 "expect-state media=sd,usb1,usb2
+expect-state apps=2
+expect-state focus=aa
+expect-trace problem USB: aa: on another medium already, ignored here
+expect-trace problem USB 2: cannot run apps here (noexec)
+expect-state problems=2
+key jog press 2
+key push press
+expect-state screen=settings
+shot settings"
+
+ROOT="$W/rnomedia"; mkdir -p "$ROOT"; : > "$ROOT/mounts"
+run_case media_none 0 "expect-state media=
+expect-state apps=0
+shot grid
+key jog press 1
+key push press
+shot settings"
+check_ok media_none "no card = the same picture as a card without g80apps/ (both say Insert the apps card)" same "$W/grid0/grid.png" "$W/media_none/grid.png"
+check_ok media_none "settings without media differs from settings with three media" differ "$W/media_roots/settings.png" "$W/media_none/settings.png"
+
+ROOT="$W/rrw"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled","HOME":"/nope"}'
+mkapp "$ROOT" bb Bravo 2 ',"env":{"TAPP_MODE":"unhandled,ignorequit"}'
+run_case media_rw 0 "expect-state rw:sd=0
+key push press
+expect-trace pending aa
+expect-trace mount remount,rw $ROOT/sd
+await trace mount-done rw $ROOT/sd ok
+expect-trace spawn aa
+await ready
+expect-state rw:sd=1
+expect-state refs:sd=1
+check grep -q 'cwd=.*/rrw/sd/g80apps/aa\$' app-aa/env.txt
+check grep -qx 'G80_APP_DIR=$ROOT/sd/g80apps/aa' app-aa/env.txt
+check grep -qx 'G80_DATA_DIR=$ROOT/sd/Documents/aa' app-aa/env.txt
+check grep -qx 'G80_LOG_DIR=$ROOT/sd/Documents/aa' app-aa/env.txt
+check grep -qx 'HOME=$ROOT/sd/Documents/aa' app-aa/env.txt
+check grep -qx 'TMPDIR=$ROOT/sd/Documents/aa' app-aa/env.txt
+check grep -qx 'G80_SAVE_DIR=(unset)' app-aa/env.txt
+check test -f $ROOT/sd/Documents/aa/stderr.log
+key back press
+await exit
+expect-trace media-idle $ROOT/sd
+expect-trace mount remount,ro $ROOT/sd
+await trace mount-done ro $ROOT/sd ok
+expect-state rw:sd=0
+key jog press 1
+key push press
+await ready
+mark
+key back press
+expect-state screen=grid
+expect-state refs:sd=1
+key jog press -1
+key push press
+await ready
+expect-state refs:sd=2
+expect-not mount remount
+wait 5000
+expect-trace signal bb KILL
+expect-state refs:sd=1
+expect-state rw:sd=1
+key back press
+await exit
+await trace mount-done ro $ROOT/sd ok
+expect-state refs:sd=0
+expect-state rw:sd=0"
+check_ok media_rw "mount log: rw, ro, rw, ro" sh -c "[ \"\$(tr '\n' ' ' < $ROOT/mount.log)\" = 'remount,rw sd remount,ro sd remount,rw sd remount,ro sd ' ]"
+
+ROOT="$W/rorphan"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled,forkchild"}'
+run_case media_orphan 0 "key push press
+await ready
+check test -s app-aa/child.pid
+key back press
+await exit
+await trace mount-done ro $ROOT/sd ok
+expect-state rw:sd=0
+wait 300
+check sh -c '! kill -0 \$(cat app-aa/child.pid) 2>/dev/null'"
+check_ok media_orphan "launcher log: the leftover helper was killed" grep -q "killed processes it left behind" "$ROOT/log/launcher.log"
+
+ROOT="$W/rpoweroff"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled"}'
+run_case power_off 0 "key push press
+await ready
+expect-state rw:sd=1
+shell ev 3211 1 0 -
+expect-trace close aa power off
+await exit
+await trace mount-done ro $ROOT/sd ok
+expect-state rw:sd=0
+expect-state screen=grid
+shell ev 801 1 0 -
+shell ev 1401 1 0 00ff
+shell ev x 1 0 -
+shell ping 3
+expect-sent pong 3"
+
+ROOT="$W/rrwfail"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled"}'; touch "$ROOT/sd.fail_rw"
+run_case media_rw_fail 0 "key push press
+await trace mount-done rw $ROOT/sd fail
+expect-trace spawn aa
+await ready
+expect-state rw:sd=0
+key back press
+await exit
+expect-not mount remount,ro"
+
+ROOT="$W/rbusy"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled"}'; touch "$ROOT/sd.fail_ro"
+run_case media_ebusy 0 "key push press
+await ready
+key back press
+await exit
+await trace mount-done ro $ROOT/sd fail
+expect-state rw:sd=1
+mark
+wait 4000
+expect-not mount remount,ro
+wait 1500
+expect-trace mount remount,ro $ROOT/sd
+await trace mount-done ro $ROOT/sd fail
+check rm $ROOT/sd.fail_ro
+wait 5500
+await trace mount-done ro $ROOT/sd ok
+expect-state rw:sd=0"
+
+ROOT="$W/rrenew"; mkapp "$ROOT" aa Alpha 1
+run_case media_renew 0 "key push press
+await ready
+expect-state rw:sd=1
+mark
+check $MNT $ROOT sd ro,relatime
+poll-mounts
+expect-trace mount remount,rw $ROOT/sd
+await trace mount-done rw $ROOT/sd ok
+expect-state rw:sd=1
+mark
+check $MNT $ROOT sd ro,relatime
+poll-mounts
+expect-not mount remount
+expect-state rw:sd=0
+expect-state screen=app"
+
+ROOT="$W/rpull"; mkapp "$ROOT" aa Alpha 1
+run_case media_pull_front 0 "key push press
+await ready
+expect-state screen=app
+check $MNT -u $ROOT sd
+poll-mounts
+expect-trace medium-gone $ROOT/sd
+expect-trace signal aa KILL
+expect-state screen=grid
+expect-state toast=Apps card removed
+expect-state media=
+expect-state apps=0
+await exit
+shell ping 7
+expect-sent pong 7
+check $MNT $ROOT sd ro,relatime
+poll-mounts
+expect-state apps=1
+expect-state focus=aa
+key push press
+await ready
+expect-state screen=app"
+
+ROOT="$W/rpulldev"; mkapp "$ROOT" aa Alpha 1; mkdir -p "$ROOT/sysblock"; touch "$ROOT/sysblock/fake_sd"
+run_case media_pull_dev 0 "key push press
+await ready
+check rm $ROOT/sysblock/fake_sd
+poll-mounts
+expect-trace medium-gone $ROOT/sd
+expect-trace signal aa KILL
+expect-state screen=grid
+expect-state toast=Card removed. Restart the car to use it.
+expect-state media=
+await exit
+check touch $ROOT/sysblock/fake_sd
+poll-mounts
+expect-trace medium-new $ROOT/sd
+expect-state apps=1"
+check_ok media_pull_dev "the mount stayed listed all along (a busy card cannot be unmounted)" grep -q " $ROOT/sd " "$ROOT/mounts"
+
+ROOT="$W/rpullbg"; mkapp "$ROOT" aa Alpha 1
+run_case media_pull_bg 0 "key push press
+await ready
+shell bg
+wait 200
+expect-state stopped=1
+check $BEAT_STILL
+check $MNT -u $ROOT sd
+wait 2000
+expect-trace medium-gone $ROOT/sd
+expect-trace signal aa KILL
+await exit
+expect-state open=none
+shell fg
+expect-state screen=grid
+expect-state apps=0"
+
+ROOT="$W/rusb"; mkapp "$ROOT" uu Usb 1 "" usb1; mnt "$ROOT" sd ro,relatime; mnt "$ROOT" usb1 rw,relatime
+run_case media_usb_rw 0 "expect-state media=sd,usb1
+key push press
+await ready
+expect-not mount remount
+check grep -qx 'G80_DATA_DIR=$ROOT/usb1/Documents/uu' app-uu/env.txt
+check test -d $ROOT/usb1/Documents/uu"
+
+ROOT="$W/rspew"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"spew"}'
+run_case media_stderr_cap 0 "key push press
+await ready
+sleep 700
+check test \$(wc -c < $ROOT/sd/Documents/aa/stderr.log) -gt 1048576
+wait 2000
+expect-trace stderr-cap aa"
+
+# ------------------------------------------------------------------ settings state (launcher.json)
+ROOT="$W/rstate"; mkapp "$ROOT" aa Alpha 1; mkapp "$ROOT" bb Bravo 2
+run_case state_save 0 "key jog press 1
+expect-state focus=bb
+shell bg
+expect-trace write state bb"
+check_ok state_save "launcher.json written" grep -q '"focus": "bb"' "$ROOT/state/launcher.json"
+run_case state_load 0 "expect-state focus=bb"
+mkdir -p "$ROOT/state"; echo 'garbage{' > "$ROOT/state/launcher.json"
+run_case state_corrupt 0 "expect-state focus=aa"
+
+# ------------------------------------------------------------------ park (spec 30 §5.1: CarPlay's BACK)
+ROOT="$W/rpark"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"env":{"TAPP_MODE":"park"}'
+run_case park_resident 0 "key push press
+await ready
+expect-trace map aa
+key back press
+await app park
+expect-trace park aa app asked
+expect-trace unmap aa
+expect-trace A> aa bg
+expect-state screen=grid
+expect-state parked=1
+expect-state mapped=0
+expect-state open=aa
+wait 500
+expect-not signal aa STOP
+check $BEAT_MOVING
+mark
+key jog press 1
+key jog press -1
+shell bg
+shell fg
+wait 11000
+expect-not A> aa
+key push press
+expect-trace unpark aa tile
+expect-trace map aa
+expect-trace A> aa fg
+expect-state screen=app
+expect-state parked=0
+expect-state mapped=1
+key menu press
+expect-trace A> aa key menu press"
+run_case park_header_back 0 "key push press
+await ready
+down 50 40
+up 50 40
+await app park
+expect-state parked=1
+mark
+down 50 40
+up 50 40
+expect-not A> aa key back
+expect-sent back"
+run_case park_card_pulled 0 "key push press
+await ready
+key back press
+await app park
+expect-state parked=1
+check $MNT -u $ROOT sd
+poll-mounts
+expect-trace close aa card removed
+expect-trace signal aa KILL
+expect-state open=none
+expect-state screen=grid"
+
+ROOT="$W/rpark2"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"env":{"TAPP_MODE":"park"}'; mkapp "$ROOT" bb Beta 2
+run_case park_then_other_app 0 "key push press
+await ready
+key back press
+await app park
+key jog press 1
+key push press
+expect-trace close aa another app opened
+expect-trace A> aa quit
+expect-state toast=Alpha closed
+expect-trace spawn bb
+await ready
+expect-state open=bb
+wait 3000
+expect-trace reap aa exit=0"
+
+ROOT="$W/rpark3"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"park"}'
+run_case park_not_resident 0 "key push press
+await ready
+key back press
+expect-trace close aa park (not resident)
+expect-state open=none
+expect-state screen=grid"
+
+ROOT="$W/rpark4"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"env":{"TAPP_MODE":"park,wantfgmenu"}'
+run_case park_wantfg 0 "key push press
+await ready
+key back press
+await app park
+expect-state parked=1
+shell lang ru
+await app want-fg
+expect-trace unpark aa want-fg
+expect-state screen=app
+expect-state mapped=1
+expect-trace A> aa fg"
+
+# ------------------------------------------------------------------ fullscreen apps + the app menu (spec 30 §5.2, launcher 1.4.0)
+# app.json "fullscreen": the app window covers the header (1280x720 at 0,0); MENU opens the launcher's menu
+# over it: Back to <name> / Minimize (resident) / <close_label> or Close <name>.
+ROOT="$W/rfull"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"close_label":"Stop Alpha","env":{"TAPP_MODE":"park"}'
+run_case fullscreen_menu 0 "key push press
+expect-trace A> aa hello g80app/1 en 1280 720
+await ready
+expect-trace map aa
+mark
+key menu press
+expect-trace appmenu aa
+expect-trace unmap aa
+expect-trace A> aa bg
+expect-not A> aa key menu
+expect-state screen=menu
+expect-state appmenu=1
+expect-state mapped=0
+shot full_menu
+key menu release
+expect-state screen=menu
+wait 500
+expect-not signal aa STOP
+mark
+shell bg
+shell fg
+expect-not A> aa
+expect-state screen=menu
+key back press
+expect-trace appmenu-back aa back
+expect-trace map aa
+expect-trace A> aa fg
+expect-state screen=app
+expect-state appmenu=0
+key back release
+key menu press
+key jog press 1
+key push press
+expect-trace appmenu-pick Minimize
+expect-trace park aa menu
+expect-state parked=1
+expect-state screen=grid
+key push press
+expect-trace unpark aa tile
+expect-state screen=app
+expect-state mapped=1
+key menu press
+key jog press 5
+key push press
+expect-trace appmenu-pick Stop Alpha
+expect-trace close aa menu
+expect-trace A> aa quit
+expect-state open=none
+expect-state screen=grid"
+check_ok fullscreen_menu "the app got the whole screen" grep -q "hello g80app/1 en 1280 720" "$W/fullscreen_menu/app-aa/recv.txt"
+run_case fullscreen_touch 0 "key push press
+await ready
+mark
+tap 50 40
+expect-trace ptr->app 50 40
+expect-not tap back
+key menu press
+expect-state screen=menu
+tap 640 330
+expect-trace appmenu-pick Back to Alpha
+expect-trace appmenu-back aa picked
+expect-state screen=app
+key menu press
+tap 640 700
+expect-trace appmenu-back aa tap outside
+expect-state screen=app
+key menu press
+down 50 40
+up 50 40
+expect-trace appmenu-back aa back
+expect-state screen=app"
+
+# the app's own menu item (app.json "menu_item", launcher 1.5.0): one row before the close item; picking it
+# sends "menu <id>" to the app and goes back to the app
+ROOT="$W/rfull3"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"close_label":"Stop Alpha","menu_item":{"id":"hud-clear","label":"Clear navi arrow"},"env":{"TAPP_MODE":"park"}'
+mkapp "$ROOT" badmid X 1 ',"menu_item":{"id":"Bad Id","label":"x"}'
+mkapp "$ROOT" badmlabel X 1 ',"menu_item":{"id":"ok","label":""}'
+mkapp "$ROOT" badmkind X 1 ',"menu_item":"hud-clear"'
+run_case fullscreen_menu_item 0 "expect-trace problem badmid: menu_item must have an id like an app id
+expect-trace problem badmkind: menu_item must have an id like an app id
+expect-trace problem badmlabel: menu_item label must be 1-30 characters
+key push press
+await ready
+expect-trace map aa
+mark
+key menu press
+expect-state screen=menu
+shot full_menu_item
+key jog press 2
+key push press
+expect-trace appmenu-pick Clear navi arrow
+expect-trace appmenu-item aa hud-clear
+expect-trace A> aa menu hud-clear
+expect-trace appmenu-back aa item
+expect-trace A> aa fg
+expect-state screen=app
+expect-state appmenu=0
+key menu press
+key jog press 5
+key push press
+expect-trace appmenu-pick Stop Alpha
+expect-trace close aa menu"
+check_ok fullscreen_menu_item "the app got the menu line" grep -q "^menu hud-clear" "$W/fullscreen_menu_item/app-aa/recv.txt"
+
+ROOT="$W/rfull2"; mkapp "$ROOT" aa Alpha 1 ',"fullscreen":true'
+run_case fullscreen_not_resident 0 "key push press
+await ready
+key menu press
+expect-state screen=menu
+wait 300
+expect-trace signal aa STOP
+key jog press 1
+shot full_menu_nonres
+key push press
+expect-trace appmenu-pick Close Alpha
+expect-trace close aa menu
+expect-state open=none"
+run_case fullscreen_not_resident_back 0 "key push press
+await ready
+key menu press
+wait 300
+expect-trace signal aa STOP
+key menu press
+expect-trace signal aa CONT
+expect-trace A> aa fg
+expect-state screen=app"
+
+# ------------------------------------------------------------------ app menu: pin / unpin (launcher 1.3.0)
+# MENU on a tile opens the app's menu; Pin writes "pinned":true into its app.json (making the read-only
+# card writable for the write, read-only again after) and the app sorts first.
+ROOT="$W/rpin"; mkapp "$ROOT" aa Alpha 1; mkapp "$ROOT" bb Bravo 2; mkapp "$ROOT" cc Charlie 3
+run_case pin 0 "expect-state focus=aa
+key jog press 2
+expect-state focus=cc
+key menu press
+expect-state menu=1
+shot pin_menu
+key push press
+await trace scan
+expect-state menu=0
+expect-state pinned:cc=1
+expect-state focus=cc
+key jog press -5
+expect-state focus=cc
+expect-state toast=Pinned Charlie
+wait 3000
+expect-state rw:sd=0
+shot pin_grid"
+check_ok pin "app.json says pinned:true, other members kept" \
+    grep -q '"id":"cc".*"name":"Charlie".*"pinned":true' "$ROOT/sd/g80apps/cc/app.json"
+check_ok pin "the menu was drawn over the grid" png_ok "$W/pin/pin_menu.png"
+
+run_case unpin 0 "expect-state focus=cc
+key menu press
+key push press
+await trace scan
+expect-state pinned:cc=0
+key jog press -5
+expect-state focus=aa"
+check_ok unpin "app.json says pinned:false" grep -q '"pinned":false' "$ROOT/sd/g80apps/cc/app.json"
+
+run_case pin_menu_close 0 "key menu press
+expect-state menu=1
+key back press
+expect-state menu=0
+expect-state screen=grid
+key menu press
+tap 40 700
+expect-state menu=0
+key jog press 9
+expect-state focus=settings
+key menu press
+expect-state menu=0"
+
+ROOT="$W/rpinfail"; mkapp "$ROOT" aa Alpha 1; touch "$ROOT/sd.fail_rw"
+run_case pin_ro_card 0 "key menu press
+key push press
+wait 2000
+expect-state pinned:aa=0
+expect-state toast=Could not pin Alpha"
+check_ok pin_ro_card "app.json untouched" sh -c "! grep -q pinned '$ROOT/sd/g80apps/aa/app.json'"
+
+# ------------------------------------------------------------------ the real SDK demo app (if built)
+DEMO="$APPS/build/host/sdk/demo"
+if [ -x "$DEMO" ]; then
+    ROOT="$W/rdemo"; mkdir -p "$ROOT/sd/g80apps/demo/bin"; cp "$DEMO" "$ROOT/sd/g80apps/demo/bin/demo"
+    printf '{"id":"demo","name":"SDK Demo","exec":"bin/demo","protocol":"g80app/1"}\n' > "$ROOT/sd/g80apps/demo/app.json"
+    run_case sdk_demo 0 "key push press
+await ready
+expect-trace map demo
+wait 10000
+await app pong 1
+key jog press 1
+key back press
+await app back-
+shell quit"
+    check_ok sdk_demo "demo drew into its headless dir" test -s "$W/sdk_demo/app-demo/proto.txt"
+else
+    echo "skip sdk_demo (apps/build/host/sdk/demo not built)"
+fi
+
+# ------------------------------------------------------------------ script errors are reported
+ROOT="$W/r0"
+run_case script_error 2 "frobnicate"
+run_case expect_failure 3 "expect-state screen=settings"
+
+echo
+echo "launcher tests: $pass passed, $fail failed"
+[ "$fail" = 0 ] || { printf '  failed: %s\n' "${failed[@]}"; exit 1; }
+exit 0
