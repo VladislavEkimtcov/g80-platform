@@ -5,8 +5,8 @@
 #   apps/launcher/test.sh <case>     run cases whose name contains <case> (host build only)
 set -uo pipefail
 L="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APPS="$(dirname "$L")"
-B="$APPS/build/host/launcher"
+REPO="$(cd "$L/../.." && pwd)"
+B="$REPO/build/host/launcher"
 FW="${G80_FW_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked}"
 export G80_FONT_DIR="$FW/rootfs/usr/share/fonts"
 export ASAN_OPTIONS="detect_leaks=0:abort_on_error=0"
@@ -1050,7 +1050,7 @@ expect-state toast=Could not pin Alpha"
 check_ok pin_ro_card "app.json untouched" sh -c "! grep -q pinned '$ROOT/sd/g80apps/aa/app.json'"
 
 # ------------------------------------------------------------------ the real SDK demo app (if built)
-DEMO="$APPS/build/host/sdk/demo"
+DEMO="$REPO/build/host/sdk/demo"
 if [ -x "$DEMO" ]; then
     ROOT="$W/rdemo"; mkdir -p "$ROOT/sd/g80apps/demo/bin"; cp "$DEMO" "$ROOT/sd/g80apps/demo/bin/demo"
     printf '{"id":"demo","name":"SDK Demo","exec":"bin/demo","protocol":"g80app/1"}\n' > "$ROOT/sd/g80apps/demo/app.json"
@@ -1065,7 +1065,7 @@ await app back-
 shell quit"
     check_ok sdk_demo "demo drew into its headless dir" test -s "$W/sdk_demo/app-demo/proto.txt"
 else
-    echo "skip sdk_demo (apps/build/host/sdk/demo not built)"
+    echo "skip sdk_demo (build/host/sdk/demo not built)"
 fi
 
 # ------------------------------------------------------------------ script errors are reported
