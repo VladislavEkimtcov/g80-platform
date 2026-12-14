@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "name": "G80 Test Source",
+  "maintainer": "G80 Test Maintainer",
+  "updated": "2026-12-13T00:00:00Z",
+  "packages": [
+    {
+      "id": "g80.core",
+      "name": "G80 Core",
+      "version": "1.5.0",
+      "type": "system",
+      "url": "https://example.invalid/g80-source/g80.core-1.5.0.g80pkg",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1048576,
+      "cars": [
+        "DH.USA.SOP.10.031"
+      ],
+      "media": [
+        "sd"
+      ],
+      "description": "G80 platform core bundle"
+    },
+    {
+      "id": "carplay",
+      "name": "CarPlay",
+      "version": "1.1.0",
+      "type": "app",
+      "url": "https://example.invalid/g80-app-carplay/carplay-1.1.0.g80pkg",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "size": 700000,
+      "requires": {
+        "core": ">=1.4.0"
+      },
+      "cars": [
+        "DH.USA.SOP.10.031"
+      ],
+      "media": [
+        "sd"
+      ],
+      "description": "XarPlay receiver",
+      "icon_url": "https://example.invalid/g80-app-carplay/icon.png"
+    },
+    {
+      "id": "carplay",
+      "name": "CarPlay",
+      "version": "1.2.0",
+      "type": "app",
+      "url": "https://example.invalid/g80-app-carplay/carplay-1.2.0.g80pkg",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "size": 734003,
+      "requires": {
+        "core": ">=1.5.0"
+      },
+      "cars": [
+        "DH.USA.SOP.10.031"
+      ],
+      "media": [
+        "sd"
+      ],
+      "description": "CarPlay receiver",
+      "icon_url": "https://example.invalid/g80-app-carplay/icon.png"
+    }
+  ]
+}

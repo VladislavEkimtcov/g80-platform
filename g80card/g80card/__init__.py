@@ -1,4 +1,4 @@
-"""g80card: Package (.g80pkg) builder, validator, and cartridge manager (spec 90)."""
+"""g80card: Package (.g80pkg) builder, validator, cartridge manager, and source index (specs 90-91)."""
 
 from .pkg import (
     PackageError,
@@ -23,11 +23,31 @@ from .card import (
     format_state,
     install_card,
 )
+from .ed25519 import ed25519_public, ed25519_sign, ed25519_verify
+from .minisign import (
+    MinisignError,
+    MinisignPublicKey,
+    MinisignSignature,
+    key_id_for_public,
+    parse_minisig,
+    parse_pubkey,
+    pubkey_text,
+    sign as sign_minisig,
+    verify as verify_minisig,
+)
+from .index import (
+    newest as newest_index_package,
+    parse as parse_index,
+    verify_and_parse as verify_and_parse_index,
+)
 
 __all__ = [
     "PackageError",
     "CorePackError",
     "CardError",
+    "MinisignError",
+    "MinisignPublicKey",
+    "MinisignSignature",
     "check_package",
     "read_package",
     "pack_app",
@@ -45,4 +65,16 @@ __all__ = [
     "card_state",
     "format_state",
     "install_card",
+    "ed25519_public",
+    "ed25519_sign",
+    "ed25519_verify",
+    "key_id_for_public",
+    "parse_minisig",
+    "parse_pubkey",
+    "pubkey_text",
+    "sign_minisig",
+    "verify_minisig",
+    "parse_index",
+    "verify_and_parse_index",
+    "newest_index_package",
 ]

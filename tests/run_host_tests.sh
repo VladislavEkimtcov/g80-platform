@@ -53,6 +53,7 @@ shopt -u nullglob
 run_test "sdk/python/g80guide/py26_lint.py" python3 "$REPO/sdk/python/g80guide/py26_lint.py" \
     "${guide_py[@]}" "$REPO/core/install/guide.py" "$REPO/tools/qm_patch.py"
 run_test "g80card/tests/test_g80card.py" python3 "$REPO/g80card/tests/test_g80card.py"
+run_test "g80card/tests/test_index.py" python3 "$REPO/g80card/tests/test_index.py"
 run_test "g80card/tests/parity.sh" bash "$REPO/g80card/tests/parity.sh"
 
 total=$((pass + fail + skip))
