@@ -31,9 +31,16 @@ PYI=${G80CP_PYTHON:-python3}
 PY2=${G80_PY2:-$HOME/.pyenv/versions/2.7.18/bin/python2.7}
 KV=$here/known_versions.txt
 patched_sha() { awk -v t="$1" '$1=="PATCHED" && $2==t {print $3; exit}' "$KV"; }
-[ -f "$FW/app/bin/AppXMData" ] || { echo "SKIP: factory rootfs missing at $FW"; exit 0; }
 W=$(mktemp -d "${TMPDIR:-/tmp}/g80inst.XXXXXX")
 trap 'rm -rf "$W"' EXIT
+FIXTURE_MODE=0
+if [ "${G80_FIXTURES:-0}" = 1 ] || [ ! -f "$FW/app/bin/AppXMData" ]; then
+    FIXTURE_MODE=1
+    echo "using synthetic fixtures (no firmware)"
+    python3 "$repo/tests/fixtures/make_fake_rootfs.py" "$W/fixtures" >/dev/null || exit 1
+    FW=$W/fixtures/rootfs
+    KV=$W/fixtures/known_versions.txt
+fi
 if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -c1-64; }; else sha() { shasum -a 256 "$1" | cut -c1-64; }; fi
 
 PASS=0; FAIL=0
@@ -94,7 +101,7 @@ make_card() {
     } > "$I/STATE"
     {
         echo "ACTION $action"
-        grep -E '^(SUPPORTED|FACTORY) ' "$here/known_versions.txt"
+        grep -E '^(SUPPORTED|FACTORY) ' "$KV"
         if [ "$action" = install ] || [ "$action" = check ]; then
             echo "VERSION shell $(sed -n 's/^# fake g80 shell //p' "$sp/AppXMData")"
             echo "VERSION launcher $(cat "$tr/launcher/VERSION")"
@@ -524,11 +531,15 @@ else
 fi
 
 if [ -n "${G80_CARTRIDGE:-}" ]; then
-    echo "T21 the real armed cartridge from make_cartridge.sh ($G80_CARTRIDGE) as a check (the i386 shell cannot run here)"
-    fresh_root "$R"
-    before=$(snap "$R"); run "$R" "$G80_CARTRIDGE" G80CP_ACTION=check; code_is check_ok
-    t '[ "$before" = "$(snap "$R")" ]' "real cartridge as check: nothing changed"
-    t 'cmp -s "$R/navi/AppUpgrade" "$G80_CARTRIDGE/AppUpgrade"' "real cartridge stays armed after a check"
+    if [ "$FIXTURE_MODE" = 1 ]; then
+        echo "    SKIP T21 real cartridge check (needs real firmware, running in synthetic fixture mode)"
+    else
+        echo "T21 the real armed cartridge from make_cartridge.sh ($G80_CARTRIDGE) as a check (the i386 shell cannot run here)"
+        fresh_root "$R"
+        before=$(snap "$R"); run "$R" "$G80_CARTRIDGE" G80CP_ACTION=check; code_is check_ok
+        t '[ "$before" = "$(snap "$R")" ]' "real cartridge as check: nothing changed"
+        t 'cmp -s "$R/navi/AppUpgrade" "$G80_CARTRIDGE/AppUpgrade"' "real cartridge stays armed after a check"
+    fi
 fi
 
 echo
