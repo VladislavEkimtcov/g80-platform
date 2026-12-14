@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """Tests for qm_patch.py against the four shipped DHAVN_AppHomeScreen_*.qm (spec 60 section 5).
 
     python3 apps/tools/test_qm_patch.py        (G80_FW_DIR = unpacked firmware, default ~/Downloads/...)
