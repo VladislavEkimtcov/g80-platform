@@ -45,7 +45,9 @@ brew install qemu e2fsprogs mtools
 
 ## 2a. Getting your own firmware dump
 
-**This repository ships no Hyundai or LG files — no firmware, no decrypted images, and no OEM keys.** The emulator and the on-car installer both need you to supply your own firmware, decrypted from an update you are entitled to run on your own vehicle. Decrypting firmware you own, to diagnose, repair, or interoperate with your own car, is what the DMCA § 1201 vehicle-repair / interoperability exemptions (37 C.F.R. § 201.40(b)) are for. Do not redistribute the decrypted images or the key; keep them to your own machine.
+> **Installing apps does not need any of this.** An owner who just wants CarPlay and the other apps downloads the installer, which writes signed app packages to their SD card or USB stick; the car itself does the rest. They never decrypt firmware, never handle a key, and never read the OEM card. **This section is only for developers** who want to boot the firmware in the emulator (`g80emu`) or build/cross-check the platform against the real rootfs. If you are not doing that, skip it.
+
+**This repository ships no Hyundai or LG files — no firmware, no decrypted images, and no OEM keys.** To run the emulator (or cross-check `pack-core` against the real firmware) you supply your own firmware, decrypted from an update you are entitled to run on your own vehicle. Decrypting firmware you own, to diagnose, repair, or interoperate with your own car, is what the DMCA § 1201 vehicle-repair / interoperability exemptions (37 C.F.R. § 201.40(b)) are for. Do not redistribute the decrypted images or the key; keep them to your own machine.
 
 ### 1. Get the official update (you already have the right to it)
 
