@@ -56,29 +56,27 @@ The update is the genuine map / software update for a 2017–2020 Genesis G80 (D
 
 The payload images (`rootfs.img`, `boot.img`, `vr.img`, `update.tar`, `IBOX.tar`) in that update are wrapped in an OEM AES-128 keystream container (16-byte counter blocks, a trailing `TER` footer). `vr.img` is the exception — it is not encrypted.
 
-### 2. The packaging key is in your own copy — we don't ship it
+### 2. The packaging key is already in your own copy — we don't ship it
 
-The AES packaging key is **not a secret held only by the manufacturer**: it travels inside the very updater program that comes with the update you downloaded. On this platform the key is stored *in plaintext* inside the navigation updater binary (`AppUpgrade`, the program the car itself runs to apply the update — part of the `AppNavi` update set). A plain string search of that binary for a 32-hex-character (16-byte) value surfaces it:
+The AES packaging key is **not an online secret the manufacturer withholds**. Everything needed to produce it travels inside the official navigation updater that comes with the update you downloaded — the `AppUpgrade` program, part of the `AppNavi` update set, the same program the car itself runs to apply an update. The updater carries the key material in an embedded `genesis.keystore` resource and reconstructs the key locally, with no network call, every time it unpacks an update. Because the updater does this entirely offline from data it already contains, the key is recoverable from your own copy of software you already possess — you are not breaking into anything held elsewhere.
 
-```bash
-# in your own copy of the update; prints candidate 32-hex-digit strings
-strings -n 32 path/to/AppUpgrade | grep -iE '^[0-9a-f]{32}$'
-```
+You have at least two copies of that updater:
 
-The same key is also carried, obfuscated, in the updater's embedded `genesis.keystore` resource, and the updater/`AppNavi` binaries that hold it **may also be readable from your own vehicle's filesystem** (the on-unit copy of the updater), if you prefer to read the key off the car you own rather than off the download.
+* in the official update you downloaded for your own car (`AppUpgrade` sits at the root of the extracted update), and
+* on your own vehicle's filesystem, where the on-unit updater lives at `/app/bin/AppUpgrade` — so you can recover the key from the car you own rather than from the download, if you prefer.
 
-Treat whatever you recover as yours alone: it is OEM material, so it must not go into this repository, a public gist, an issue, or any redistribution.
+This repository deliberately contains **none** of it: not the key, not `genesis.keystore`, not a decryptor. We do not publish a copy-paste cracker — the point here is provenance and lawfulness, not a turnkey tool. Whatever you recover from your own updater is OEM material and stays yours alone: keep it off this repository, public gists, issues, and any redistribution.
 
 ### 3. Decrypt and unpack
 
-With the key in hand, write a small local decryptor (AES-128-ECB of each little-endian `LE32(block_index) ‖ 12 zero bytes` counter block, XORed into the data, dropping the `0x4024`-byte `TER` footer), then extract the ext4/tar images into the layout `$G80_FW_DIR` expects:
+Once you have recovered the key from your own updater, decrypt your own image containers locally (the format is a symmetric AES-128 keystream over 16-byte counter blocks with a trailing `0x4024`-byte `TER` footer; `vr.img` is already plain), then extract the ext4/tar images into the layout `$G80_FW_DIR` expects:
 
 ```
 <G80_FW_DIR>/rootfs/…      # unpacked rootfs.img
 <G80_FW_DIR>/…             # boot, vr, etc. as referenced by g80emu build
 ```
 
-The decryptor, the key, and the decrypted images stay on your machine. This repo intentionally contains none of them.
+The key, the decryptor, and the decrypted images all stay on your machine. This repo intentionally contains none of them.
 
 ---
 
