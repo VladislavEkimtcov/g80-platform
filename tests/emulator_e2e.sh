@@ -39,6 +39,9 @@
 #   --fast     G80CP_TIME_SCALE=0.25 for the guide (E3 always runs at real time)
 #   --keep     leave the VM running at the end
 #   --revert T revert overlay gopro to snapshot T before booting (default: snapshot "pre-apps")
+#   --card-dir D  the install card is folder D (for example a card the desktop installer prepared: the
+#              installer dry run, T3.4) instead of the one g80card arms here; D is copied, never changed.
+#              Use it with E3 E4 (the other scenarios build their own cards).
 #
 # Scenarios depend on each other (E3 installs what E4-E8 use); run them in order.
 # Evidence: build/e2e/<run stamp>/ (reports, guide.txt, logs, screenshots, mounts).
@@ -49,11 +52,12 @@ emu="$repo/emulator/g80emu"
 export G80_INSTANCE=${G80_INSTANCE:-1}
 [ "$G80_INSTANCE" = 3 ] && { echo "instance 3 belongs to another agent" >&2; exit 2; }
 OVL=gopro
-FAST=""; KEEP=0; REVERT=""; SCEN=""
+FAST=""; KEEP=0; REVERT=""; SCEN=""; CARD_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --fast) FAST=1 ;; --keep) KEEP=1 ;;
         --revert) REVERT=$2; shift ;;
+        --card-dir) CARD_DIR=$2; shift ;;
         E[0-9]|E10) SCEN="$SCEN $1" ;;
         *) echo "unknown $1" >&2; exit 2 ;;
     esac
@@ -240,6 +244,11 @@ import json, sys
 p = sys.argv[1]; j = json.load(open(p)); j['id'] = 'durakusb'; j['name'] = 'Durak USB'; json.dump(j, open(p, 'w'))
 PY
 G80_FAT_LABEL=APPSUSB "$emu" fatimg "$work/usb" "$work/usb.img" 256 >/dev/null 2>&1 || { echo "fatimg usb failed"; exit 1; }
+if [ -n "$CARD_DIR" ]; then   # the install card from elsewhere (the desktop installer): a copy, as an image
+    [ -f "$CARD_DIR/g80apps/.installer/STATE" ] || { echo "--card-dir $CARD_DIR: not an armed Apps card"; exit 1; }
+    rm -rf "$work/install" "$work/install.img"; cp -R "$CARD_DIR" "$work/install"; mkimg install
+    echo "  install card: $CARD_DIR ($(awk '$1=="state" || $1=="action" {printf "%s %s; ", $1, $2}' "$CARD_DIR/g80apps/.installer/STATE"))" | tee -a "$EV/sources.txt"
+fi
 CARD=$work/install.img
 FACT=$(awk '$1=="FACTORY" {print $3 "  " $2}' "$repo/core/install/known_versions.txt")
 TARGETS=$(awk '$1=="FACTORY" {print $2}' "$repo/core/install/known_versions.txt" | tr '\n' ' ')
