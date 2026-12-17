@@ -2,12 +2,18 @@
 # End-to-end test of the Apps cartridge in the emulator (spec 70 section 8; spec 60 section 7 for the
 # installer parts). Unattended; never touches instance 3.
 #
-#   apps/tools/emulator_e2e.sh [--fast] [--keep] [--revert <snapshot>] [E1 ... E10]
+#   tests/emulator_e2e.sh [--fast] [--keep] [--revert <snapshot>] [E1 ... E10]
+#
+# The parity gate of the repo split (T1.6): every program and card here is built only from the new
+# repos: this platform (./build.sh, g80card pack-core) and the app repos beside it ($G80_APPS_DIR,
+# default the folder holding g80-platform: g80-app-carplay, -durak, -q20, -broadsheet, each package.sh).
+# The cards are armed by g80card install, not by the frozen make_cartridge.sh. The OEM files (the card's
+# root package, the firmware) come from the developer's own backups, as before.
 #
 # The card is the OEM navigation card in miniature: its REAL root package files (AppUpgrade,
 # .lge.upgrade.xml, .lge.upgrade_enc.xml and the card's own .ver, checked against the OEM card backup's
 # SHA-256 list) plus a stand-in map file (no Bin/Lib: AppNavi without maps crash-loops at boot), armed on the Mac by
-# make_cartridge.sh and turned into a FAT image. Images (not folders) go into the slot, so what the car
+# g80card and turned into a FAT image. Images (not folders) go into the slot, so what the car
 # writes (the disarm, Documents/) survives an eject and a re-insert, and is read back on the Mac (mtools).
 #
 #   E0 (always)  preflight: overlay gopro boots with the armed card in the slot, the 7 targets are factory
@@ -35,10 +41,10 @@
 #   --revert T revert overlay gopro to snapshot T before booting (default: snapshot "pre-apps")
 #
 # Scenarios depend on each other (E3 installs what E4-E8 use); run them in order.
-# Evidence: scratch/apps_e2e/<run stamp>/ (reports, guide.txt, logs, screenshots, mounts).
+# Evidence: build/e2e/<run stamp>/ (reports, guide.txt, logs, screenshots, mounts).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../.." && pwd)
+repo=$(cd "$here/.." && pwd)
 emu="$repo/emulator/g80emu"
 export G80_INSTANCE=${G80_INSTANCE:-1}
 [ "$G80_INSTANCE" = 3 ] && { echo "instance 3 belongs to another agent" >&2; exit 2; }
@@ -58,7 +64,7 @@ WEB_PORT=$((8080 + G80_INSTANCE - 1))
 W="http://127.0.0.1:$WEB_PORT"
 RUNDIR=${G80_EMU_DIR:-$HOME/Downloads/NaU/g80_emu}/run; [ "$G80_INSTANCE" -gt 1 ] && RUNDIR=${RUNDIR}_$G80_INSTANCE
 MICOM_LOG=$RUNDIR/micom.log
-EV="$repo/scratch/apps_e2e/$(date +%Y%m%d_%H%M%S)"
+EV="$repo/build/e2e/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$EV"
 SCALE=1; [ -n "$FAST" ] && SCALE=0.25
 OEM=${G80_OEM_STOCK:-$HOME/Downloads/NaU/magic_sd/g80mod/oem_stock}
@@ -191,15 +197,32 @@ for f in $PKG; do
     cp "$OEM/$f" "$oem/$f"
 done
 OEMSHA=$(cd "$oem" && shasum -a 256 AppUpgrade .lge.upgrade.xml "$VER")
-# mkcard <name> <action> [build]: a copy of the OEM card armed by make_cartridge.sh (then mkimg <name>)
+# ---- packages, built only from the new repos (the parity gate)
+APPS_DIR=${G80_APPS_DIR:-$(cd "$repo/.." && pwd)}
+APPS=${G80_E2E_APPS:-"carplay durak q20 broadsheet"}
+G80CARD() { PYTHONPATH="$repo/g80card" python3 -m g80card "$@"; }
+pk=$work/pkgs; mkdir -p "$pk"
+( cd "$repo" && ./build.sh ) > "$EV/build_platform.txt" 2>&1 || { echo "platform build failed"; tail -20 "$EV/build_platform.txt"; exit 1; }
+G80CARD pack-core "$repo" "$pk/core.g80pkg" > "$EV/pack_core.txt" 2>&1 || { echo "pack-core failed"; tail -20 "$EV/pack_core.txt"; exit 1; }
+APKG=""
+for a in $APPS; do
+    d=$APPS_DIR/g80-app-$a
+    [ -x "$d/package.sh" ] || { echo "no $d/package.sh (set G80_APPS_DIR)"; exit 1; }
+    G80_PLATFORM=$repo "$d/package.sh" > "$EV/package_$a.txt" 2>&1 || { echo "package $a failed"; tail -20 "$EV/package_$a.txt"; exit 1; }
+    f=$(sed -n 's/^path: *//p' "$EV/package_$a.txt" | tail -1)
+    [ -f "$f" ] || { echo "package $a: no .g80pkg"; exit 1; }
+    cp "$f" "$pk/"; APKG="$APKG $pk/$(basename "$f")"
+    echo "  package $(basename "$f") from $(git -C "$d" log -1 --format='%h %s' 2>/dev/null | cut -c1-60)" | tee -a "$EV/sources.txt"
+done
+echo "  platform $(git -C "$repo" log -1 --format='%h %s' | cut -c1-60)$(git -C "$repo" diff --quiet HEAD -- . || echo ' (+ uncommitted changes)')" | tee -a "$EV/sources.txt"
+# mkcard <name> <action>: a copy of the OEM card armed by g80card (then mkimg <name>)
 mkcard() {
-    local nb="--no-build"; [ "${3:-}" = build ] && nb=""
     rm -rf "${work:?}/${1:?}"; cp -R "$oem" "$work/$1"
-    "$here/make_cartridge.sh" "$work/$1" --arm "$2" $nb --no-eject > "$EV/make_cartridge_$1.txt" 2>&1 \
-        || { echo "make_cartridge $1 failed"; tail -20 "$EV/make_cartridge_$1.txt"; exit 1; }
+    G80CARD install "$work/$1" --core "$pk/core.g80pkg" --arm "$2" $APKG > "$EV/g80card_$1.txt" 2>&1 \
+        || { echo "g80card install $1 failed"; tail -20 "$EV/g80card_$1.txt"; exit 1; }
 }
 mkimg() { G80_FAT_LABEL=OEMNAVI "$emu" fatimg "$work/$1" "$work/$1.img" 256 >/dev/null 2>&1 || { echo "fatimg $1 failed"; exit 1; }; }
-mkcard install install build; mkimg install
+mkcard install install; mkimg install
 mkcard stock stock; mkimg stock
 mkcard restore restore; mkimg restore
 # E10: a damaged payload, and a broken shell whose hash is re-stamped (passes the card check, fails
@@ -218,8 +241,8 @@ p = sys.argv[1]; j = json.load(open(p)); j['id'] = 'durakusb'; j['name'] = 'Dura
 PY
 G80_FAT_LABEL=APPSUSB "$emu" fatimg "$work/usb" "$work/usb.img" 256 >/dev/null 2>&1 || { echo "fatimg usb failed"; exit 1; }
 CARD=$work/install.img
-FACT=$(awk '$1=="FACTORY" {print $3 "  " $2}' "$repo/apps/install/known_versions.txt")
-TARGETS=$(awk '$1=="FACTORY" {print $2}' "$repo/apps/install/known_versions.txt" | tr '\n' ' ')
+FACT=$(awk '$1=="FACTORY" {print $3 "  " $2}' "$repo/core/install/known_versions.txt")
+TARGETS=$(awk '$1=="FACTORY" {print $2}' "$repo/core/install/known_versions.txt" | tr '\n' ' ')
 # img_sha <img>: sha256 of the three package files at the image's root, read on the Mac (mtools)
 img_sha() {
     local f d=$work/peek

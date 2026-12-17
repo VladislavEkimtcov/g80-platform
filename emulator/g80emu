@@ -676,12 +676,12 @@ cmd_micom() {  # micom [sim opts] | log | status | stop
 
 cmd_sd() {  # sd insert <name|dir|img> | eject | status : hot-swap SD card (/navi)
   is_running || die "no VM running"
-  $PY "$REPO/tools/manage_images.py" sd "$@" --mon "$MON_PORT" --qmp "$QMP_PORT" --run-dir "$RUN"
+  $PY "$HERE/media.py" sd "$@" --mon "$MON_PORT" --qmp "$QMP_PORT" --run-dir "$RUN"
 }
 
 cmd_usb() {  # usb plug [--rear] <dir|img> | unplug : hot-plug a USB stick, like inserting it in the car
   is_running || die "no VM running"
-  $PY "$REPO/tools/manage_images.py" usb "$@" --mon "$MON_PORT" --qmp "$QMP_PORT" --run-dir "$RUN"
+  $PY "$HERE/media.py" usb "$@" --mon "$MON_PORT" --qmp "$QMP_PORT" --run-dir "$RUN"
 }
 
 cmd_stop() {
