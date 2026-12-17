@@ -1,7 +1,7 @@
 #!/bin/bash
 # Target build of the AppXMData shell (spec 10 §8): build/shell/AppXMData, i386 ELF.
 #   build.sh             build + NEEDED check + sha256
-#   build.sh --bitmaps   also regenerate shell_bitmaps.h (host cairo + HDB/HDR.ttf from the firmware)
+#   build.sh --bitmaps   also regenerate shell_bitmaps.h (host cairo + Noto Sans, third_party/fonts)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -13,7 +13,8 @@ mkdir -p "$OUT/obj"
 if [ "${1:-}" = "--bitmaps" ] || [ ! -f "$HERE/shell_bitmaps.h" ]; then
     env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH \
         clang -O1 -o "$OUT/mkbitmaps" "$HERE/tools/mkbitmaps.c" $(pkg-config --cflags --libs cairo freetype2)
-    "$OUT/mkbitmaps" "$G80_R/usr/share/fonts" > "$OUT/shell_bitmaps.h.new"
+    F="$REPO/third_party/fonts/noto-sans"
+    "$OUT/mkbitmaps" "$F/NotoSans-Bold.ttf" "$F/NotoSans-Regular.ttf" > "$OUT/shell_bitmaps.h.new"
     mv "$OUT/shell_bitmaps.h.new" "$HERE/shell_bitmaps.h"
     echo "build: regenerated shell_bitmaps.h"
 fi

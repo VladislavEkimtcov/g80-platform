@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SHELL_VERSION "1.0.2"
+#define SHELL_VERSION "1.0.3"
 
 #define SHELL_APP_ID    25
 #define SHELL_UISM_ID   1
