@@ -11,8 +11,8 @@ other goal.
 ```
 apps/shell/shell_core.[ch]     pure state machine (no I/O, no libdbus, no X): all decisions
 apps/shell/shell_main.c        I/O glue: poll loop, D-Bus (libdbus), X (dlopen), process spawn, files
-apps/shell/shell_bitmaps.h     generated, checked in: 1-bit text bitmaps (§6)
-apps/shell/tools/mkbitmaps.c   host tool (cairo + HDB.ttf) that writes shell_bitmaps.h
+core/shell/shell_bitmaps.h     generated, checked in: 1-bit text bitmaps (§6)
+core/shell/tools/mkbitmaps.c   host tool (cairo + Noto Sans, third_party/fonts) that writes shell_bitmaps.h
 apps/shell/test_core.c         host unit tests of shell_core (scenarios §9)
 apps/shell/build.sh            target build -> apps/build/shell/AppXMData (+ NEEDED check §8)
 apps/shell/test.sh             host tests (build test_core with hcc, run it)
@@ -119,8 +119,9 @@ are non-blocking with a bounded out-buffer (64 KB; overflow = launcher is stuck 
 
 ## 6. Status bitmaps
 
-Two 1-bit bitmaps generated on the host by `tools/mkbitmaps.c` (cairo image surface A1 or A8 thresholded, font
-`HDB.ttf` 44 px for the first line and `HDR.ttf` 30 px for the second, from `$G80_FW_DIR/rootfs/usr/share/fonts`),
+Three 1-bit bitmaps generated on the host by `tools/mkbitmaps.c` (cairo image surface A1 or A8 thresholded, font
+Noto Sans Bold 44 px for the first line and Noto Sans Regular 30 px for the second, from
+`third_party/fonts/noto-sans` (OFL; shell 1.0.3 on; earlier builds used the unit's own HDB/HDR.ttf)),
 stored as XBM-style byte arrays in `shell_bitmaps.h` with width/height:
 * `starting`: "Apps" / "Starting - one moment"
 * `unavailable`: "Apps is not available" / "Press BACK. Restart the car to try again."
