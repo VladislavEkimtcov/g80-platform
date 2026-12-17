@@ -1,0 +1,6 @@
+# Signed and hashed test data must keep its exact bytes on every OS (Git for Windows converts text to CRLF).
+tests/vectors/** -text
+tests/fixtures/** -text
+*.g80pkg binary
+*.minisig -text
+*.pub -text
