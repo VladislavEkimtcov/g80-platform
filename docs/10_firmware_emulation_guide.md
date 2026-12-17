@@ -38,8 +38,47 @@ brew install qemu e2fsprogs mtools
 * **qemu**: `qemu-system-i386`, `qemu-img`
 * **e2fsprogs**: `mke2fs`/`debugfs`/`e2fsck` (keg-only; the script finds it via `brew --prefix`). macOS can't mount ext4, so all image edits go through `debugfs`.
 * **mtools**: builds FAT32 SD card / USB stick images.
-* Unpacked firmware at `~/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked/` (override with `G80_FW_DIR`).
+* Unpacked firmware at `~/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked/` (override with `G80_FW_DIR`). See [§2a](#2a-getting-your-own-firmware-dump) for how to obtain and unpack it legally.
 * About 6 GB free disk for `base.img` (or about 4 GB with `--no-vr`). Work files live in `~/Downloads/NaU/g80_emu/` (override with `G80_EMU_DIR`).
+
+---
+
+## 2a. Getting your own firmware dump
+
+**This repository ships no Hyundai or LG files — no firmware, no decrypted images, and no OEM keys.** The emulator and the on-car installer both need you to supply your own firmware, decrypted from an update you are entitled to run on your own vehicle. Decrypting firmware you own, to diagnose, repair, or interoperate with your own car, is what the DMCA § 1201 vehicle-repair / interoperability exemptions (37 C.F.R. § 201.40(b)) are for. Do not redistribute the decrypted images or the key; keep them to your own machine.
+
+### 1. Get the official update (you already have the right to it)
+
+The update is the genuine map / software update for a 2017–2020 Genesis G80 (DH) 9.2" unit, as distributed for your own car. Either:
+
+* download it with the official Genesis/Hyundai navigation updater for your vehicle onto a navigation SD card, or
+* copy the update files already present on your own navigation SD card, or read them off your own head unit.
+
+The payload images (`rootfs.img`, `boot.img`, `vr.img`, `update.tar`, `IBOX.tar`) in that update are wrapped in an OEM AES-128 keystream container (16-byte counter blocks, a trailing `TER` footer). `vr.img` is the exception — it is not encrypted.
+
+### 2. The packaging key is in your own copy — we don't ship it
+
+The AES packaging key is **not a secret held only by the manufacturer**: it travels inside the very updater program that comes with the update you downloaded. On this platform the key is stored *in plaintext* inside the navigation updater binary (`AppUpgrade`, the program the car itself runs to apply the update — part of the `AppNavi` update set). A plain string search of that binary for a 32-hex-character (16-byte) value surfaces it:
+
+```bash
+# in your own copy of the update; prints candidate 32-hex-digit strings
+strings -n 32 path/to/AppUpgrade | grep -iE '^[0-9a-f]{32}$'
+```
+
+The same key is also carried, obfuscated, in the updater's embedded `genesis.keystore` resource, and the updater/`AppNavi` binaries that hold it **may also be readable from your own vehicle's filesystem** (the on-unit copy of the updater), if you prefer to read the key off the car you own rather than off the download.
+
+Treat whatever you recover as yours alone: it is OEM material, so it must not go into this repository, a public gist, an issue, or any redistribution.
+
+### 3. Decrypt and unpack
+
+With the key in hand, write a small local decryptor (AES-128-ECB of each little-endian `LE32(block_index) ‖ 12 zero bytes` counter block, XORed into the data, dropping the `0x4024`-byte `TER` footer), then extract the ext4/tar images into the layout `$G80_FW_DIR` expects:
+
+```
+<G80_FW_DIR>/rootfs/…      # unpacked rootfs.img
+<G80_FW_DIR>/…             # boot, vr, etc. as referenced by g80emu build
+```
+
+The decryptor, the key, and the decrypted images stay on your machine. This repo intentionally contains none of them.
 
 ---
 
