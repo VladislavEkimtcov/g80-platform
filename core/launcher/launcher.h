@@ -20,7 +20,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.6.0"
+#define L_VERSION      "1.6.1"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -260,6 +260,7 @@ int  media_reaped(pid_t pid, int status);
 uint64_t media_timers(uint64_t now);
 /* 1 while an open waits for its medium. */
 int  media_pending(void);
+int  media_helpers_busy(void);
 /* Settings info rows: "SD card: 2 apps" etc. into out (one per medium); returns the count. */
 int  media_rows(char out[][L_PROBLEM_LEN + 8], int max);
 /* 1 if any mounted medium has a g80apps/ folder. */

@@ -335,6 +335,14 @@ static void media_step(void)
 
 int media_pending(void) { return P.active || Pin.active; }
 
+/* media_helpers_busy: a remount helper is still running (the test script's settle waits for it) */
+int media_helpers_busy(void)
+{
+    int i;
+    for (i = 0; i < G.nmedia; i++) if (G.media[i].helper) return 1;
+    return 0;
+}
+
 void media_start_rw(medium *m)
 {
     if (!m || m->helper) return;

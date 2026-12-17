@@ -172,7 +172,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             trusted = f"timestamp:{int(time.time())} file:{idx_path.name}"
             sig_text = sign_minisig(seed, index_bytes, trusted_comment=trusted)
             out_sig = idx_path.with_name(idx_path.name + ".minisig")
-            out_sig.write_text(sig_text, encoding="utf-8")
+            out_sig.write_text(sig_text, encoding="utf-8", newline="\n")
             print(f"signed {out_sig}")
             return 0
         if args.cmd == "keygen-test":
@@ -186,6 +186,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             seed_path.write_text(
                 f"# TEST KEY - never sign a real index\n{seed.hex()}\n",
                 encoding="utf-8",
+                newline="\n",
             )
             os.chmod(seed_path, 0o600)
             pub_path.write_text(
@@ -195,6 +196,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     untrusted_comment=f"TEST KEY - never sign a real index ({kid.hex()})",
                 ),
                 encoding="utf-8",
+                newline="\n",
             )
             print(f"wrote {seed_path} and {pub_path} (TEST KEY - never sign a real index)")
             return 0

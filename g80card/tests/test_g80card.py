@@ -447,6 +447,7 @@ class TestPackageRules(unittest.TestCase):
         make_zip(p, [("package.json", json.dumps(meta).encode()), ("payload/app.json", b"TAMPERED")])
         self.assert_bad_pkg_rejected_and_card_unchanged(p, "sha256_mismatch")
 
+    @unittest.skipIf(os.name == "nt", "packing runs on the Mac/Linux build machine (Unix exec bits, i386 toolchain); Windows only installs")
     def test_pack_app_filter_and_reproducible_zip(self):
         app_dir = make_synthetic_app_dir(self.tmp / "apps", "durak", "Durak", version=2)
         # Files that MUST be excluded by the frozen builder's filter:
@@ -515,6 +516,24 @@ class TestCoreAndCardInstall(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_ver_patch_keeps_line_endings(self):
+        """The root .ver keeps its own line endings on every OS (the OEM file is LF; Windows text mode
+        would have rewritten all of it as CRLF)."""
+        from g80card.card import compute_ver_crc_size, patch_ver_file
+        repl = self.tmp / "AppUpgrade"
+        repl.write_bytes(b"#!/bin/bash\necho new\n")
+        size, _u, signed = compute_ver_crc_size(repl)
+        for nl in (b"\n", b"\r\n"):
+            ver = self.tmp / "x.ver"
+            ver.write_bytes(b"+|24468|DH17MY.USA.SOP.xx.031|GN" + nl
+                            + b"CAR|.lge.upgrade.xml|331927|1549025990|2670|1" + nl
+                            + b"CAR|AppUpgrade|331929|1357854614|8782|1" + nl)
+            patch_ver_file(ver, "AppUpgrade", repl)
+            want = (b"+|24468|DH17MY.USA.SOP.xx.031|GN" + nl
+                    + b"CAR|.lge.upgrade.xml|331927|1549025990|2670|1" + nl
+                    + b"CAR|AppUpgrade|331929|" + str(signed).encode() + b"|" + str(size).encode() + b"|1" + nl)
+            self.assertEqual(ver.read_bytes(), want)
 
     def _assert_no_appledouble(self, root: Path):
         for p in root.rglob("*"):
@@ -829,6 +848,7 @@ class TestCoreAndCardInstall(unittest.TestCase):
         )
         self.assertEqual(lines["g80cp_off"], "no")
 
+    @unittest.skipIf(os.name == "nt", "packing runs on the Mac/Linux build machine (Unix exec bits, i386 toolchain); Windows only installs")
     def test_pack_core_synthetic_platform_tree(self):
         """Exercise pack-core end-to-end on a synthetic platform tree (no real build/ or firmware)."""
         plat = self.tmp / "fake_platform"

@@ -84,8 +84,8 @@ def _write_case(
 ) -> None:
     case_dir.mkdir(parents=True, exist_ok=True)
     (case_dir / "index.json").write_bytes(index_bytes)
-    (case_dir / "index.json.minisig").write_text(sig_text, encoding="utf-8")
-    (case_dir / "key.pub").write_text(pub_text, encoding="utf-8")
+    (case_dir / "index.json.minisig").write_text(sig_text, encoding="utf-8", newline="\n")
+    (case_dir / "key.pub").write_text(pub_text, encoding="utf-8", newline="\n")
 
 
 def generate_vectors(out_root: Path) -> None:
@@ -98,8 +98,9 @@ def generate_vectors(out_root: Path) -> None:
     (out_root / "test.seed.hex").write_text(
         f"# TEST KEY - never sign a real index\n{TEST_SEED_HEX}\n",
         encoding="utf-8",
+        newline="\n",
     )
-    (out_root / "test.pub").write_text(pub, encoding="utf-8")
+    (out_root / "test.pub").write_text(pub, encoding="utf-8", newline="\n")
 
     good_bytes = _json_bytes(_base_index())
     good_sig_ed_prehash = sign(

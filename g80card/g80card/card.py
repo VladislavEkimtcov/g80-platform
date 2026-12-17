@@ -169,13 +169,16 @@ def patch_ver_file(
     size, _unsigned_crc, signed_crc = compute_ver_crc_size(replacement_path)
     lines: List[str] = []
     patched = False
-    with open(vp, "r", encoding="utf-8", errors="ignore") as f:
+    # newline="": keep every line ending exactly as the OEM file has it (LF), also on Windows, where text
+    # mode would turn the whole file into CRLF for the car's update manager to read
+    with open(vp, "r", encoding="utf-8", errors="ignore", newline="") as f:
         for line in f:
-            parts = line.rstrip("\r\n").split("|")
+            body = line.rstrip("\r\n")
+            parts = body.split("|")
             if len(parts) >= 5 and parts[1].endswith(target_filename):
                 parts[3] = str(signed_crc)
                 parts[4] = str(size)
-                lines.append("|".join(parts) + "\n")
+                lines.append("|".join(parts) + line[len(body):])
                 patched = True
             else:
                 lines.append(line)
@@ -183,7 +186,7 @@ def patch_ver_file(
     if not patched:
         raise CardError(f"could not find entry for '{target_filename}' in {vp}")
 
-    with open(vp, "w", encoding="utf-8") as f:
+    with open(vp, "w", encoding="utf-8", newline="") as f:
         f.writelines(lines)
         f.flush()
         os.fsync(f.fileno())

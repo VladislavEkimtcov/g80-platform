@@ -1,0 +1,69 @@
+name: Release
+
+# g80.core: tag v<launcher version> (the core package carries the launcher's version, spec 90) ->
+# build, host tests, pack-core -> g80.core-<version>.g80pkg on the GitHub Release. List it in g80-source
+# with `tools/g80source.py add <release asset url>`.
+#
+# The OEM firmware is not on the runner, so pack-core skips its firmware cross-check here
+# (known_versions.txt against the real files). Run tests/emulator_e2e.sh or a local
+# `g80card pack-core` with the firmware on the commit you tag; it makes that check.
+
+on:
+  push:
+    tags:
+      - "v*"
+  # dry run: the same build, tests and package, uploaded as a run artifact (no tag, no release)
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install llvm and lld
+        run: brew install llvm lld
+
+      - name: Cache sysroot debs
+        uses: actions/cache@v4
+        with:
+          path: tools/sysroot/build/debs
+          key: ${{ runner.os }}-sysroot-debs-${{ hashFiles('tools/sysroot/precise_i386.tsv') }}
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Check tag matches the launcher version
+        if: github.event_name == 'push'
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          expected="v$(tr -d '[:space:]' < build/launcher/VERSION)"
+          if [ "$tag" != "$expected" ]; then
+            echo "error: tag '$tag' does not match the launcher version ('$expected')" >&2
+            exit 1
+          fi
+
+      - name: Run host tests
+        run: tests/run_host_tests.sh
+
+      - name: Pack g80.core
+        run: |
+          v="$(tr -d '[:space:]' < build/launcher/VERSION)"
+          mkdir -p dist
+          PYTHONPATH=g80card python3 -m g80card pack-core . "dist/g80.core-$v.g80pkg"
+          PYTHONPATH=g80card python3 -m g80card check "dist/g80.core-$v.g80pkg"
+
+      - name: Upload package (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: g80pkg
+          path: dist/*.g80pkg
+
+      - name: Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.g80pkg

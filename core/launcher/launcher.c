@@ -461,11 +461,12 @@ static int settle_step(int real_timeout)
     return pump(real_timeout);
 }
 
-/* settle: process real I/O until quiet for 40 ms real (virtual time does not move); bounded. */
+/* settle: process real I/O until quiet for 40 ms real and no remount helper is running (a slow machine
+ * can take longer than 40 ms to run one); virtual time does not move; bounded. */
 static void settle(void)
 {
     uint64_t t0 = real_ms();
-    while (settle_step(40) && real_ms() - t0 < 5000) {}
+    while ((settle_step(40) || media_helpers_busy()) && real_ms() - t0 < 5000) {}
     timers(G.vclock);
     if (G.dirty) draw_frame();
 }

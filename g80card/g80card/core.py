@@ -317,7 +317,7 @@ def pack_core(
             m_text = _build_manifest(
                 action, sup_fact_lines, shell_v, launcher_v, patched_rows, payload_hashes
             )
-            (inst_dir / f"manifest.{action}").write_text(m_text, encoding="utf-8")
+            (inst_dir / f"manifest.{action}").write_bytes(m_text.encode("utf-8"))
             manifests[action] = m_text
 
         # Host checks on staged files
