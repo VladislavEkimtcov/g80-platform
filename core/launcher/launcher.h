@@ -5,6 +5,7 @@
  *   manifest.c    app.json loading and validation
  *   media.c       the media roots (SD card, USB sticks), rw while apps run, card pulled (spec 70)
  *   host.c        spawning, the g80app/1 conversation, closing, reaping
+ *   svc.c         services: an app's companion process started at boot, g80svc/1 (spec 30 §10)
  *   ui.c          drawing and input on the launcher's own screens
  *   launcher.c    main, the poll loop, timers, modes, the headless script
  */
@@ -19,7 +20,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.5.0"
+#define L_VERSION      "1.6.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -31,6 +32,7 @@
 #define L_MAX_CLOSING  8
 #define L_MAX_MEDIA    8
 #define L_MP_LEN       256
+#define L_MAX_SVC      8             /* services running or waiting at a time (spec 30 §10) */
 
 /* ---------------------------------------------------------------- line channels (shellproto.c) */
 typedef struct chan {
@@ -116,6 +118,7 @@ typedef struct manifest {
     char close_label[124];           /* app.json "close_label": the menu's close item ("" = "Close <name>") */
     char menu_id[33];                /* app.json "menu_item" {"id","label"}: one app item in the menu ("" = none) */
     char menu_label[124];
+    char svc_exec[256];              /* app.json "service": {"exec": ...} ("" = no service; spec 30 §10) */
     int min_free_mb;
     long order;
     char env_k[M_MAX_ENV][64];
@@ -219,6 +222,9 @@ int  host_idle(void);
 void host_kill_all(void);
 /* Memory: MemFree + Buffers + Cached in MB from $G80_MEMINFO or /proc/meminfo; -1 if unknown. */
 long host_free_mb(void);
+/* Shared with svc.c: which inherited variables a child keeps; mkdir -p (errors ignored). */
+int  host_env_keep(const char *e);
+void host_mkdir_p(const char *path);
 
 /* ---------------------------------------------------------------- media (media.c, spec 70 sections 3, 5) */
 typedef struct medium {
@@ -262,6 +268,31 @@ int  media_any_apps(void);
 int  media_scan_apps(manifest *out, int max, problems *p);
 /* Drop a pending open (launcher quitting). */
 void media_cancel_pending(void);
+/* Start a remount,rw helper for m (a service asked to write; svc.c). No-op while a helper runs. */
+void media_start_rw(medium *m);
+
+/* ---------------------------------------------------------------- services (svc.c, spec 30 §10) */
+/* After every scan: start entries for new services, stop the ones whose app is gone. */
+void svc_sync(void);
+/* The card left: SIGKILL every service that runs from root. */
+void svc_kill_root(const char *root);
+/* Launcher quitting: quit, TERM at +term_ms, KILL at +kill_ms; nothing is started or restarted after. */
+void svc_stop_all(unsigned term_ms, unsigned kill_ms);
+/* SIGKILL every service group (exit path). Async-signal-safe. */
+void svc_kill_all(void);
+/* 1 if no service process is left. */
+int  svc_idle(void);
+/* host_reap hands over pids it does not know; 1 if it was a service. */
+int  svc_reaped(pid_t pid, int status);
+uint64_t svc_timers(uint64_t now);
+int  svc_pollfds(struct pollfd *p, int max);
+void svc_io(struct pollfd *p, int n);
+/* Settings rows ("CarPlay service: running"); warn[i] = 1 for a service left off. */
+int  svc_rows(char out[][L_PROBLEM_LEN + 8], int *warn, int max);
+/* Headless state: "none", "wait", "run", "stopping", "done", "off"; starts of the entry; rw 0/1/2. */
+const char *svc_state(const char *id);
+int  svc_runs(const char *id);
+int  svc_rw(const char *id);
 
 /* ---------------------------------------------------------------- UI (ui.c) */
 enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU };

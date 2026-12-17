@@ -174,6 +174,21 @@ int manifest_parse(const char *dir, const char *folder, const char *text, size_t
         strcpy(m->menu_label, ml);
     }
 
+    /* "service": {"exec": "bin/<x>"} (launcher 1.6.0, spec 30 §10): a companion process started at boot.
+     * Same rules as exec; other members of the object are ignored (as unknown top-level keys are). */
+    v = g80j_get(root, "service");
+    if (v && g80j_kind(v) != G80J_NULL) {
+        const char *se;
+        if (g80j_kind(v) != G80J_OBJ) FAIL("service must be an object with exec");
+        se = g80j_gets(v, "exec", NULL);
+        if (!se) FAIL("service exec missing");
+        if (!relpath_valid(se)) FAIL("service exec must be a relative path without '..'");
+        snprintf(path, sizeof path, "%s/%s", dir, se);
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) FAIL("service exec %s not found", se);
+        if (access(path, X_OK) != 0) FAIL("service exec %s is not executable", se);
+        strcpy(m->svc_exec, se);
+    }
+
     m->min_free_mb = 16;
     v = g80j_get(root, "min_free_mb");
     if (v) {

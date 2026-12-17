@@ -32,7 +32,7 @@ extern char **environ;
 #define ERR_CAP       (1024 * 1024)
 
 /* mkdir_p: create dir and parents (0755); errors ignored (the caller copes with a missing dir). */
-static void mkdir_p(const char *path)
+void host_mkdir_p(const char *path)
 {
     char tmp[1024];
     size_t i, n = strlen(path);
@@ -46,7 +46,7 @@ static void mkdir_p(const char *path)
 
 /* env_keep: inherited variables an app may see; every other G80_* is replaced by ours, and HOME / TMPDIR
  * point at the app's data folder on its medium. */
-static int env_keep(const char *e)
+int host_env_keep(const char *e)
 {
     if (!strncmp(e, "HOME=", 5) || !strncmp(e, "TMPDIR=", 7)) return 0;
     if (strncmp(e, "G80_", 4)) return 1;
@@ -101,6 +101,7 @@ void host_kill_all(void)
     if (G.app.active && G.app.pid > 0) kill(-G.app.pid, SIGKILL);
     for (i = 0; i < L_MAX_CLOSING; i++)
         if (G.cl[i].used && G.cl[i].pid > 0) kill(-G.cl[i].pid, SIGKILL);
+    svc_kill_all();
 }
 
 int host_idle(void)
@@ -183,7 +184,7 @@ int host_spawn(const manifest *m)
      * functions). */
     snprintf(exe, sizeof exe, "%s/%s", m->dir, m->exec);
     snprintf(datadir, sizeof datadir, "%s/Documents/%s", m->root, m->id);
-    mkdir_p(datadir);
+    host_mkdir_p(datadir);
     {
         struct stat st;
         if (stat(datadir, &st) == 0 && S_ISDIR(st.st_mode)) snprintf(errpath, sizeof errpath, "%s/stderr.log", datadir);
@@ -196,7 +197,7 @@ int host_spawn(const manifest *m)
     for (i = 0; environ && environ[i] && ne < MAX_ENV; i++) {
         const char *e = environ[i];
         int j, over = 0;
-        if (!env_keep(e)) continue;
+        if (!host_env_keep(e)) continue;
         if (!strncmp(e, "DISPLAY=", 8) && G.headless) continue;
         for (j = 0; j < m->nenv; j++) {
             size_t kl = strlen(m->env_k[j]);
@@ -206,7 +207,7 @@ int host_spawn(const manifest *m)
     }
     if (G.headless) {
         snprintf(hl, sizeof hl, "%s/app-%s", G.hl_dir, m->id);
-        mkdir_p(hl);
+        host_mkdir_p(hl);
         snprintf(e_hl, sizeof e_hl, "G80_HEADLESS=%s", hl);
         envp[ne++] = e_hl;
     } else {
@@ -306,6 +307,9 @@ int host_spawn(const manifest *m)
         app_send(buf);
     }
     ui_set_screen(SCR_APP);
+    /* Apps is in the background (an open asked by a service, spec 30 §10, or a tap whose medium was ready
+     * only after HOME): the app learns it at once, as after a shell bg; the shell's fg brings fg + SIGCONT */
+    if (!G.fg) host_bg();
     request_redraw();
     return 0;
 }
@@ -670,7 +674,8 @@ void host_reap(void)
             c->used = 0;
             break;
         }
-        if (i == L_MAX_CLOSING && !media_reaped(p, st)) g80_log("reaped unknown pid %d (%s)", (int)p, d);
+        if (i == L_MAX_CLOSING && !svc_reaped(p, st) && !media_reaped(p, st))
+            g80_log("reaped unknown pid %d (%s)", (int)p, d);
     }
 }
 

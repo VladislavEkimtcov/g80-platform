@@ -352,6 +352,8 @@ def describe_status(st):
     countdown = ''
     if t_left >= 0 and str(st.get('t_left', '')).strip() != '':
         countdown = '%d:%02d' % (t_left // 60, t_left % 60)
+    if state == 'link-down':                     # RIDE_OUT: the engine waits for the iPhone to come back
+        return {'level': 'warn', 'text': 'Cable connection lost - reconnecting...', 'countdown': countdown}
     if reason or state in ('ending', 'ended'):
         if reason:
             return {'level': 'warn', 'text': 'Leaving CarPlay (%s)' % reason, 'countdown': countdown}

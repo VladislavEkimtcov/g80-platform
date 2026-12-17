@@ -119,6 +119,13 @@ for id in $APP_DIRS; do
     APP_IDS="$APP_IDS $id"
 done
 [ -n "$APP_IDS" ] || warn "no app is on the card (the launcher shows only Settings)"
+# a declared service (app.json "service", launcher 1.6.0, spec 30 section 10) must be on the card and
+# executable, or the launcher lists the whole app as a problem
+for id in $APP_IDS; do
+    se=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])).get("service"); print(s.get("exec", "?") if isinstance(s, dict) else ("" if s is None else "?"))' \
+         "$STAGE/g80apps/$id/app.json") || die "$id: bad app.json"
+    [ -z "$se" ] || [ -x "$STAGE/g80apps/$id/$se" ] || die "$id: the service exec '$se' (app.json) is not on the card or not executable"
+done
 
 # ---------------------------------------------------------------- 3. the installer payload (--arm)
 LOC=/app/share/AppHomeMenu/localization

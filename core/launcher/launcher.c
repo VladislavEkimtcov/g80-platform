@@ -163,6 +163,7 @@ void apps_rescan(void)
     ui_focus_id(id);
     ui_after_scan();
     trace_scan();
+    svc_sync();      /* services of new apps wait for their start; those of apps that left are stopped */
     request_redraw();
 }
 
@@ -205,6 +206,7 @@ static void begin_quit(const char *why)
     media_cancel_pending();
     settings_save();
     if (G.app.active) host_close("launcher quit", 0, 1000, 1500);
+    svc_stop_all(1000, 1500);
     G.t_exit = now_ms() + 1800;   /* exit within 2 s whatever the apps do */
 }
 
@@ -330,8 +332,8 @@ static void try_window(void)
  * Returns 1 if anything happened. */
 static int pump(int timeout_ms)
 {
-    struct pollfd p[4];
-    int n = 0, i_sig = -1, i_sh = -1, i_x = -1, i_app = -1, r, act = 0;
+    struct pollfd p[4 + L_MAX_SVC];
+    int n = 0, i_sig = -1, i_sh = -1, i_x = -1, i_app = -1, i_svc = -1, n_svc = 0, r, act = 0;
     if (sigpipe_fd[0] >= 0) { p[n].fd = sigpipe_fd[0]; p[n].events = POLLIN; i_sig = n++; }
     if (G.shell.fd >= 0) {
         p[n].fd = G.shell.fd; p[n].events = POLLIN | (chan_pending(&G.shell) ? POLLOUT : 0); i_sh = n++;
@@ -340,6 +342,9 @@ static int pump(int timeout_ms)
     i_app = n;
     n += host_pollfds(&p[n], 1);
     if (i_app == n) i_app = -1;
+    i_svc = n;
+    n_svc = svc_pollfds(&p[n], L_MAX_SVC);
+    n += n_svc;
     for (r = 0; r < n; r++) p[r].revents = 0;
     /* Xlib may already hold queued events: do not sleep on them */
     if (G.w && i_x >= 0) {
@@ -388,6 +393,10 @@ static int pump(int timeout_ms)
         }
     }
     if (i_app >= 0 && p[i_app].revents) { act = 1; host_io(&p[i_app], 1); }
+    if (n_svc > 0) {
+        for (r = 0; r < n_svc; r++) if (p[i_svc + r].revents) act = 1;
+        svc_io(&p[i_svc], n_svc);
+    }
     return act;
 }
 
@@ -396,9 +405,11 @@ static uint64_t timers(uint64_t now)
 {
     uint64_t next = host_timers(now), t = ui_timers(now);
     if (t < next) next = t;
+    t = svc_timers(now);
+    if (t < next) next = t;
     if (!G.quitting) { t = media_timers(now); if (t < next) next = t; }
     if (G.quitting) {
-        if (host_idle() || now >= G.t_exit) finish(0);
+        if ((host_idle() && svc_idle()) || now >= G.t_exit) finish(0);
         if (G.t_exit < next) next = G.t_exit;
     }
     if (!G.w && t_win_retry && t_win_retry < next) next = t_win_retry;
@@ -509,6 +520,9 @@ static void state_value(const char *k, char *out, size_t n)
         snprintf(out, n, "%d", p);
     }
     else if (!strcmp(k, "fg")) snprintf(out, n, "%d", G.fg);
+    else if (!strncmp(k, "svc:", 4)) snprintf(out, n, "%s", svc_state(k + 4));
+    else if (!strncmp(k, "svcruns:", 8)) snprintf(out, n, "%d", svc_runs(k + 8));
+    else if (!strncmp(k, "svcrw:", 6)) snprintf(out, n, "%d", svc_rw(k + 6));
     else if (!strcmp(k, "toast")) snprintf(out, n, "%s", G.toast[0] && now_ms() < G.toast_until ? G.toast : "");
     else if (!strcmp(k, "idle")) snprintf(out, n, "%d", host_idle());
     else if (!strcmp(k, "pending")) snprintf(out, n, "%d", media_pending());

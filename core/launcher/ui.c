@@ -47,7 +47,7 @@ enum { MENU_ACT_PIN = 0, MENU_ACT_RESUME, MENU_ACT_MINIMIZE, MENU_ACT_APP, MENU_
 #define MENU_PAD_B     36
 #define MENU_PAD_X     40
 
-#define MAX_ROWS (4 + L_MAX_MEDIA + L_MAX_PROBLEMS)
+#define MAX_ROWS (4 + L_MAX_MEDIA + L_MAX_SVC + L_MAX_PROBLEMS)
 enum { R_INFO, R_WARN, R_ACTION };
 static struct { char text[L_PROBLEM_LEN + 8]; int kind; } rows[MAX_ROWS];
 static int nrows;
@@ -189,6 +189,14 @@ static void build_rows(void)
         for (k = 0; k < nm && nrows < MAX_ROWS - 1; k++) {
             snprintf(rows[nrows].text, sizeof rows[0].text, "%s", mr[k]);
             rows[nrows++].kind = R_INFO;
+        }
+    }
+    {
+        char sr[L_MAX_SVC][L_PROBLEM_LEN + 8];
+        int k, warn[L_MAX_SVC], ns = svc_rows(sr, warn, L_MAX_SVC);
+        for (k = 0; k < ns && nrows < MAX_ROWS - 1; k++) {
+            snprintf(rows[nrows].text, sizeof rows[0].text, "%s", sr[k]);
+            rows[nrows++].kind = warn[k] ? R_WARN : R_INFO;
         }
     }
     for (i = 0; i < G.prob.n && nrows < MAX_ROWS - 1; i++) {

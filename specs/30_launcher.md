@@ -13,11 +13,13 @@ apps/launcher/shellproto.c   g80shell/1 client (spec 10 §7)
 apps/launcher/manifest.c     app.json loading + validation (§4)
 apps/launcher/media.c        media roots, rw while apps run, card pulled (spec 70 §3, §5)
 apps/launcher/host.c         hosting apps: spawn, fd-3 protocol g80app/1 (§5), lifecycle, reaping
+apps/launcher/svc.c          services: start at boot, restart cap, card pull, fd-3 protocol g80svc/1 (§10)
 apps/launcher/ui.c           header, grid, settings screen, confirm dialog, toasts (cairo)
 apps/launcher/win.h + win_x11.c + win_headless.c   window/surface backend (X target, image host)
 apps/launcher/build.sh       target -> apps/build/launcher/g80launcher
 apps/launcher/test.sh        host tests (§8)
-apps/launcher/testapps/      tiny host test apps speaking g80app/1 (built with the SDK host lib)
+apps/launcher/testapps/      tiny host test apps speaking g80app/1 (built with the SDK host lib); tsvc.sh, a
+                             test service speaking g80svc/1
 ```
 
 ## 2. Modes
@@ -68,7 +70,8 @@ Rules: `id` must equal the folder name and match `[a-z0-9_-]{1,32}`; `name` 1-40
 no `..`, must be a regular executable file; `icon` optional (relative PNG); `protocol` `g80app/1` or `none`;
 `resident` default false; `fullscreen` default false (§5.2); `close_label` optional, 1-30 characters (§5.2);
 `min_free_mb` default 16, clamp 0-400; `order` default 100; `args` ≤ 16 strings;
-`env` ≤ 16 string pairs (names `[A-Z0-9_]+`, not `G80_*`, `DISPLAY`, `LD_*`). Invalid manifest = app skipped +
+`env` ≤ 16 string pairs (names `[A-Z0-9_]+`, not `G80_*`, `DISPLAY`, `LD_*`); `service` optional (§10).
+Invalid manifest = app skipped +
 a problem line ("<folder>: <reason>"). Rescan on every shell `fg` (cheap: ≤ 64 folders, file ≤ 64 KB).
 
 ## 5. Hosting (`g80app/1` on fd 3; master copy of the protocol)
@@ -200,3 +203,91 @@ the shell, shell `quit` exits within 2 s.
 * Test apps: `apps/launcher/testapps/tapp.c` speaks `g80app/1` raw (no SDK) so it can misbehave on purpose;
   the SDK `demo` is hosted in one case.
 * No PNG assets: built-in glyphs (first letter, gear). Launcher texts are English only.
+
+## 10. Services (launcher 1.6.0, 2026-12-16)
+
+A **service** is an app's small companion process that runs without a tap: started at boot, no window, no
+screen. The owner's principle stays (spec 70 §1): only the launcher is resident on the unit; a service lives on
+the card, runs from it, writes only to the card (`Documents/<id>/`), and goes when the card goes.
+
+**Manifest.** `"service": {"exec": "bin/<x>"}` in `app.json`: `exec` with the rules of the app's `exec`
+(relative, no `..`, a regular executable file). Other members of the object are ignored (room to grow, as for
+unknown top-level keys); `null` = no service. Not an object, `exec` missing, outside the folder, not found or not
+executable = a manifest problem: the whole app is not listed (as a bad `menu_item`). The service gets no `args`.
+Older launchers ignore the key: the app works, the service never runs.
+
+**Start.** Never before the launcher's `ready` to the shell (spec 10 M0: the shell's registration and boot
+must never wait for anything of ours): the first starts are 1 s after `ready`, from the poll loop, without
+waiting for anything. Later scans (a card put in, a rescan on shell `fg`) start the services of new apps at once.
+At most 8 services (`L_MAX_SVC`); more = logged, not started. Spawn as for an app (§5 step 3: `fork`,
+`setpgid`, `PR_SET_PDEATHSIG` SIGKILL, signals reset, stdin `/dev/null`, fd 3 = socket, env inherited minus
+`HOME`/`TMPDIR` + `G80_APP_ID`, `G80_APP_DIR`, `G80_DATA_DIR` = `G80_LOG_DIR` = `HOME` = `<root>/Documents/<id>`,
+`G80_LANG`, `G80_FONT_DIR`, manifest `env`) with these differences, all so that **a running service holds
+nothing on its medium**: cwd is `/` (not the app folder), stdout/stderr go to RAM, `/tmp/g80svc-<id>.err`
+(`O_TRUNC|O_APPEND`, truncated over 256 KB, checked every 2 s), `TMPDIR` = `/tmp`, and the medium is **not**
+made writable and `Documents/<id>/` is not created (see `rw` below). So a pulled card can always be unmounted
+(docs/37 H2 is only about open apps) and a running service never keeps the SD card rw. Extra variables:
+`G80_SERVICE=1`, `G80_SERVICE_RUN=<n>` (1 = first start since the launcher started or the card came in; a
+restart counts up). No `G80_WID`. Headless (tests): `G80_HEADLESS=<dir>/svc-<id>`, the `.err` file in `<dir>`
+(`G80_SVC_TMP` overrides `/tmp`).
+
+**Lifecycle.** Shell `bg`/`fg` do not touch services (never SIGSTOPped, no pings). Exit status 0 = **done**:
+not restarted (a service with nothing to do just exits 0). Any other end (exit ≠ 0, a signal, exec failure 127)
+= restarted after 2, 4, 8, 16, 32 s; after **5 restarts** in one launcher run (one boot) it is **left off**:
+logged, and Settings shows "<name> service: stopped after 5 restarts" (warning colour) until the car restarts.
+Settings also shows one info row per service: running / starting / restarting / done. When a service ends, its
+process group is SIGKILLed too (a helper it forked goes with it); a crash puts the last 600 bytes of its stderr
+into `launcher.log`. A crashing service never takes the launcher down: it is a child like an app, reaped with
+`waitpid(-1, WNOHANG)` after SIGCHLD, its lines are bounded (4 KB) and validated as the apps' are, and nothing
+waits on it.
+
+**Card pulled** (the root leaves `/proc/mounts` or its device leaves `/sys/class/block`, §5): its services are
+SIGKILLed with the apps (no toast of their own), their slots freed; a card put back starts them again as new
+(run 1; the restart count of the boot is kept). An app that leaves the card's `g80apps/` (rescan): its service
+gets `quit`, SIGTERM at +2 s, SIGKILL at +4 s. Launcher `quit` (shell quit, SIGTERM, turn-off): `quit` to every
+service, SIGTERM at +1 s, SIGKILL at +1.5 s; the launcher still exits within 2 s; nothing is started after.
+The launcher dying = SIGKILL (PDEATHSIG). Power off (`ev 801/3211`): services keep running; they hold the card
+rw only inside a bounded `rw` window.
+
+**Protocol `g80svc/1` on fd 3** (lines as `g80app/1`: UTF-8, ≤ 4096 bytes, no control bytes). One request at a
+time; every request is answered.
+
+| Dir | Line | Meaning |
+|---|---|---|
+| L→S | `hello g80svc/1 <run>` | first line after the start |
+| L→S | `quit` | stop now (TERM / KILL follow) |
+| S→L | `open` | open **my own app** (a service cannot open another app) |
+| L→S | `ok opened` / `ok unparked` / `ok already` | done; `already` = the app was open (Apps in the background: the launcher sends `want-fg` to the shell) |
+| L→S | `busy <why>` | not now, dropped and logged: `app <id>` (another app open or parked), `menu` (its app's menu is up), `screen` (Apps is in front on Settings or a dialog), `starting` (an open is under way), `too-soon` (< 2 s since its last `open`), `off` |
+| L→S | `refused [gone]` | memory guard (§5 step 1) or the app is not listed any more |
+| S→L | `rw` | make my medium writable for a short write |
+| L→S | `rw-ok` / `rw-fail <why>` | within 4 s (`timeout`, `read-only`, `gone`); `rw-ok` holds the medium rw (a refcount, §5 step 1a) |
+| S→L | `ro` | done writing; answered `ro-ok`; the medium returns to ro when nothing else needs it |
+| L→S | `rw-revoked` | the rw window is over: 10 s after `rw-ok` without `ro` (not renewed by a second `rw`) |
+| S→L | `log <text>` | a line into `launcher.log` (with any unknown line: ≤ 200 per run, then dropped) |
+
+**`open` and the one-app rule (§5: one app at a time, the owner's screen first).** The launcher never
+interrupts what the owner is doing: when another app is open (in front, parked or under its menu), when Apps is
+in front on Settings or a dialog, or while another open is starting, the request is answered `busy …`, logged
+and **dropped** (it does not wait: a service that still wants it asks again later, e.g. at the next plug-in).
+Otherwise: no app open → the app opens as after a tap (memory guard, medium made rw for it, window, `hello`); its
+own app parked → unparked; its own app open → `ok already`. When Apps is in the **background** (the owner is in a
+factory screen), the app is opened there (an open screen behind Apps is reset to the grid), it gets `bg` right
+after `hello` (and is SIGSTOPped unless resident, as after any `bg`), and the launcher sends `want-fg` to the shell;
+UISM decides (spec 10 `want-fg`); the shell's `fg` then brings `fg` (+ SIGCONT).
+
+**Logging** (`launcher.log`): service found, start n (pid), end (exit/signal), restart n of 5 in t ms, left
+off, done, card removed, every `open` / `rw` answer that is not plain, the crash stderr tail. Trace lines in
+headless mode: `svc-new`, `svc-spawn <id> <n>`, `svc-reap <id> exit=N|signal=N`, `svc-restart`, `svc-off`,
+`svc-done`, `svc-stop`, `svc-signal`, `svc-rw`, `svc-ro`, `V> <id> <line>` (to the service), `V< <id> <line>`.
+State keys for `expect-state`: `svc:<id>` (`none`, `wait`, `run`, `stopping`, `done`, `off`), `svcruns:<id>`,
+`svcrw:<id>` (0, 1 asked, 2 granted).
+
+**Tests** (`apps/launcher/test.sh svc`; test service `testapps/tsvc.sh`): start 1 s after `ready` with the spec
+variables, cwd `/`, no remount (`svc_start`); exit 0 = done, never restarted (`svc_done`); crash → restarts at
+2/4/8/16/32 s → left off after 5, Settings row, stderr tail in the log (`svc_crash`); card pulled → SIGKILL, put
+back → started again (`svc_pull`); `open` from the grid, with another app open (`busy app bb`), on Settings
+(`busy screen`), with Apps in the background (`want-fg`, app gets `bg`), with its app parked (`ok unparked`);
+`rw`/`ro` (remount rw then ro), the 10 s hold (`rw-revoked`), a failed remount (`rw-fail`); a service that
+ignores `quit` and SIGTERM is KILLed and the launcher exits 0 (`svc_quit_stubborn`); invalid `service` values
+(`svc_invalid`); the real built CarPlay folder (`svc_carplay`, spec 80 §10).

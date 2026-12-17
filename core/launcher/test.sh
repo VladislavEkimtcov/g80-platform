@@ -1049,6 +1049,258 @@ expect-state pinned:aa=0
 expect-state toast=Could not pin Alpha"
 check_ok pin_ro_card "app.json untouched" sh -c "! grep -q pinned '$ROOT/sd/g80apps/aa/app.json'"
 
+# ------------------------------------------------------------------ services (spec 30 §10, launcher 1.6.0)
+# mksvc <root> <id> <name> <order> [extra json] [medium]: a tapp app whose app.json declares
+# "service": {"exec": "bin/svc"} (testapps/tsvc.sh)
+mksvc() {
+    local med="${6:-sd}"
+    mkapp "$1" "$2" "$3" "$4" ",\"service\":{\"exec\":\"bin/svc\"}${5:-}" "$med"
+    cp "$L/testapps/tsvc.sh" "$1/$med/g80apps/$2/bin/svc"; chmod 755 "$1/$med/g80apps/$2/bin/svc"
+}
+# waitgrep <pattern> <file>: up to 5 s of real time for the line (a service writes on its own clock)
+cat > "$W/waitgrep.sh" <<'EOW'
+i=0; while [ $i -lt 50 ]; do grep -q -- "$1" "$2" 2>/dev/null && exit 0; sleep 0.1; i=$((i + 1)); done; exit 1
+EOW
+WG="sh $W/waitgrep.sh"
+
+ROOT="$W/rsvc"; mksvc "$ROOT" aa Alpha 1; mkapp "$ROOT" bb Bravo 2
+run_case svc_start 0 "expect-trace S> ready
+expect-state svc:aa=wait
+expect-state svc:bb=none
+wait 990
+expect-not svc-spawn
+wait 10
+expect-trace svc-spawn aa 1
+expect-trace V> aa hello g80svc/1 1
+expect-state svc:aa=run
+check $WG 'hello g80svc/1 1' svc-aa/recv.txt
+check grep -q 'run=1 svc=1 cwd=/ id=aa app=$ROOT/sd/g80apps/aa data=$ROOT/sd/Documents/aa home=$ROOT/sd/Documents/aa tmp=$W/svc_start wid=none' svc-aa/start.txt
+expect-state rw:sd=0
+expect-state refs:sd=0
+expect-not mount remount
+key jog press 2
+key push press
+shot settings
+key back press
+key jog press -1
+key push press
+await ready
+expect-state open=bb
+expect-state svc:aa=run
+shell bg
+shell fg
+expect-state svc:aa=run
+quit
+expect-trace svc-stop aa launcher quit
+await trace svc-reap aa exit=0"
+check_ok svc_start "launcher.log names the service" grep -q "service aa found" "$ROOT/log/launcher.log"
+
+ROOT="$W/rsvcdone"; mksvc "$ROOT" aa Alpha 1 ',"env":{"TSVC_MODE":"done"}'
+run_case svc_done 0 "wait 1000
+await trace svc-reap aa exit=0
+expect-trace svc-done aa
+expect-state svc:aa=done
+wait 120000
+expect-not svc-spawn aa 2
+expect-state svcruns:aa=1"
+
+ROOT="$W/rsvccrash"; mksvc "$ROOT" aa Alpha 1 ',"env":{"TSVC_MODE":"crash"}'
+run_case svc_crash 0 "wait 1000
+await trace svc-reap aa exit=3
+expect-trace svc-restart aa 1
+expect-state svc:aa=wait
+wait 1990
+expect-not svc-spawn aa 2
+wait 10
+expect-trace svc-spawn aa 2
+await trace svc-reap aa exit=3
+expect-trace svc-restart aa 2
+wait 4000
+await trace svc-reap aa exit=3
+expect-trace svc-restart aa 3
+wait 8000
+await trace svc-reap aa exit=3
+expect-trace svc-restart aa 4
+wait 16000
+await trace svc-reap aa exit=3
+expect-trace svc-restart aa 5
+wait 32000
+expect-trace svc-spawn aa 6
+await trace svc-reap aa exit=3
+expect-trace svc-off aa
+expect-state svc:aa=off
+expect-state svcruns:aa=6
+mark
+wait 300000
+expect-not svc-spawn
+key jog press 1
+key push press
+shot settings
+shell ping 3
+expect-sent pong 3"
+check_ok svc_crash "six starts, then left off" sh -c "[ \$(wc -l < $W/svc_crash/svc-aa/start.txt) -eq 6 ]"
+check_ok svc_crash "the crash's stderr tail is in launcher.log" grep -q "stderr ends: boom on stderr" "$ROOT/log/launcher.log"
+check_ok svc_crash "Settings shows the service left off" differ "$W/svc_start/settings.png" "$W/svc_crash/settings.png"
+
+ROOT="$W/rsvcpull"; mksvc "$ROOT" aa Alpha 1
+run_case svc_pull 0 "wait 1000
+expect-trace svc-spawn aa 1
+check $WG hello svc-aa/recv.txt
+check $MNT -u $ROOT sd
+poll-mounts
+expect-trace medium-gone $ROOT/sd
+expect-trace svc-signal aa KILL
+await trace svc-reap aa signal=9
+expect-state svc:aa=none
+expect-state apps=0
+check $MNT $ROOT sd ro,relatime
+poll-mounts
+expect-trace svc-new aa
+expect-trace svc-spawn aa 1
+expect-state svc:aa=run"
+
+ROOT="$W/rsvcopen"; mksvc "$ROOT" cp CarPlay 1 ',"resident":true,"env":{"TSVC_SEND":"open"}'
+run_case svc_open 0 "expect-state open=none
+wait 1000
+await trace V< cp open
+expect-trace V> cp ok opened
+await trace spawn cp
+expect-trace A> cp hello g80app/1 en 1280 627
+await ready
+expect-state screen=app
+expect-state open=cp
+expect-not S> want-fg
+expect-not A> cp bg"
+
+ROOT="$W/rsvcbusy"; mksvc "$ROOT" cp CarPlay 1 ',"env":{"TSVC_SEND":"open"}'; mkapp "$ROOT" bb Bravo 2
+run_case svc_open_busy 0 "key jog press 1
+key push press
+await ready
+expect-state open=bb
+wait 1000
+await trace V> cp busy app bb
+expect-state open=bb
+expect-state screen=app"
+check_ok svc_open_busy "the dropped open is logged" grep -q "service cp: open dropped: app bb" "$ROOT/log/launcher.log"
+
+ROOT="$W/rsvcset"; mksvc "$ROOT" cp CarPlay 1 ',"env":{"TSVC_SEND":"open"}'
+run_case svc_open_settings 0 "key jog press 1
+key push press
+expect-state screen=settings
+wait 1000
+await trace V> cp busy screen
+expect-state screen=settings
+expect-state open=none"
+
+ROOT="$W/rsvcbg"; mksvc "$ROOT" cp CarPlay 1 ',"resident":true,"env":{"TSVC_SEND":"open"}'
+run_case svc_open_bg 0 "key jog press 1
+key push press
+expect-state screen=settings
+shell bg
+wait 1000
+await trace V> cp ok opened
+expect-sent want-fg
+await trace spawn cp
+expect-trace A> cp hello g80app/1 en 1280 627
+expect-trace A> cp bg
+expect-state screen=app
+shell fg
+expect-trace A> cp fg
+expect-state open=cp"
+
+ROOT="$W/rsvcpark"; mksvc "$ROOT" cp CarPlay 1 ',"resident":true,"env":{"TAPP_MODE":"park","TSVC_SEND":"open"}'
+run_case svc_open_parked 0 "key push press
+await ready
+key back press
+await app park
+expect-state parked=1
+expect-state screen=grid
+wait 1000
+await trace V< cp open
+expect-trace unpark cp service
+expect-trace A> cp fg
+expect-trace V> cp ok unparked
+expect-state parked=0
+expect-state screen=app"
+
+ROOT="$W/rsvcrw"; mksvc "$ROOT" aa Alpha 1 ',"env":{"TSVC_SEND":"rw ro"}'
+run_case svc_rw 0 "expect-state rw:sd=0
+wait 1000
+await trace V< aa rw
+expect-trace mount remount,rw $ROOT/sd
+await trace V> aa rw-ok
+await trace V> aa ro-ok
+await trace mount-done ro $ROOT/sd ok
+expect-state rw:sd=0
+expect-state svcrw:aa=0"
+check_ok svc_rw "mount log: rw, ro" sh -c "[ \"\$(tr '\n' ' ' < $ROOT/mount.log)\" = 'remount,rw sd remount,ro sd ' ]"
+
+ROOT="$W/rsvchold"; mksvc "$ROOT" aa Alpha 1 ',"env":{"TSVC_SEND":"rw"}'
+run_case svc_rw_hold 0 "wait 1000
+await trace V> aa rw-ok
+expect-state svcrw:aa=2
+expect-state rw:sd=1
+wait 9990
+expect-not rw-revoked
+wait 10
+expect-trace V> aa rw-revoked
+await trace mount-done ro $ROOT/sd ok
+expect-state rw:sd=0
+expect-state svc:aa=run"
+
+ROOT="$W/rsvcrwfail"; mksvc "$ROOT" aa Alpha 1 ',"env":{"TSVC_SEND":"rw"}'; touch "$ROOT/sd.fail_rw"
+run_case svc_rw_fail 0 "wait 1000
+await trace V> aa rw-fail
+expect-state svcrw:aa=0
+expect-state refs:sd=0
+expect-state rw:sd=0"
+
+ROOT="$W/rsvcquit"; mksvc "$ROOT" aa Alpha 1 ',"env":{"TSVC_MODE":"stubborn"}'
+run_case svc_quit_stubborn 0 "wait 1000
+check $WG hello svc-aa/recv.txt
+quit"
+check_ok svc_quit_stubborn "quit, TERM, KILL, exit 0" sh -c "grep -q 'svc-stop aa launcher quit' $W/svc_quit_stubborn/trace.txt &&
+    grep -q 'svc-signal aa TERM' $W/svc_quit_stubborn/trace.txt && grep -q 'svc-signal aa KILL' $W/svc_quit_stubborn/trace.txt &&
+    grep -q '^[0-9]* exit 0' $W/svc_quit_stubborn/trace.txt"
+
+ROOT="$W/rsvcbad"; mksvc "$ROOT" good Good 1
+mkapp "$ROOT" s1 S1 2 ',"service":"bin/tapp"'
+mkapp "$ROOT" s2 S2 3 ',"service":{}'
+mkapp "$ROOT" s3 S3 4 ',"service":{"exec":"bin/nope"}'
+mkapp "$ROOT" s4 S4 5 ',"service":{"exec":"../s1/bin/tapp"}'
+mkapp "$ROOT" s5 S5 6 ',"service":{"exec":"app.json"}'; chmod 644 "$ROOT/sd/g80apps/s5/app.json"
+mkapp "$ROOT" s6 S6 7 ',"service":null'
+run_case svc_invalid 0 "expect-state apps=2
+expect-trace problem s1: service must be an object with exec
+expect-trace problem s2: service exec missing
+expect-trace problem s3: service exec bin/nope not found
+expect-trace problem s4: service exec must be a relative path without '..'
+expect-trace problem s5: service exec app.json is not executable
+expect-state svc:good=wait
+expect-state svc:s6=none
+wait 1000
+expect-trace svc-spawn good 1
+expect-not svc-spawn s"
+
+# the real CarPlay folder (build/carplay, if built): its app.json passes with the service, and the
+# service (cp_service.py, both options 0 by default) exits 0 at once and is not restarted
+if [ -f "$REPO/build/carplay/app.json" ] && command -v python3 >/dev/null; then
+    ROOT="$W/rsvccp"; mkdir -p "$ROOT/sd/g80apps"; cp -R "$REPO/build/carplay" "$ROOT/sd/g80apps/carplay"
+    CP_PYTHON=python3 run_case svc_carplay 0 "expect-state apps=1
+expect-state problems=0
+expect-state svc:carplay=wait
+wait 1000
+expect-trace svc-spawn carplay 1
+await trace svc-reap carplay exit=0
+expect-trace svc-done carplay
+wait 60000
+expect-not svc-spawn carplay 2
+expect-state rw:sd=0"
+    check_ok svc_carplay "nothing written to the card with both options 0" test ! -e "$ROOT/sd/Documents/carplay/service.log"
+else
+    echo "skip svc_carplay (build/carplay not built)"
+fi
+
 # ------------------------------------------------------------------ the real SDK demo app (if built)
 DEMO="$REPO/build/host/sdk/demo"
 if [ -x "$DEMO" ]; then

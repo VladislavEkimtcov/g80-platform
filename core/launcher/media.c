@@ -335,6 +335,13 @@ static void media_step(void)
 
 int media_pending(void) { return P.active || Pin.active; }
 
+void media_start_rw(medium *m)
+{
+    if (!m || m->helper) return;
+    m->we_rw = 1;
+    start_helper(m, 1);
+}
+
 int media_open(const manifest *mf)
 {
     if (P.active || Pin.active) return -1;
@@ -440,6 +447,7 @@ void media_poll(int force_scan)
         g80_log("medium %s is gone (%d app process(es) from it)", o->mp, o->refs);
         trace("medium-gone %s", o->mp);
         if (o->helper) { kill(o->helper, SIGKILL); orphan_add(o->helper); }
+        svc_kill_root(o->mp);   /* services hold no ref while they only run: they go without a toast */
         if (host_kill_root(o->mp) || o->napps > 0 || o->refs > 0) {
             pulled_apps = 1;
             /* the kernel could not unmount a card that an app was using, and meego may run /bin/mount but
