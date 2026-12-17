@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_MONOREPO = '~/g80_retromod'
+DEFAULT_MONOREPO = os.path.expanduser(os.environ.get('G80_LAB', '~/g80_retromod'))
 DEFAULT_SYSROOT_APPS = os.path.join(HERE, 'build', 'apps')
 DEFAULT_SYMBOLS = os.path.join(HERE, 'symbols')
 DEFAULT_READELF = os.environ.get('G80_READELF', '/opt/homebrew/opt/llvm/bin/llvm-readelf')

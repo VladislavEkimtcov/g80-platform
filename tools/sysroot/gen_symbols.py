@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_EXPECT = '~/g80_retromod/build/images/excursion24_sd/g80x24/expect.txt'
+DEFAULT_EXPECT = os.path.expanduser('~/g80_retromod/build/images/excursion24_sd/g80x24/expect.txt')
 DEFAULT_ROOTFS = os.path.expanduser('~/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked/rootfs')
 DEFAULT_SYMBOLS = os.path.join(HERE, 'symbols')
 DEFAULT_READELF = os.environ.get('G80_READELF', '/opt/homebrew/opt/llvm/bin/llvm-readelf')

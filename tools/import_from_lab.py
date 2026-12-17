@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-MONOREPO = Path("~/g80_retromod")
+MONOREPO = Path(os.environ.get("G80_LAB", "~/g80_retromod")).expanduser()
 TAG = "pre-split"
 TARGET_REPO = Path(__file__).resolve().parent.parent
 TARGET_COL = "g80-platform"
