@@ -17,6 +17,7 @@ Contracts: specs live in `specs/`; change them there first, with a version bump 
 Tests before commit: `./build.sh && tests/run_host_tests.sh`.
 
 Commit only when the owner asks. Never push unless told.
+Not the owner's agent? Open a pull request for a person to review, and never push to `main` ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 Cards that need a human at the car follow [docs/guided_cards.md](docs/guided_cards.md) (the "cards command the owner" rules). A new excursion card starts from `examples/excursion/new_excursion.sh` and follows [docs/excursion_cookbook.md](docs/excursion_cookbook.md); keep excursions themselves in your own repository.
 
