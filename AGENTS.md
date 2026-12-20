@@ -83,6 +83,11 @@ changed, in the same change, before you build a card:
   unit cannot cope with.
 - Raising a number resets the ones to its right. A component whose code did not
   change keeps its number.
+- **`L_VERSION` is also the system number** (the `g80.core` package's version, what
+  the car reports and what apps' `requires.core` name). Any change to what goes into
+  the core package (the car's installer `core/install/`, the guide, `qm_patch.py`,
+  the shell) raises it too, at least a patch. `tools/check_core_version.sh` (CI)
+  catches a forgotten bump (spec 90 section 2).
 - The installer's version gate compares these (a unit newer than the card is
   refused, equal versions with equal files = already installed), and the install
   card's start screen shows them, so a rebuild with changed code and an old

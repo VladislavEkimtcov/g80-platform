@@ -63,6 +63,16 @@ payload/installer/tools/qm_patch.py
 `version` = the launcher's `VERSION`. `package.json` also carries `"shell": "<SHELL_VERSION>"` and
 `"launcher": "<VERSION>"` (the arm line of `STATE` uses them).
 
+**One system number (2026-12-20).** The launcher's number is the system's number: the car reports it, the
+desktop app compares it ("System 1.6.1 -> 1.6.2"), the arm line of `STATE` records it, and an app's
+`requires.core` names it. So **anything that changes what goes into this package raises `L_VERSION`**, the
+launcher's code or not (the car's installer, the guide, `qm_patch.py`, the shell): patch for a fix nobody
+sees, minor for a feature an app can require, major when an older card or unit cannot cope. The shell keeps
+its own number as well (the car's version gate checks both). `tools/check_core_version.sh` (CI) fails when
+the package's sources changed since the newest `v*` tag and `L_VERSION` did not move. Why not a separate core
+number: every reader of the system version (the car's report, `STATE`, three desktop ports, every app's
+`requires.core`) already uses this one, and two numbers for one thing is what people get wrong.
+
 ## 3. Operations
 
 `python3 -m g80card <command> ...` (Python >= 3.9, standard library only; the desktop installer imports the

@@ -11,6 +11,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the release tags, for check_core_version.sh
+
+      - name: System version moved with the core (L_VERSION, spec 90 section 2)
+        run: tools/check_core_version.sh
 
       - name: Install llvm and lld
         run: brew install llvm lld
