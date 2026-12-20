@@ -791,7 +791,8 @@ class TestCoreAndCardInstall(unittest.TestCase):
         c._write_file_plain(t, b"new", mode=0o755)
         self.assertEqual(t.read_bytes(), b"new")
         self.assertEqual(sorted(os.listdir(d)), ["f.bin"])          # the stale temp file is gone too
-        self.assertTrue(os.stat(t).st_mode & 0o100)
+        if os.name == "posix":                                    # Windows keeps no executable bit
+            self.assertTrue(os.stat(t).st_mode & 0o100)
 
         # a copy that reads back different never replaces the target, and leaves no temp file
         real = c._read_or_none
