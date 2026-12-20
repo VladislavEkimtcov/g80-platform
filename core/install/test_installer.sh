@@ -12,7 +12,8 @@
 # payload; unsupported version; unknown target content; tree failure -> rollback; interrupted swaps;
 # upgrade v1 -> v2; same version but other files -> installs (hashes decide); unit newer -> refused, card
 # stays armed; card not armed / stash damaged -> refused before any write; stash damaged during the run ->
-# installed, card left armed; power cut after disarm step 1, 2, 3 -> the next run finishes the disarm;
+# installed, card left armed; power cut after disarm step 1, 2, 3 and inside each (copy first: before and
+# after the rename) -> the next run finishes the disarm;
 # restore (+ already factory) and stock (+ not installed), each disarming the card; lock busy / stale /
 # unclear; markers removed; path rules; factory backup written atomically.
 # The label files are PATCH lines (no .qm on the card): the installer makes them from the unit's factory
@@ -176,6 +177,7 @@ snap() { (cd "$1" && find app usr_data etc -type f 2>/dev/null | sort | while re
 disarmed() {
     local n=$1/navi f
     for f in AppUpgrade .lge.upgrade.xml "$VER"; do cmp -s "$n/$f" "$P/oem/$f" || return 1; [ ! -e "$n/g80apps/.installer/stash/$f" ] || return 1; done
+    [ -z "$(ls -A "$n" | grep '^\._g80w_')" ] || return 1      # no temp file of the copy-first disarm left over
     cmp -s "$n/g80apps/.installer/armed/AppUpgrade" "$INST" && grep -q '^state disarmed$' "$n/g80apps/.installer/STATE"
 }
 # the card in /navi is still armed exactly as built (ours at the root, the stash intact)
@@ -388,6 +390,25 @@ for step in 1 2 3; do
     fresh_proc; run_here "$R" G80_TEST_RELAUNCH=1
     code_is already
     t 'disarmed "$R" && card_data_kept "$R"' "after step $step: the next run finished the disarm" "$(sed -n '/Disarm/,$p' "$REP")"
+done
+
+echo "T17b power cut inside a copy-first disarm step: the card's own file is copied, never moved"
+for step in 1 2 3; do
+    for at in copy placed; do
+        fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"
+        run "$R" "$C" G80_TEST_RELAUNCH=1 G80_TEST_CUT=disarm$step$at
+        case $step in 1) f=.lge.upgrade.xml ;; 2) f=$VER ;; 3) f=AppUpgrade ;; esac
+        if [ $at = copy ]; then
+            t 'cmp -s "$R/navi/._g80w_$f" "$P/oem/$f" && cmp -s "$R/navi/g80apps/.installer/stash/$f" "$P/oem/$f"' \
+              "cut in step $step before the rename: the copy beside $f, the stash copy kept" "$(ls -la "$R/navi" "$R/navi/g80apps/.installer/stash")"
+        else
+            t 'cmp -s "$R/navi/$f" "$P/oem/$f" && cmp -s "$R/navi/g80apps/.installer/stash/$f" "$P/oem/$f" && [ ! -e "$R/navi/._g80w_$f" ]' \
+              "cut in step $step after the rename: $f back at the root and still in the stash" "$(ls -la "$R/navi" "$R/navi/g80apps/.installer/stash")"
+        fi
+        fresh_proc; run_here "$R" G80_TEST_RELAUNCH=1
+        code_is already
+        t 'disarmed "$R" && card_data_kept "$R"' "cut in step $step ($at): the next run finished the disarm" "$(sed -n '/Disarm/,$p' "$REP"; ls -la "$R/navi")"
+    done
 done
 
 echo "T18 restore and stock disarm the card"

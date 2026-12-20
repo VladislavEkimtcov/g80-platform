@@ -107,11 +107,18 @@ limit the probe itself is killed (`pkill -f '<exe> --version'`), not only its `s
   `g80apps/.installer/stash/` and record their sha256 in `STATE`; write ours to the root. Refuse a card that is
   a magic card (`AppUpgrade.oem` or `g80mod/oem_stock` present): one card, one job.
 * **Disarm** (installer, as root, after `INSTALLED` or `ALREADY_INSTALLED`): remount `/navi` rw, then one
-  rename per step, in this order, `sync` after each:
+  file per step, in this order, `sync` after each:
   1. `.lge.upgrade.xml` ← stash (OEM: the installed version, "same"),
   2. `.ver` ← stash,
   3. `AppUpgrade` ← stash **last**.
-  Ours go to `g80apps/.installer/armed/` (copied there before step 1). A stash file whose hash does not match
+  **Copy first (installer v7, 2026-12-20):** each step copies the stash file to `._g80w_<name>` beside its
+  place, checks it against `STATE`, renames it over ours, checks it again, and only then deletes the stash
+  copy. Nothing of the card's own is moved: a cross-folder rename on FAT is not atomic (a cut can leave two
+  directory entries sharing one cluster chain, and a later write to either corrupts the other); a copy is
+  independent. A cut before the rename leaves the temp file (a `._` name: every walk skips it, the next
+  disarm or the desktop app removes it); a cut after it leaves the file both at the root and in the stash,
+  which both the next disarm and a desktop re-arm accept (the stash copy is what `STATE` checks).
+  Ours go to `g80apps/.installer/armed/` (copied there before step 1, and read back). A stash file whose hash does not match
   `STATE` stops the disarm before step 1 (report says "card left armed, rebuild it"; result code `<code>_armed`,
   closing line "Bring the card to the Mac."); the unit is installed either way.
 * **Power cut inside the disarm (corrected 2026-11-30).** The earlier text said the next Update run finishes

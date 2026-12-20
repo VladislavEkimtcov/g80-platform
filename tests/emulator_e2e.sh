@@ -392,7 +392,8 @@ start_tap() {
 }
 # card_state: what the card in the slot says about itself (STATE + the root package files' hashes)
 card_state() { gx 'awk "\$1==\"state\"" /navi/g80apps/.installer/STATE; cd /navi && sha256sum AppUpgrade .lge.upgrade.xml '"$VER"' 2>/dev/null'; }
-oem_at_root() { [ "$(gx "cd /navi && sha256sum AppUpgrade .lge.upgrade.xml $VER 2>/dev/null")" = "$OEMSHA" ]; }
+# the card's own files at its root, byte for byte, and no temp file of the copy-first disarm left over
+oem_at_root() { [ "$(gx "cd /navi && sha256sum AppUpgrade .lge.upgrade.xml $VER 2>/dev/null; ls -a | grep '^\._g80w_'")" = "$OEMSHA" ]; }
 armed_in_slot() { gx 'head -c 300 /navi/AppUpgrade | grep -c "G80 Apps: checked installer"; awk "\$1==\"state\" {print \$2}" /navi/g80apps/.installer/STATE' | tr '\n' ' ' | grep -q '^1 armed'; }
 navi_opts() { gx "awk '\$2==\"/navi\" {print \$4}' /proc/mounts | tail -1"; }
 llog_since() { gx "tail -n +$(($1 + 1)) /usr_data/g80/log/launcher.log 2>/dev/null"; }

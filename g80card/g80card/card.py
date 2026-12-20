@@ -18,6 +18,13 @@ class CardError(Exception):
     """Raised on card validation/refusal/installation failure."""
 
 
+class ReadBackError(CardError):
+    """A file did not read back the bytes just written: the card (or the reader) is failing."""
+
+    def __init__(self, path: Path, what: str) -> None:
+        super().__init__(f"verification failed: {path} {what}")
+
+
 DEFAULT_UPDATE_DIR = "~/Downloads/NaU/2017_G80_9_2_in_touch_USA"
 DEFAULT_VER_NAME = "2017_G80_9_2_in_touch_USA.ver"
 OURS_MARKER = b"G80 Apps: checked installer"
@@ -31,14 +38,93 @@ def _sync_fs() -> None:
         os.sync()
 
 
-def _write_file_plain(path: Path, data: bytes, mode: int = 0o644) -> None:
-    """Write a file using plain Python I/O (no macOS xattrs or ._* files)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+# The prefix of the temp file a write goes through. "._" names are the ones the card writer already skips and
+# sweeps (AppleDouble files), so a temp file left by a power cut is never taken for a card file.
+TEMP_PREFIX = "._g80w_"
+
+
+def _write_raw(path: Path, data: bytes, mode: int) -> None:
     with open(path, "wb") as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
     os.chmod(path, mode)
+
+
+def _read_or_none(path: Path) -> Optional[bytes]:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _write_file_plain(path: Path, data: bytes, mode: int = 0o644) -> None:
+    """Copy-first write with plain Python I/O (no macOS xattrs or ._* files).
+
+    The bytes go to a temp file beside the target, are fsynced and read back; only a copy that reads back the
+    same replaces the target (one rename), and the target is read back once more. A power cut leaves the old
+    file or the new one, never half of either. Spec 90 section 3.4 (card.copy_first in g80-installer).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / (TEMP_PREFIX + path.name)
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    _write_raw(tmp, data, mode)
+    if _read_or_none(tmp) != data:
+        os.unlink(tmp)
+        raise ReadBackError(path, "the copy read back different")
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+    if _read_or_none(path) != data:
+        raise ReadBackError(path, "read back different after it was put in place")
+
+
+def write_file_copy_first(path: Union[str, Path], data: bytes, mode: int = 0o644) -> None:
+    """Public form of the copy-first write (spec 90 section 3.4), for callers that write other card files."""
+    _write_file_plain(Path(path), data, mode=mode)
+
+
+def _move_verified(src: Path, dst: Path) -> None:
+    """Move by copying: copy to the new place, read it back, and delete the original only when the copy equals
+    it byte for byte. Never a bare rename or a cut-and-paste (spec 90 section 3.4)."""
+    data = src.read_bytes()
+    mode = 0o755 if (os.lstat(src).st_mode & 0o111) else 0o644
+    _write_file_plain(dst, data, mode=mode)
+    if _read_or_none(src) != data:
+        raise ReadBackError(src, "changed while it was copied")
+    os.unlink(src)
+    if os.path.lexists(src):
+        raise ReadBackError(src, "is still there after it was deleted")
+
+
+def _tree_hashes(top: Path) -> Dict[str, str]:
+    """Every file below top (but "._" files): path relative to top, with "/", to its sha256, read from the card."""
+    out: Dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(top):
+        dirnames[:] = [d for d in dirnames if not d.startswith("._")]
+        for fn in filenames:
+            if fn.startswith("._"):
+                continue
+            full = Path(dirpath) / fn
+            out[full.relative_to(top).as_posix()] = sha256_file(full)
+    return out
+
+
+def _tree_diff(got: Dict[str, str], want: Dict[str, str]) -> Optional[str]:
+    """None when both trees hold the same files with the same bytes, else the first difference."""
+    for k in sorted(want):
+        if k not in got:
+            return f"{k} missing"
+        if got[k] != want[k]:
+            return f"{k} differs"
+    for k in sorted(got):
+        if k not in want:
+            return f"{k} not written"
+    return None
 
 
 def _copy_file_plain(src: Path, dst: Path, mode: Optional[int] = None) -> None:
@@ -412,6 +498,12 @@ def install_card(
     g_dir = root / "g80apps"
     i_dir = g_dir / ".installer"
     state_path = i_dir / "STATE"
+    # A run cut off between the two renames of the g80apps/ swap leaves g80apps.old as the only copy of the apps
+    # (and of the STATE that knows where the card's own files are): put it back, never delete it.
+    g_old0 = root / "g80apps.old"
+    if not os.path.lexists(g_dir) and g_old0.is_dir():
+        os.replace(g_old0, g_dir)
+        print("g80apps/ put back from g80apps.old (an earlier run stopped half way)")
     parsed_state = _parse_state_file(state_path)
     card_st = str(parsed_state["state"])
     print(f"card {root}: {card_st or 'not armed'}")
@@ -441,6 +533,21 @@ def install_card(
     resolved_update_dir = Path(os.path.expanduser(str(explicit_update) if explicit_update else DEFAULT_UPDATE_DIR))
     if arm is not None:
         if card_st in ("", "disarmed"):
+            # An old stash is deleted on a first arm only when every file in it is also at the card root, byte for
+            # byte (the car put them back when it disarmed); otherwise it may be the only copy of the card's own
+            # files: refused before anything changes.
+            old_stash = i_dir / "stash"
+            if old_stash.is_dir():
+                for fn in sorted(os.listdir(old_stash)):
+                    sp = old_stash / fn
+                    if fn.startswith("._") or not sp.is_file():
+                        continue
+                    rp = root / fn
+                    if not rp.is_file() or sha256_file(rp) != sha256_file(sp):
+                        raise CardError(
+                            f"stash/{fn} is not at the card root: the card's own {fn} would be lost; "
+                            "restore it from the OEM card backup"
+                        )
             will_have_xml = (root / ".lge.upgrade.xml").is_file()
             will_have_ver = len(root_vers) == 1
         else:
@@ -489,9 +596,9 @@ def install_card(
     g_new = root / "g80apps.new"
     g_old = root / "g80apps.old"
     if g_new.exists():
-        shutil.rmtree(g_new)
-    if g_old.exists():
-        shutil.rmtree(g_old)
+        shutil.rmtree(g_new)  # a half-built copy from a run that stopped: g80apps/ is whole
+    if g_old.exists() and g_dir.is_dir():
+        shutil.rmtree(g_old)  # the swap finished: g80apps/ is the newer one
 
     g_new.mkdir(parents=True, exist_ok=True)
     app_ids: List[str] = []
@@ -518,9 +625,20 @@ def install_card(
                 _copy_tree_plain(src_item, i_new / item)
 
     _sync_fs()
+    # Copy first: the new folder is complete and read back (every file) before it takes the place of the old
+    # one, and the old one is deleted only when the folder now in place is that new one, file for file;
+    # otherwise the old one goes back.
+    built = _tree_hashes(g_new)
     if g_dir.exists():
         os.replace(g_dir, g_old)
     os.replace(g_new, g_dir)
+    _sync_fs()
+    diff = _tree_diff(_tree_hashes(g_dir), built)
+    if diff is not None:
+        if g_old.is_dir():
+            os.replace(g_dir, g_new)
+            os.replace(g_old, g_dir)
+        raise ReadBackError(g_dir, f"is not what was written ({diff}); the earlier g80apps/ is back")
     if g_old.exists():
         shutil.rmtree(g_old)
     _sync_fs()
@@ -549,8 +667,12 @@ def install_card(
                 if not src_p.is_file():
                     continue
                 dst_p = stash_dir / fname
-                shutil.move(str(src_p), str(dst_p))
-                stash_records.append((fname, sha256_file(dst_p)))
+                before = sha256_file(src_p)
+                _move_verified(src_p, dst_p)
+                after = sha256_file(dst_p)
+                if after != before:
+                    raise ReadBackError(dst_p, f"is not the card's own {fname}")
+                stash_records.append((fname, after))
             _sync_fs()
             stashed_str = " ".join(f for f, _ in stash_records)
             print(f"first arm: stashed {stashed_str}".rstrip())
@@ -559,7 +681,7 @@ def install_card(
                 sp = stash_dir / fname
                 rp = root / fname
                 if not sp.is_file() and rp.is_file() and sha256_file(rp) == expected_sha:
-                    shutil.move(str(rp), str(sp))
+                    _move_verified(rp, sp)
                     print(f"re-arm: {fname} back into the stash")
                 if not sp.is_file() or sha256_file(sp) != expected_sha:
                     raise CardError(
@@ -599,9 +721,8 @@ def install_card(
         for fname in ("AppUpgrade", ".lge.upgrade.xml", sv):
             state_lines.append(f"root {fname} {sha256_file(root / fname)}")
 
-        state_tmp = i_dir / "STATE.tmp"
-        _write_file_plain(state_tmp, ("\n".join(state_lines) + "\n").encode("utf-8"), mode=0o644)
-        os.replace(state_tmp, state_path)
+        # copy first (temp file, read back, rename): a cut leaves the old STATE or the new one
+        _write_file_plain(state_path, ("\n".join(state_lines) + "\n").encode("utf-8"), mode=0o644)
 
         if arm == "stock":
             _write_file_plain(root / "g80cp_off", G80CP_OFF_TEXT.encode("utf-8"), mode=0o644)

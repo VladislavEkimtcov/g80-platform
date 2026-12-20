@@ -53,8 +53,10 @@
 #   * One run at a time (lock), a tree swap interrupted by a crash is finished or undone at the
 #     next run.
 #   * Apps on the unit newer than on the card: refused, the card stays armed (rebuild it on the Mac).
-#   * The disarm runs only after a successful run, one rename at a time with sync after each:
+#   * The disarm runs only after a successful run, one file at a time with sync after each, copy first:
 #     .lge.upgrade.xml first (from then on Update is no longer offered), then *.ver, AppUpgrade last.
+#     Each stashed file is copied next to its place (._g80w_<name>), checked, renamed into place and
+#     checked again; only then is the stash copy deleted. Nothing of the card's own is ever moved.
 #     A power cut inside the disarm leaves a half-disarmed card that only the Mac repairs (spec 70
 #     section 4.3); the guide therefore keeps "do not turn off the car" up until the disarm is done.
 # A report is written to g80probe/<action>_<timestamp>/REPORT.txt on the card, ending in RESULT:.
@@ -73,7 +75,7 @@
 # this run right after disarm step n (1-3: a power cut), G80_TEST_DAMAGE_STASH=<name> damages that stash
 # file just before the disarm.
 
-INSTALLER_VERSION=6
+INSTALLER_VERSION=7
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export LANG=C LC_ALL=C
 umask 022
@@ -674,7 +676,10 @@ say ""
 
 # ------------------------------------------------------------ disarm (spec 70 section 4.3)
 # Order: .lge.upgrade.xml first (from then on Update is no longer offered), then *.ver, AppUpgrade last;
-# one rename per step, sync after each. A copy of ours goes to g80apps/.installer/armed/ first.
+# one file per step, sync after each. A copy of ours goes to g80apps/.installer/armed/ first (checked).
+# Copy first (spec 70 section 4.3): the card's own file is copied from the stash to ._g80w_<name> beside its
+# place, checked against STATE, renamed over ours, checked again, and only then is the stash copy deleted. A
+# cross-folder rename on FAT is not atomic (a cut can leave two entries sharing one cluster chain); a copy is.
 disarm_order() {
     awk '$1=="stash" || $1=="root" {print $2}' "$CSTATE" | sort -u |
         awk '{ r = ($0 == ".lge.upgrade.xml") ? 1 : ($0 ~ /\.ver$/) ? 2 : ($0 == "AppUpgrade") ? 4 : 3; print r, $0 }' |
@@ -684,7 +689,7 @@ state_set() {   # <armed|disarming|disarmed>
     { echo "state $1"; grep -v '^state ' "$CSTATE"; } > "$CSTATE.new" && sync && mv -f "$CSTATE.new" "$CSTATE" && sync
 }
 disarm() {
-    local n h step=0 bad
+    local n h step=0 bad tmpn
     say ""
     say "Disarm (the card's own update files go back to its root)"
     [ -n "$TEST" ] && [ -n "${G80_TEST_DAMAGE_STASH:-}" ] && echo damaged >> "$INST/stash/$G80_TEST_DAMAGE_STASH"
@@ -698,7 +703,8 @@ disarm() {
     for n in $(disarm_order); do
         h=$(stash_hash "$n")
         if [ -f "$SRC/$n" ] && [ "$(sha "$SRC/$n")" != "$h" ]; then
-            cp -f "$SRC/$n" "$INST/armed/$n" || { say "  ERROR    cannot keep a copy of $n"; return 1; }
+            cp -f "$SRC/$n" "$INST/armed/$n" && sync && [ "$(sha "$INST/armed/$n")" = "$(sha "$SRC/$n")" ] \
+                || { say "  ERROR    cannot keep a copy of $n"; return 1; }
         fi
     done
     sync
@@ -708,8 +714,16 @@ disarm() {
         h=$(stash_hash "$n")
         if [ -n "$h" ]; then
             if [ -f "$INST/stash/$n" ]; then
-                mv -f "$INST/stash/$n" "$SRC/$n" || { say "  ERROR    could not put $n back (the card is half disarmed)"; return 1; }
-                sync
+                tmpn="$SRC/._g80w_$n"
+                rm -f "$tmpn"
+                if ! { cp -f "$INST/stash/$n" "$tmpn" && sync && [ "$(sha "$tmpn")" = "$h" ]; }; then
+                    rm -f "$tmpn"; say "  ERROR    could not copy $n back (the card is half disarmed; the stash is intact)"; return 1
+                fi
+                [ -n "$TEST" ] && [ "${G80_TEST_CUT:-}" = "disarm${step}copy" ] && kill -9 $$
+                mv -f "$tmpn" "$SRC/$n" && sync || { rm -f "$tmpn"; say "  ERROR    could not put $n back (the card is half disarmed; the stash is intact)"; return 1; }
+                [ "$(sha "$SRC/$n")" = "$h" ] || { say "  ERROR    $n at the card root does not verify (the card is half disarmed; the stash is intact)"; return 1; }
+                [ -n "$TEST" ] && [ "${G80_TEST_CUT:-}" = "disarm${step}placed" ] && kill -9 $$
+                rm -f "$INST/stash/$n"; sync
             fi
             [ "$(sha "$SRC/$n")" = "$h" ] || { say "  ERROR    $n at the card root does not verify (the card is half disarmed)"; return 1; }
             say "  step $step  $n: the card's own file is back (verified)"

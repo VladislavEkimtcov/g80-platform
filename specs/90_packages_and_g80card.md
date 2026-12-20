@@ -92,6 +92,33 @@ same functions).
   * no build step, no eject (the caller ejects; the desktop app does its own verify + eject).
 * `state <card-root>`: one `key value` line each: `state`, `action`, `apps`, `stash`, `root`, `g80cp_off`.
 
+### 3.4 Copy first (every write to the card)
+
+The card is a cheap SD card in a laptop slot or a USB reader, and the reader can be pulled at any moment.
+Nothing on the card is changed in place, and nothing is deleted before its replacement reads back right.
+The desktop ports implement the same rules (`g80-installer` PARITY row `card.copy_first`).
+
+* **Every file** is written to a temp file beside it, `._g80w_<name>` (a `._` name, which every walk of the
+  card already skips), fsynced, read back and compared; only then does one rename put it in place, and the
+  file is read back once more. A mismatch is `ReadBackError` ("verification failed: <path> ..."), a
+  `CardError`; the target is not touched and the temp file is removed.
+* **Every move** of a card file (the stash on a first arm, a file back into the stash on a re-arm) is a
+  copy-first write to the new place, a read-back, a check that the original did not change meanwhile, and
+  only then the delete of the original. Its sha256 before the move must equal the one after.
+* **The `g80apps/` swap**: `g80apps.new` is built whole and hashed (every file, read from the card);
+  `g80apps` -> `g80apps.old`, `g80apps.new` -> `g80apps`; the folder now in place is hashed again and must
+  equal the one built. On a mismatch the swap is undone (`g80apps` -> `g80apps.new`, `g80apps.old` ->
+  `g80apps`) and the run fails. `g80apps.old` is deleted only after a matching read-back.
+* **A cut swap is repaired, never wiped**: at the start, no `g80apps/` but a `g80apps.old/` means a run
+  stopped between the two renames; `g80apps.old` is put back before the STATE is read (it holds the STATE
+  and the stash). A leftover `g80apps.new` is deleted (unfinished); a leftover `g80apps.old` beside a
+  `g80apps/` is deleted (the swap finished). The frozen builder deleted `g80apps.old` at the start: after a
+  cut swap that lost the card's own update files.
+* **A lone old stash is refused**: a first arm (state empty or `disarmed`) deletes an old `stash/` only when
+  every file in it is also at the card root with the same bytes (the car's disarm put them back). Otherwise
+  it may be the only copy of the card's own files: refused before anything is written ("stash/<f> is not at
+  the card root: the card's own <f> would be lost; restore it from the OEM card backup").
+
 ## 4. Parity with the frozen builder (until T1.6)
 
 For the same inputs (a fixture card, the same `build/` outputs, the same update folder) the card tree after

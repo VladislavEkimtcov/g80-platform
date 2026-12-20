@@ -15,6 +15,8 @@ from .pkg import (
 from .core import CorePackError, pack_core
 from .card import (
     CardError,
+    ReadBackError,
+    write_file_copy_first,
     bump_upgrade_version_text,
     bump_upgrade_version_file,
     compute_ver_crc_size,
@@ -45,6 +47,8 @@ __all__ = [
     "PackageError",
     "CorePackError",
     "CardError",
+    "ReadBackError",
+    "write_file_copy_first",
     "MinisignError",
     "MinisignPublicKey",
     "MinisignSignature",

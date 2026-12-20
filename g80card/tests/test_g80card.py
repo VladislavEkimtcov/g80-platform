@@ -779,6 +779,115 @@ class TestCoreAndCardInstall(unittest.TestCase):
         with self.assertRaises(CardError):
             install_card(c5, arm="install")
 
+    # ------------------------------------------------------------------ copy first (spec 90 section 3.4)
+    def test_copy_first_write_and_move(self):
+        from unittest import mock
+        from g80card import card as c
+        d = self.tmp / "cf"
+        d.mkdir()
+        t = d / "f.bin"
+        t.write_bytes(b"old")
+        (d / (c.TEMP_PREFIX + "f.bin")).write_bytes(b"left by a power cut")
+        c._write_file_plain(t, b"new", mode=0o755)
+        self.assertEqual(t.read_bytes(), b"new")
+        self.assertEqual(sorted(os.listdir(d)), ["f.bin"])          # the stale temp file is gone too
+        self.assertTrue(os.stat(t).st_mode & 0o100)
+
+        # a copy that reads back different never replaces the target, and leaves no temp file
+        real = c._read_or_none
+        with mock.patch.object(c, "_read_or_none", lambda q: b"rot" if q.name.startswith(c.TEMP_PREFIX) else real(q)):
+            with self.assertRaises(c.ReadBackError):
+                c._write_file_plain(t, b"newer")
+        self.assertEqual(t.read_bytes(), b"new")
+        self.assertEqual(sorted(os.listdir(d)), ["f.bin"])
+
+        # a move deletes the original only after the copy reads back the same
+        dst = d / "sub" / "g.bin"
+        with mock.patch.object(c, "_read_or_none", lambda q: b"rot" if q.name.startswith(c.TEMP_PREFIX) else real(q)):
+            with self.assertRaises(c.ReadBackError):
+                c._move_verified(t, dst)
+        self.assertEqual(t.read_bytes(), b"new")
+        self.assertFalse(dst.exists())
+        c._move_verified(t, dst)
+        self.assertFalse(t.exists())
+        self.assertEqual(dst.read_bytes(), b"new")
+
+    def test_copy_first_cut_swap_is_put_back(self):
+        """A run cut off between the two renames of the g80apps/ swap leaves only g80apps.old (and maybe a whole
+        g80apps.new): the next run puts g80apps.old back, so the STATE and the stash of the card's own files
+        survive. The frozen builder deleted g80apps.old at the start: the card's own files were lost."""
+        card = self.tmp / "cut_swap"
+        orig = make_synthetic_card(card)
+        install_card(card, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app1_pkg])
+        stash = card / "g80apps" / ".installer" / "stash"
+        want = {f: sha256_file(stash / f) for f in os.listdir(stash)}
+        os.replace(card / "g80apps", card / "g80apps.old")
+        (card / "g80apps.new" / "half").mkdir(parents=True)
+        info = install_card(card, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app2_pkg])
+        self.assertEqual(info["state"], "armed")
+        self.assertFalse((card / "g80apps.old").exists())
+        self.assertFalse((card / "g80apps.new").exists())
+        self.assertEqual({f: sha256_file(stash / f) for f in os.listdir(stash)}, want)
+        self.assertEqual(want[".lge.upgrade.xml"], hashlib.sha256(orig[".lge.upgrade.xml"]).hexdigest())
+        self.assertTrue((card / "g80apps" / "q20" / "bin" / "q20").is_file())
+
+        # the swap finished but the old folder was not deleted yet: g80apps/ is the newer one, .old goes
+        shutil.copytree(card / "g80apps", card / "g80apps.old")
+        (card / "g80apps.old" / "marker").write_text("older")
+        install_card(card, app_pkgs=[self.app2_pkg])
+        self.assertFalse((card / "g80apps.old").exists())
+        self.assertEqual(card_state(card)["state"], "armed")
+
+    def test_copy_first_lone_old_stash_is_refused(self):
+        """A first arm deletes an old stash only when every file in it is back at the card root, byte for byte."""
+        card = self.tmp / "lone_stash"
+        make_synthetic_card(card)
+        install_card(card, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app1_pkg])
+        inst = card / "g80apps" / ".installer"
+        stash = inst / "stash"
+        # the car's disarm: the card's own files back at the root (copies; the stash keeps its own)
+        for f in os.listdir(stash):
+            shutil.copyfile(stash / f, card / f)
+        state = inst / "STATE"
+        state.write_text(state.read_text().replace("state armed\n", "state disarmed\n", 1))
+        (card / ".lge.upgrade.xml").write_bytes(b"<not the card's own/>")
+        before = snapshot_tree(card)
+        with self.assertRaises(CardError) as cm:
+            install_card(card, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app1_pkg])
+        self.assertIn("stash/.lge.upgrade.xml", str(cm.exception))
+        self.assertEqual(snapshot_tree(card), before)
+        # with the card's own file back, the same arm goes ahead
+        shutil.copyfile(stash / ".lge.upgrade.xml", card / ".lge.upgrade.xml")
+        self.assertEqual(install_card(card, core_pkg=self.core_pkg, arm="install",
+                                      app_pkgs=[self.app1_pkg])["state"], "armed")
+
+    def test_copy_first_swap_that_reads_back_wrong_is_undone(self):
+        from unittest import mock
+        from g80card import card as c
+        card = self.tmp / "bad_swap"
+        make_synthetic_card(card)
+        install_card(card, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app1_pkg])
+        before = snapshot_tree(card / "g80apps")
+        real = c._tree_hashes
+        calls = []
+
+        def rotten(top):
+            out = real(top)
+            calls.append(top.name)
+            if top.name == "g80apps":
+                out = dict(out)
+                out[sorted(out)[0]] = "0" * 64
+            return out
+
+        with mock.patch.object(c, "_tree_hashes", rotten):
+            with self.assertRaises(c.ReadBackError) as cm:
+                install_card(card, app_pkgs=[self.app2_pkg])
+        self.assertIn("the earlier g80apps/ is back", str(cm.exception))
+        self.assertEqual(calls, ["g80apps.new", "g80apps"])
+        self.assertEqual(snapshot_tree(card / "g80apps"), before)
+        self.assertFalse((card / "g80apps.old").exists())
+        self.assertEqual(card_state(card)["state"], "armed")
+
     def test_state_format_and_cli_roundtrip(self):
         card = self.tmp / "cli_card"
         orig = make_synthetic_card(card)
