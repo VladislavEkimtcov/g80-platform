@@ -15,7 +15,8 @@
 #
 # Toolchain facts (gopro.md section 11, docs/34 section 3):
 #   * clang --target=i686-linux-gnu --sysroot=$R, glibc headers from the sysroot (or rootfs)
-#   * dbus headers: third_party/dbus-1.4.20 (pinned, i686 arch-deps written by hand; searched before sysroot 1.4.18)
+#   * dbus headers: third_party/dbus-1.4.20 only (pinned to the unit's libdbus, i686 arch-deps written by hand).
+#     The sysroot's Ubuntu 1.4.18 headers are deliberately NOT on the include path; dbus_header_check proves it.
 #   * X11, cairo, freetype, fontconfig, sqlite3 headers: from the sysroot (or Homebrew -idirafter in rootfs mode;
 #     the API we call is checked by the link against the unit's .so files)
 #   * crt1/crti/crtn + libc_nonshared from the sysroot (lib/i386-linux-gnu, usr/lib/i386-linux-gnu);
@@ -51,10 +52,8 @@ else
     G80_GCCLIB="$G80_R/usr/lib/gcc/i686-linux-gnu/4.6"
     [ -d "$G80_R/usr/include" ] || { echo "toolchain: no sysroot at $G80_R (run tools/sysroot/make_sysroot.sh)" >&2; return 1 2>/dev/null || exit 1; }
     [ -d "$G80_GCCLIB" ] || { echo "toolchain: no gcc 4.6 runtime dir at $G80_GCCLIB" >&2; return 1 2>/dev/null || exit 1; }
-    # Vendored dbus 1.4.20 headers precede the sysroot's 1.4.18 headers.
+    # dbus: the vendored 1.4.20 headers only. The sysroot's dbus-1.0 dirs (Ubuntu 1.4.18) stay off the path.
     G80_XINC=(-isystem "$G80_REPO/third_party/dbus-1.4.20"
-              -isystem "$G80_R/usr/include/dbus-1.0"
-              -isystem "$G80_USRLIB32/dbus-1.0/include"
               -isystem "$G80_R/usr/include/freetype2"
               -isystem "$G80_R/usr/include/cairo")
 fi
@@ -112,6 +111,24 @@ xlink() {   # xlink <out> <inputs...> -- <libs...>
             "$G80_GCCLIB/libgcc.a" "$G80_GCCLIB/crtend.o" "$G80_USRLIB32/crtn.o" || return 1
     "$G80_LLVM/llvm-strip" --strip-all "$out" 2>/dev/null || true
     symcheck "$out"
+}
+
+# Every dbus header a target build sees must come from third_party/dbus-1.4.20 and say 1.4.20 (the unit's
+# libdbus-1.so.3.5.9), never the sysroot's Ubuntu 1.4.18. Run by build.sh before anything is compiled.
+dbus_header_check() {
+    local deps bad ver
+    deps=$(printf '#include <dbus/dbus.h>\n' | xcc -x c -M - 2>&1) || { echo "dbus_header_check: $deps" >&2; return 1; }
+    bad=$(printf '%s\n' "$deps" | tr ' \\' '\n\n' | grep -i 'dbus' | grep -v "^$G80_REPO/third_party/dbus-1.4.20/" | grep -v '^-:$' || true)
+    if [ -n "$bad" ]; then
+        echo "dbus_header_check: dbus headers from outside third_party/dbus-1.4.20:" >&2
+        printf '  %s\n' $bad >&2
+        return 1
+    fi
+    ver=$(printf '#include <dbus/dbus.h>\nDBUS_VERSION_STRING\n' | xcc -x c -E -P - | tail -1)
+    if [ "$ver" != '"1.4.20"' ]; then
+        echo "dbus_header_check: headers say $ver, the unit's libdbus is 1.4.20" >&2
+        return 1
+    fi
 }
 
 elf_needed() { "$G80_LLVM/llvm-readelf" -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }

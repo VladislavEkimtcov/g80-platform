@@ -9,12 +9,14 @@ if [ ! -d "$SYSROOT/usr/include" ] || [ ! -d "$SYSROOT/usr/lib/gcc/i686-linux-gn
     "$REPO/tools/sysroot/make_sysroot.sh"
 fi
 
+# shellcheck source=tools/toolchain.sh
+source "$REPO/tools/toolchain.sh"
+dbus_header_check   # the unit's libdbus 1.4.20 headers, never the sysroot's Ubuntu 1.4.18
+
 "$REPO/sdk/c/build.sh"
 "$REPO/core/shell/build.sh"
 "$REPO/core/launcher/build.sh"
 
-# shellcheck source=tools/toolchain.sh
-source "$REPO/tools/toolchain.sh"
 symcheck "$REPO/build/shell/AppXMData"
 shell_needed_check "$REPO/build/shell/AppXMData"
 symcheck "$REPO/build/launcher/g80launcher"

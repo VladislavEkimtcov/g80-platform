@@ -47,6 +47,9 @@ else
     skip=$((skip + 1))
     printf 'SKIP  %s (SKIP: python2.7 not found at %s)\n' "tests/test_qm_patch.py (python2.7)" "$PY27"
 fi
+run_test "examples/excursion/template/test_xnn.py" python3 "$REPO/examples/excursion/template/test_xnn.py"
+run_test "examples/excursion/new_excursion.sh (made card passes its tests)" \
+    bash -c '"$1/examples/excursion/new_excursion.sh" 99 "$2/x99" && python3 "$2/x99/test_x99.py"' _ "$REPO" "$TMP"
 shopt -s nullglob
 guide_py=("$REPO"/sdk/python/g80guide/*.py)
 shopt -u nullglob

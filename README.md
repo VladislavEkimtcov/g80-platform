@@ -46,7 +46,12 @@ tests/emulator_e2e.sh
 | `docs/` | Head-unit platform documentation and guided-card rules |
 | `tools/` | Sysroot builder, cross-toolchain helpers, and card/patch utilities |
 | `tests/` | Host test runner and emulator E2E tests |
+| `examples/excursion/` | A tested template for an excursion card (a read-only unit survey) and `new_excursion.sh` |
 | `third_party/` | Upstream `dbus-1.4.20` public headers |
+
+## Excursions: measuring your own car
+
+An excursion is one prepared SD card or USB drive that asks the car a question only the car can answer: the owner presses Update, follows the screen, and brings the card back with a report. [docs/excursion_cookbook.md](docs/excursion_cookbook.md) explains how to build one (rules, the update path, the card's shape, tests, traps, the write-up) and `examples/excursion/new_excursion.sh` starts one from a tested template. Start there for an earlier model year or another vehicle.
 
 ## License
 

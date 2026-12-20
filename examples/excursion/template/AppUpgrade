@@ -1,0 +1,142 @@
+#!/bin/bash
+# G80 Excursion NN: unit survey (the template excursion; docs/excursion_cookbook.md).
+# A separate SD card in the dash slot (the map card comes out for the run) or a USB drive in the
+# console port. The head unit copies this file to /tmp/AppUpgrade and runs it as root
+# (sudo -E -n /tmp/AppUpgrade -SD|-USB) when the owner presses Update; the card's .lge.upgrade.xml
+# is stamped "downloaded version + 1" so the button is offered (docs/06 section 2).
+#
+# What it does (about 1.5 minutes, one optional tap): surveys the unit read-only (versions, Python and
+# its modules, storage, input devices, display, tools), asks one touch question, writes SUMMARY.txt and
+# copies the report to the card's g80xnn/reports/ (verified with diff -rq).
+#
+# Writes NOTHING to the head unit's system: only /tmp/g80xnn, /log_data/g80xnn (the report while it is
+# being made) and the card's g80xnn/reports/. Never opens /dev/micom or a GPS tty, sends nothing on any
+# bus, calls no OEM D-Bus method, runs no binary of ours.
+#
+# Shape (keep it in every excursion):
+#   launcher  what the head unit runs: find OUR medium (by CARD_ID, never the map card), one run at a
+#             time, copy the toolset to /tmp and verify it, start the worker detached, wait for it
+#   worker    the run itself: report folder in /log_data first (the card can vanish), the Python run
+#             script (guided screens + measurement), then save the report to the card and verify it
+set -u
+
+XNN_VERSION="NN.1"
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export LANG=C LC_ALL=C
+export DISPLAY="${DISPLAY:-:0}"
+[ -f /home/meego/.Xauthority ] && export XAUTHORITY="${XAUTHORITY:-/home/meego/.Xauthority}"
+T=/tmp/g80xnn
+FILES="xnn_run.py x15_osd.py x15_ask.py x15_guide.py x15_common.py CARD_ID"
+
+mounts_dec() {      # /proc/mounts with the octal escapes decoded (a label may hold a space: \040)
+    awk 'function dec(s,  o, c) {
+             while (match(s, /\\[0-7][0-7][0-7]/)) {
+                 o = substr(s, RSTART + 1, 3)
+                 c = sprintf("%c", substr(o, 1, 1) * 64 + substr(o, 2, 1) * 8 + substr(o, 3, 1))
+                 s = substr(s, 1, RSTART - 1) c substr(s, RSTART + RLENGTH)
+             }
+             return s
+         }
+         { print dec($2) "\t" $4 }' /proc/mounts
+}
+mount_opts() { mounts_dec | awk -F'\t' -v m="$1" '$1==m {print $2}' | tail -1; }
+# SD = /navi; USB = /rw_data/media/front_usb/<label> (/media is a symlink, so never match ^/media/ only)
+media() { mounts_dec | awk -F'\t' '$1 == "/navi" || $1 ~ /\/media\// {print $1}'; }
+
+find_medium() {     # [card id]: the card or drive holding g80xnn/ (never the map card)
+    local mp
+    while IFS= read -r mp; do
+        [ -n "$mp" ] || continue
+        [ -e "$mp/Bin/AppNavi" ] && continue
+        [ -f "$mp/g80xnn/xnn_run.py" ] && [ -f "$mp/g80xnn/CARD_ID" ] || continue
+        if [ -n "${1:-}" ]; then
+            [ "$(cat "$mp/g80xnn/CARD_ID" 2>/dev/null)" = "$1" ] || continue
+        fi
+        printf '%s\n' "$mp"
+        return 0
+    done < <(media)
+    return 1
+}
+
+# ================================================================ launcher (what the head unit runs)
+if [ "${1:-}" != "--worker" ]; then
+    SRC=$(find_medium) || exit 0
+    command -v python >/dev/null 2>&1 || exit 0
+    if [ -f "$T/worker.pid" ] && kill -0 "$(cat "$T/worker.pid")" 2>/dev/null; then
+        exit 0                                  # one run at a time: a second Update does nothing
+    fi
+    rm -rf "$T"; mkdir -p "$T"
+    for f in $FILES; do                         # a half-copied toolset must never run
+        cp "$SRC/g80xnn/$f" "$T/" 2>>"$T/cp_err.txt" && cmp -s "$SRC/g80xnn/$f" "$T/$f" \
+            || { rm -rf "$T"; exit 0; }
+    done
+    cp "$0" "$T/run.sh"; chmod 755 "$T/run.sh"
+    printf '%s\n' "$SRC" > "$T/src"
+    cd /
+    setsid "$T/run.sh" --worker "$@" </dev/null >"$T/worker.out" 2>&1 &
+    for _ in $(seq 1 15); do [ -f "$T/worker.pid" ] && break; sleep 1; done
+    while [ -f "$T/worker.pid" ] && kill -0 "$(cat "$T/worker.pid" 2>/dev/null)" 2>/dev/null; do sleep 5; done
+    exit 0
+fi
+
+# ================================================================ worker
+shift
+echo $$ > "$T/worker.pid"
+cd /
+CARD_ID=$(cat "$T/CARD_ID")
+STAMP=$(date +%Y%m%d_%H%M%S 2>/dev/null || echo unknown)     # no ':' in names: the card is FAT
+ROOT=/log_data/g80xnn
+mkdir -p "$ROOT" 2>/dev/null && touch "$ROOT/.w" 2>/dev/null || ROOT=/tmp/g80xnn_out
+rm -f "$ROOT/.w"
+OUT="$ROOT/xnn_$STAMP"
+mkdir -p "$OUT" && chmod 777 "$OUT"
+LOG="$OUT/run.log"
+note() { echo "[$(date +%H:%M:%S)] $*" >> "$LOG"; }
+phase() { echo "$1" > "$T/phase.new"; mv -f "$T/phase.new" "$T/phase"; note "phase $1"; }
+note "g80 excursion NN v$XNN_VERSION args: $* src=$(cat "$T/src") out=$OUT"
+ours() { find_medium "$CARD_ID"; }
+
+save_reports() {    # copy every finished, unsaved report to the card; verify each with diff -rq
+    local mp ro="" d n=0
+    mp=$(ours) || return 1
+    case ",$(mount_opts "$mp")," in
+        *,ro,*) mount -n -o remount,rw "$mp" 2>/dev/null && ro=1 ;;
+    esac
+    mkdir -p "$mp/g80xnn/reports" || { [ -n "$ro" ] && mount -n -o remount,ro "$mp" 2>/dev/null; return 1; }
+    for d in "$ROOT"/xnn_*; do
+        [ -d "$d" ] || continue
+        [ -f "$d/.saved" ] && continue
+        [ -f "$d/DONE" ] || [ "$d" != "$OUT" ] || continue
+        cp -r "$d" "$mp/g80xnn/reports/" 2>/dev/null
+        sync
+        if diff -rq "$d" "$mp/g80xnn/reports/$(basename "$d")" >/dev/null 2>&1; then
+            touch "$d/.saved"; n=$((n + 1))
+        fi
+    done
+    sync
+    [ -n "$ro" ] && mount -n -o remount,ro "$mp" 2>/dev/null
+    note "saved $n report(s) to $mp/g80xnn/reports"
+    [ -f "$OUT/.saved" ] || [ ! -f "$OUT/DONE" ]
+}
+
+# ---------------------------------------------------------------- 1-3. intro, the survey, the question
+phase run
+python "$T/xnn_run.py" run "$OUT" "$T" >>"$OUT/run_py.out" 2>&1
+note "run ended rc=$?"
+cp "$T/worker.out" "$OUT/worker.out" 2>/dev/null
+echo done > "$OUT/DONE"
+sync
+LOG="$T/after_done.log"      # the report is final from here on: what it says on the card = on the unit
+
+# ---------------------------------------------------------------- 4. save, close
+phase save
+saved=0
+save_reports && saved=1
+phase finish
+python "$T/xnn_run.py" finish "$T" "$saved" "$T" >>"$T/finish.out" 2>&1
+p=$(cat "$T/osd.pid" 2>/dev/null)
+[ -n "$p" ] && kill "$p" 2>/dev/null
+phase done
+note "done saved=$saved"
+rm -f "$T/worker.pid"
+exit 0

@@ -5,6 +5,9 @@ code shall command me what to do, with ample, but not excessive, amount of time
 to perform an action"). **Every card, USB payload or script that needs a human at
 the car must run itself as a guided, timed, on-screen script.**
 
+How to build a whole excursion card around these rules (the update path, the card's shape, the
+test ladder, the traps, the write-up), with a tested template: [excursion_cookbook.md](excursion_cookbook.md).
+
 The engine lives in `sdk/python/g80guide/` (`x15_guide.py` engine,
 `x15_osd.py` big-text screen, `x15_ask.py` touch questionnaire, `x18_strip.py`
 top band). Reuse it; do not invent a new style. (The original
