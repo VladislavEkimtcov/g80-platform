@@ -81,7 +81,13 @@ static void on_line(const char *line)
     } else if (!strcmp(line, "key menu press") && has("crashmenu")) {
         abort();
     } else if (!strncmp(line, "ping ", 5)) {
-        if (!has("noping")) { snprintf(buf, sizeof buf, "pong %s", line + 5); say(buf); }
+        if (has("noping")) return;
+        snprintf(buf, sizeof buf, "pong %s", line + 5); say(buf);
+    } else if (!strncmp(line, "menu ", 5) && has("menutoggle")) {
+        static int tog;
+        tog = !tog;
+        snprintf(buf, sizeof buf, "menu-label %s Bad cable guard: %s", line + 5, tog ? "Off" : "On");
+        say(buf);
     } else if (!strncmp(line, "lang ", 5) && has("wantfgmenu")) {
         say("want-fg");
     } else if (!strcmp(line, "bg")) {

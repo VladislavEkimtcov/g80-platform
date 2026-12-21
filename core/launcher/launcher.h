@@ -20,7 +20,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.6.2"
+#define L_VERSION      "1.7.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -103,6 +103,7 @@ int  lang_valid(const char *s);
 /* ---------------------------------------------------------------- manifests (manifest.c) */
 #define M_MAX_ARGS 16
 #define M_MAX_ENV  16
+#define M_MAX_MENU 6
 typedef struct manifest {
     char id[33];
     char name[41];
@@ -116,8 +117,10 @@ typedef struct manifest {
     int pinned;
     int fullscreen;                  /* app.json "fullscreen": the whole 1280x720, no header; MENU = launcher menu */
     char close_label[124];           /* app.json "close_label": the menu's close item ("" = "Close <name>") */
-    char menu_id[33];                /* app.json "menu_item" {"id","label"}: one app item in the menu ("" = none) */
-    char menu_label[124];
+    int menu_n;                      /* app.json "menu_items" (or single "menu_item"): 0..M_MAX_MENU */
+    char menu_ids[M_MAX_MENU][33];
+    char menu_labels[M_MAX_MENU][124];
+    int menu_stay[M_MAX_MENU];       /* 1 = keep the menu open after picking (e.g. a toggle) */
     char svc_exec[256];              /* app.json "service": {"exec": ...} ("" = no service; spec 30 §10) */
     int min_free_mb;
     long order;
@@ -159,6 +162,7 @@ typedef struct hosted {
     int mapped, ready, stopped, bg_sent;
     int parked;                      /* resident app hidden behind the grid, still running (spec 30 §5.1) */
     int menu;                        /* fullscreen app hidden under the launcher's app menu (spec 30 §5.2) */
+    char menu_labels[M_MAX_MENU][124]; /* live labels (from m->menu_labels; updated by "menu-label") */
     uint64_t t_open;                 /* when spawned */
     uint64_t t_stop;                 /* SIGSTOP deadline after bg (0 = none) */
     int back_wait;                   /* waiting for back-handled/back-unhandled */
@@ -202,7 +206,7 @@ void host_menu_open(void);
 void host_menu_back(const char *why);
 void host_menu_minimize(void);
 void host_menu_close(void);
-void host_menu_item(void);
+void host_menu_item(int slot);
 /* Forward a key to the open app (BACK starts the 150 ms answer wait). */
 void host_key(const keyev *k);
 /* Lifecycle from the shell. */

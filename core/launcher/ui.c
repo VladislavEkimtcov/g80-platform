@@ -37,8 +37,8 @@
 #define T_MENU_DISMISS 2999
 #define T_MENU_ITEM    3000     /* + app menu action index */
 
-enum { MENU_ACT_PIN = 0, MENU_ACT_RESUME, MENU_ACT_MINIMIZE, MENU_ACT_APP, MENU_ACT_CLOSE };
-#define MENU_MAX       4
+enum { MENU_ACT_PIN = 0, MENU_ACT_RESUME, MENU_ACT_MINIMIZE, MENU_ACT_CLOSE, MENU_ACT_APP = 100 };
+#define MENU_MAX       (3 + M_MAX_MENU)
 #define MENU_W         760
 #define MENU_X         ((L_W - MENU_W) / 2)
 #define MENU_HDR_H     104
@@ -95,21 +95,43 @@ static int open_menu_items(const char **labels, int *acts, int max)
 {
     static char back[80], close_[160];
     const manifest *m = &G.app.m;
-    int n = 0;
-    if (!G.app.active || max < 4) return 0;
+    int n = 0, i;
+    if (!G.app.active || max < 3) return 0;
     snprintf(back, sizeof back, "Back to %s", m->name);
     labels[n] = back; acts[n++] = MENU_ACT_RESUME;
-    if (m->resident) { labels[n] = "Minimize"; acts[n++] = MENU_ACT_MINIMIZE; }
-    if (m->menu_id[0]) { labels[n] = m->menu_label; acts[n++] = MENU_ACT_APP; }   /* launcher 1.5.0 */
+    if (m->resident && n < max) { labels[n] = "Minimize"; acts[n++] = MENU_ACT_MINIMIZE; }
+    for (i = 0; i < m->menu_n && n < max - 1; i++) {
+        labels[n] = G.app.menu_labels[i][0] ? G.app.menu_labels[i] : m->menu_labels[i];
+        acts[n++] = MENU_ACT_APP + i;
+    }
     if (m->close_label[0]) snprintf(close_, sizeof close_, "%s", m->close_label);
     else snprintf(close_, sizeof close_, "Close %s", m->name);
-    labels[n] = close_; acts[n++] = MENU_ACT_CLOSE;
+    if (n < max) { labels[n] = close_; acts[n++] = MENU_ACT_CLOSE; }
     return n;
+}
+
+static void app_menu_metrics(int n, double *hdr, double *row_h, double *gap, double *pad_b, double *font)
+{
+    if (n <= 4) {
+        *hdr = MENU_HDR_H; *row_h = MENU_ROW_H; *gap = MENU_ROW_G; *pad_b = MENU_PAD_B; *font = 30;
+    } else {
+        double avail = (L_H - L_HDR_H) - 24;
+        double rh;
+        *hdr = 68; *gap = 8; *pad_b = 20;
+        rh = floor((avail - *hdr - *pad_b - (n - 1) * *gap) / n);
+        if (rh > MENU_ROW_H) rh = MENU_ROW_H;
+        if (rh < 44) rh = 44;
+        *row_h = rh;
+        *font = rh >= 80 ? 30 : (rh >= 58 ? 26 : 22);
+    }
 }
 
 static void app_menu_box(int n, double *bx, double *by, double *bw, double *bh)
 {
-    double h = MENU_HDR_H + n * MENU_ROW_H + (n > 1 ? (n - 1) * MENU_ROW_G : 0) + MENU_PAD_B;
+    double hdr, row_h, gap, pad_b, font;
+    double h;
+    app_menu_metrics(n, &hdr, &row_h, &gap, &pad_b, &font);
+    h = hdr + n * row_h + (n > 1 ? (n - 1) * gap : 0) + pad_b;
     *bx = MENU_X;
     *bw = MENU_W;
     *bh = h;
@@ -118,12 +140,13 @@ static void app_menu_box(int n, double *bx, double *by, double *bw, double *bh)
 
 static void app_menu_row_rect(int n, int i, double *rx, double *ry, double *rw, double *rh)
 {
-    double bx, by, bw, bh;
+    double bx, by, bw, bh, hdr, row_h, gap, pad_b, font;
+    app_menu_metrics(n, &hdr, &row_h, &gap, &pad_b, &font);
     app_menu_box(n, &bx, &by, &bw, &bh);
     *rx = bx + MENU_PAD_X;
-    *ry = by + MENU_HDR_H + i * (MENU_ROW_H + MENU_ROW_G);
+    *ry = by + hdr + i * (row_h + gap);
     *rw = bw - 2 * MENU_PAD_X;
-    *rh = MENU_ROW_H;
+    *rh = row_h;
 }
 
 void ui_after_scan(void)
@@ -465,7 +488,8 @@ static void draw_confirm(cairo_t *cr)
 static void draw_menu_box(cairo_t *cr, const char *title, const char **labels, int n)
 {
     int i;
-    double bx, by, bw, bh;
+    double bx, by, bw, bh, hdr, row_h, gap, pad_b, font;
+    app_menu_metrics(n, &hdr, &row_h, &gap, &pad_b, &font);
     app_menu_box(n, &bx, &by, &bw, &bh);
     cairo_rectangle(cr, 0, L_HDR_H, L_W, L_H - L_HDR_H);
     cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
@@ -476,7 +500,8 @@ static void draw_menu_box(cairo_t *cr, const char *title, const char **labels, i
     g80_set_color(cr, 0x2b4a68ffu);
     cairo_set_line_width(cr, 2);
     cairo_stroke(cr);
-    fit_line(cr, G80_FONT_BOLD, 40, 28, L_W / 2.0, by + 62, bw - 80, 1, G80_COL_TEXT, title);
+    fit_line(cr, G80_FONT_BOLD, n <= 4 ? 40 : 32, 24, L_W / 2.0, by + (n <= 4 ? 62 : 46), bw - 80, 1,
+             G80_COL_TEXT, title);
     for (i = 0; i < n; i++) {
         g80_button b;
         double rx, ry, rw, rh;
@@ -486,7 +511,7 @@ static void draw_menu_box(cairo_t *cr, const char *title, const char **labels, i
         b.label = labels[i];
         b.focused = i == G.app_menu_focus;
         b.pressed = ptr_pressed == T_MENU_ITEM + i;
-        g80_button_draw(cr, &b, 30);
+        g80_button_draw(cr, &b, font);
     }
 }
 
@@ -656,10 +681,11 @@ static void open_menu_activate(int item)
     ptr_pressed = -1000;
     if (item < 0 || item >= n) return;
     trace("appmenu-pick %s", labels[item]);
-    switch (acts[item]) {
+    if (acts[item] >= MENU_ACT_APP) {
+        host_menu_item(acts[item] - MENU_ACT_APP);
+    } else switch (acts[item]) {
     case MENU_ACT_RESUME: host_menu_back("picked"); break;
     case MENU_ACT_MINIMIZE: host_menu_minimize(); break;
-    case MENU_ACT_APP: host_menu_item(); break;
     case MENU_ACT_CLOSE: host_menu_close(); break;
     default: break;
     }

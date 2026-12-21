@@ -292,6 +292,8 @@ int host_spawn(const manifest *m)
 
     memset(a, 0, sizeof *a);
     a->m = *m;
+    for (i = 0; i < m->menu_n; i++)
+        strcpy(a->menu_labels[i], m->menu_labels[i]);
     a->active = 1;
     a->pid = pid;
     a->wid = wid;
@@ -468,17 +470,27 @@ void host_menu_minimize(void)
     host_park("menu");      /* a non-resident app is closed there */
 }
 
-/* The app's own menu item (app.json "menu_item", launcher 1.5.0): "menu <id>" to the app, then back to it. */
-void host_menu_item(void)
+static size_t utf8_len(const char *s)
+{
+    size_t n = 0;
+    for (; *s; s++)
+        if (((unsigned char)*s & 0xc0) != 0x80) n++;
+    return n;
+}
+
+/* The app's own menu item (app.json "menu_item" / "menu_items", launcher 1.5.0 / 1.7.0): "menu <id>" to
+ * the app; unless menu_stay[slot], return to the app right away. */
+void host_menu_item(int slot)
 {
     hosted *a = &G.app;
     char line[64];
-    if (!a->active || !a->menu || !a->m.menu_id[0]) return;
-    g80_log("menu %s: item %s", a->m.id, a->m.menu_id);
-    trace("appmenu-item %s %s", a->m.id, a->m.menu_id);
-    snprintf(line, sizeof line, "menu %s", a->m.menu_id);
+    if (!a->active || !a->menu || slot < 0 || slot >= a->m.menu_n) return;
+    g80_log("menu %s: item %s", a->m.id, a->m.menu_ids[slot]);
+    trace("appmenu-item %s %s", a->m.id, a->m.menu_ids[slot]);
+    snprintf(line, sizeof line, "menu %s", a->m.menu_ids[slot]);
     app_send(line);
-    host_menu_back("item");
+    if (!a->m.menu_stay[slot]) host_menu_back("item");
+    else request_redraw();
 }
 
 void host_menu_close(void)
@@ -521,6 +533,25 @@ static void on_app_line(void *ud, const char *line)
         tt[n] = 0;
         app_title_set(a->m.id, tt);
         request_redraw();
+    } else if (!strncmp(line, "menu-label ", 11)) {
+        const char *p = line + 11, *sp = strchr(p, ' ');
+        int i;
+        if (sp && sp > p && (size_t)(sp - p) < sizeof a->m.menu_ids[0]) {
+            char mid[33];
+            const char *ml = sp + 1;
+            memcpy(mid, p, (size_t)(sp - p));
+            mid[sp - p] = 0;
+            if (*ml && utf8_len(ml) <= 30 && strlen(ml) < sizeof a->menu_labels[0] && line_valid(ml)) {
+                for (i = 0; i < a->m.menu_n; i++) {
+                    if (!strcmp(a->m.menu_ids[i], mid)) {
+                        strcpy(a->menu_labels[i], ml);
+                        trace("appmenu-label %s %s %s", a->m.id, mid, ml);
+                        if (a->menu) request_redraw();
+                        break;
+                    }
+                }
+            }
+        }
     } else if (!strcmp(line, "want-fg")) {
         if (a->parked) host_unpark("want-fg");   /* under the menu it stays there: the owner is choosing */
         if (!G.fg) shell_send("want-fg");   /* in front already: nothing to do */

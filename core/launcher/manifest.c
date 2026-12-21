@@ -166,12 +166,42 @@ int manifest_parse(const char *dir, const char *folder, const char *text, size_t
     v = g80j_get(root, "menu_item");
     if (v) {
         const char *mid = g80j_gets(v, "id", NULL), *ml = g80j_gets(v, "label", NULL);
-        if (g80j_kind(v) != G80J_OBJ || !mid || !id_valid(mid) || strlen(mid) >= sizeof m->menu_id)
+        if (g80j_kind(v) != G80J_OBJ || !mid || !id_valid(mid) || strlen(mid) >= sizeof m->menu_ids[0])
             FAIL("menu_item must have an id like an app id");
-        if (!ml || !*ml || utf8_chars(ml) > 30 || strlen(ml) >= sizeof m->menu_label || !line_valid(ml))
+        if (!ml || !*ml || utf8_chars(ml) > 30 || strlen(ml) >= sizeof m->menu_labels[0] || !line_valid(ml))
             FAIL("menu_item label must be 1-30 characters");
-        strcpy(m->menu_id, mid);
-        strcpy(m->menu_label, ml);
+        strcpy(m->menu_ids[0], mid);
+        strcpy(m->menu_labels[0], ml);
+        m->menu_stay[0] = 0;
+        m->menu_n = 1;
+    }
+
+    /* "menu_items" (launcher 1.7.0, spec 30 §5.2): array of 1..M_MAX_MENU {"id","label","stay"?}.
+     * When present alongside "menu_item" (kept for older launchers), "menu_items" wins. */
+    v = g80j_get(root, "menu_items");
+    if (v) {
+        size_t nitems, k;
+        if (g80j_kind(v) != G80J_ARR) FAIL("menu_items must be an array");
+        nitems = g80j_len(v);
+        if (nitems < 1 || nitems > M_MAX_MENU) FAIL("menu_items must have 1-%d items", M_MAX_MENU);
+        m->menu_n = 0;
+        for (k = 0; k < nitems; k++) {
+            const g80j *it = g80j_at(v, k), *sv;
+            const char *mid = g80j_gets(it, "id", NULL), *ml = g80j_gets(it, "label", NULL);
+            size_t j;
+            if (g80j_kind(it) != G80J_OBJ || !mid || !id_valid(mid) || strlen(mid) >= sizeof m->menu_ids[0])
+                FAIL("menu_items[%zu] must have an id like an app id", k);
+            if (!ml || !*ml || utf8_chars(ml) > 30 || strlen(ml) >= sizeof m->menu_labels[0] || !line_valid(ml))
+                FAIL("menu_items[%zu] label must be 1-30 characters", k);
+            for (j = 0; j < (size_t)m->menu_n; j++)
+                if (!strcmp(m->menu_ids[j], mid)) FAIL("menu_items[%zu] duplicate id %s", k, mid);
+            sv = g80j_get(it, "stay");
+            if (sv && g80j_kind(sv) != G80J_BOOL) FAIL("menu_items[%zu] stay must be true or false", k);
+            strcpy(m->menu_ids[m->menu_n], mid);
+            strcpy(m->menu_labels[m->menu_n], ml);
+            m->menu_stay[m->menu_n] = sv ? g80j_bool(sv, 0) : 0;
+            m->menu_n++;
+        }
     }
 
     /* "service": {"exec": "bin/<x>"} (launcher 1.6.0, spec 30 §10): a companion process started at boot.

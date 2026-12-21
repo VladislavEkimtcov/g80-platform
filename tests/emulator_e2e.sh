@@ -584,7 +584,7 @@ for S in $SCEN; do
             gx "kill -0 $OPEN_PID 2>/dev/null && echo Y" | grep -q Y && bad "$n still running" || ok "$n closed"
         done
         # CarPlay (spec 30 section 5.2, launcher 1.4.0/1.5.0): fullscreen; the CCP MENU key opens the launcher's menu
-        # over it (Back to CarPlay / Minimize / Clear navi arrow / Stop CarPlay), all through UISM's real key path
+        # over it (Back to CarPlay / Minimize / Clear navi arrow / 3 toggles / Stop CarPlay), all through UISM's real key path
         if open_tile CarPlay; then
             ok "CarPlay opens from its tile ($OPEN_ID, pid $OPEN_PID)"
             cpid=$OPEN_PID; sleep 3
@@ -615,7 +615,24 @@ for S in $SCEN; do
                 && ok "Clear navi arrow: the item reaches CarPlay and the menu goes back to it" || bad "Clear navi arrow" "$(llog_since "$l0" | tail -5)"
             gx "tail -n +$((${c0:-0} + 1)) /navi/Documents/carplay/carplay.log" | grep -q "hud clear asked" \
                 && ok "Clear navi arrow reached the engine (carplay.log)" || bad "engine did not log the clear" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log')"
-            l0=$(llog_lines); key ccp_menu; sleep 2; jog 3; sleep 1; shot E4_carplay_menu_stop; key ccp_push; sleep 6
+            # launcher 1.7.0 + CarPlay 1.2.0: three toggles (app.json menu_items, "stay": true) under Clear navi arrow:
+            # Bad cable guard (row 3), Auto-start on plug, Prewarm at boot; Stop CarPlay is row 6. A toggle keeps
+            # the menu open, flips the setting (saved to Documents/carplay/config.txt) and relabels its row.
+            l0=$(llog_lines); c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_menu; sleep 2; jog 3; sleep 1
+            key ccp_push; sleep 3; shot E4_carplay_menu_toggle
+            llog_since "$l0" | grep -q "menu carplay: item ride-out" && ! llog_since "$l0" | grep -q "menu carplay: back (item)" \
+                && ok "Bad cable guard: the toggle reaches CarPlay and the menu stays open" || bad "toggle" "$(llog_since "$l0" | tail -5)"
+            # the engine logs the new value in carplay.log ("setting: RIDE_OUT=0"); the adapter saves it to config.txt
+            gx "tail -n +$((${c0:-0} + 1)) /navi/Documents/carplay/carplay.log" | grep -q "setting: RIDE_OUT=0" \
+                && ok "the engine took RIDE_OUT=0" || bad "engine did not take the toggle" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log')"
+            gx "grep -q '^RIDE_OUT=0' /navi/Documents/carplay/config.txt && echo Y" | grep -q Y \
+                && ok "the toggle saved RIDE_OUT=0 to Documents/carplay/config.txt" || bad "toggle not saved" "$(gx 'cat /navi/Documents/carplay/config.txt')"
+            c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_push; sleep 3
+            gx "tail -n +$((${c0:-0} + 1)) /navi/Documents/carplay/carplay.log" | grep -q "setting: RIDE_OUT=1" \
+                && gx "grep -q '^RIDE_OUT=1' /navi/Documents/carplay/config.txt && echo Y" | grep -q Y \
+                && ok "pushed again: RIDE_OUT=1, saved (back as it was)" || bad "second toggle" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log; cat /navi/Documents/carplay/config.txt')"
+            key ccp_menu; sleep 2
+            l0=$(llog_lines); key ccp_menu; sleep 2; jog 6; sleep 1; shot E4_carplay_menu_stop; key ccp_push; sleep 6
             llog_since "$l0" | grep -q "menu carplay: close" && ok "Stop CarPlay closes it" \
                 || bad "Stop CarPlay" "$(llog_since "$l0" | tail -5)"
             for i in 1 2 3; do gx "kill -0 $cpid 2>/dev/null && echo Y" | grep -q Y || break; sleep 3; done

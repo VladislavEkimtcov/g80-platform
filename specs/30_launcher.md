@@ -163,16 +163,19 @@ app's name (`expect-state screen=menu`, `appmenu=1`):
 |---|---|
 | Back to <name> (focused) | map + `fg` (SIGCONT first): the app as it was. Also: BACK, MENU, the header BACK, a tap outside the box |
 | Minimize (only `resident` apps) | park (§5.1): the grid shows, the app keeps running, its tile brings it back |
-| `menu_item` label (only when declared; launcher 1.5.0) | `menu <id>` to the app, then as Back to <name> (map + `fg`) |
+| `menu_item` / `menu_items` labels (only when declared; launcher 1.5.0 / 1.7.0) | `menu <id>` to the app; returns to the app unless `"stay": true` |
 | `close_label`, or "Close <name>" | close (quit → TERM after 2 s → KILL after 4 s), grid |
 
-**The app's own item (launcher 1.5.0, 2026-12-12; CarPlay's "Clear navi arrow", spec 80 §5):** `app.json`
-`"menu_item": {"id": "<id>", "label": "<label>"}`, id as an app id (`[a-z0-9_-]{1,32}`), label 1-30 characters.
-One item at most: the box holds four rows (Back, Minimize, the item, Close). The launcher sends `menu <id>` on
-fd 3 (a parked or `bg` app gets it too: the line is buffered and a SIGSTOPped app reads it after Back's
-SIGCONT), then goes back to the app; it does not wait for an answer. A bad `menu_item` is a manifest problem
-(the app is not listed). Older launchers ignore the key (unknown keys are ignored), so the item just does not
-show.
+**The app's own items (launcher 1.5.0 / 1.7.0; CarPlay's menu toggles, spec 80 §5):** `app.json`
+`"menu_item": {"id": "<id>", "label": "<label>"}` declares one item; `"menu_items": [...]` (launcher 1.7.0)
+declares 1-6 items (`{"id", "label", "stay"?}`). Id as an app id (`[a-z0-9_-]{1,32}`), unique; label 1-30
+characters; optional boolean `"stay": true` keeps the menu open after picking (for toggles). When both
+`"menu_item"` and `"menu_items"` are present, `"menu_items"` wins (allowing `"menu_item"` to remain for older
+launchers). When more than 4 rows are shown, the box scales row height/padding/font so every row fits in the
+627 px below the header. The launcher sends `menu <id>` on fd 3 (a parked or `bg` app gets it too: the line
+is buffered and a SIGSTOPped app reads it after Back's SIGCONT). While the app is open it may update any
+declared item's label live with `menu-label <id> <label>` (1-30 characters, valid line). A bad `menu_item` or
+`menu_items` is a manifest problem (the app is not listed). Older launchers ignore unknown keys.
 
 Jog / tilts up-down move the focus, push activates. While the menu shows, shell `bg`/`fg` are not passed on
 (the app already has `bg`; `fg` comes with Back) and `want-fg` from the app does not leave the menu. The app

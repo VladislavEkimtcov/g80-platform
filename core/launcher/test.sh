@@ -971,6 +971,39 @@ expect-trace appmenu-pick Stop Alpha
 expect-trace close aa menu"
 check_ok fullscreen_menu_item "the app got the menu line" grep -q "^menu hud-clear" "$W/fullscreen_menu_item/app-aa/recv.txt"
 
+# multiple menu items with stay + live menu-label updates (app.json "menu_items", launcher 1.7.0)
+ROOT="$W/rfull4"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"close_label":"Stop Alpha","menu_item":{"id":"hud-clear","label":"Clear navi arrow"},"menu_items":[{"id":"hud-clear","label":"Clear navi arrow"},{"id":"ride-out","label":"Bad cable guard: On","stay":true},{"id":"on-plug","label":"Auto-start on plug: Off","stay":true},{"id":"warm-boot","label":"Prewarm at boot: Off","stay":true}],"env":{"TAPP_MODE":"park,menutoggle"}'
+mkapp "$ROOT" badmdup X 1 ',"menu_items":[{"id":"a","label":"One"},{"id":"a","label":"Two"}]'
+mkapp "$ROOT" badmstay X 1 ',"menu_items":[{"id":"a","label":"One","stay":"yes"}]'
+mkapp "$ROOT" badmempty X 1 ',"menu_items":[]'
+run_case fullscreen_menu_items 0 "expect-trace problem badmdup: menu_items[1] duplicate id a
+expect-trace problem badmempty: menu_items must have 1-6 items
+expect-trace problem badmstay: menu_items[0] stay must be true or false
+key push press
+await ready
+expect-trace map aa
+key menu press
+expect-state screen=menu
+shot full_menu_items
+key jog press 3
+key push press
+expect-trace appmenu-pick Bad cable guard: On
+expect-trace appmenu-item aa ride-out
+expect-trace A> aa menu ride-out
+expect-trace appmenu-label aa ride-out Bad cable guard: Off
+expect-state screen=menu
+shot full_menu_items_off
+key push press
+expect-trace appmenu-pick Bad cable guard: Off
+expect-trace appmenu-item aa ride-out
+expect-trace appmenu-label aa ride-out Bad cable guard: On
+expect-state screen=menu
+key jog press 3
+key push press
+expect-trace appmenu-pick Stop Alpha
+expect-trace close aa menu"
+check_ok fullscreen_menu_items "app got both ride-out clicks" sh -c "test \"\$(grep -c '^menu ride-out\$' '$W/fullscreen_menu_items/app-aa/recv.txt')\" -eq 2"
+
 ROOT="$W/rfull2"; mkapp "$ROOT" aa Alpha 1 ',"fullscreen":true'
 run_case fullscreen_not_resident 0 "key push press
 await ready
