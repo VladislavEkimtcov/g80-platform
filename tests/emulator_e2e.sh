@@ -659,8 +659,10 @@ for S in $SCEN; do
         grep -q '^/navi/g80apps/durak$' "$EV/E4_durak_env.txt" && grep -q '^G80_DATA_DIR=/navi/Documents/durak$' "$EV/E4_durak_env.txt" \
             && ok "Durak runs from /navi/g80apps/durak, data in /navi/Documents/durak" || bad "Durak env" "$(cat "$EV/E4_durak_env.txt")"
         shot E4_durak
-        key ccp_back; sleep 2; key ccp_back; sleep 8
-        gx 'pidof durak' | grep -q '[0-9]' && bad "Durak still running after BACK BACK" || ok "Durak closed"
+        # BACK until Durak is gone, never one more: Durak 1.1.0 opens on its Park safety warning ("BACK exits";
+        # the emulator is not in P), so one BACK may close it, and a spare BACK would leave Apps for the home screen
+        for i in 1 2 3; do key ccp_back; sleep 4; gx 'pidof durak' | grep -q '[0-9]' || break; done; sleep 4
+        gx 'pidof durak' | grep -q '[0-9]' && bad "Durak still running after BACK x3" || ok "Durak closed ($i BACK)"
         [ "$(navi_opts | cut -d, -f1)" = ro ] && ok "/navi read-only again after the last app closed" || bad "/navi options $(navi_opts)" "$(llog_since "$l0")"
         gx 'ls /navi/Documents/durak/' > "$EV/E4_documents.txt"
         grep -q 'game.txt\|save.txt' "$EV/E4_documents.txt" && ok "Durak saved to the card: $(tr '\n' ' ' < "$EV/E4_documents.txt")" || bad "no save on the card" "$(cat "$EV/E4_documents.txt")"
@@ -685,7 +687,7 @@ for S in $SCEN; do
         gx 'pidof durak' | grep -q '[0-9]' && ok "Durak opens again from the re-inserted card" || bad "Durak did not open" "$(llog_since "$l0")"
         gx 'ls /navi/Documents/durak/' | grep -q 'game.txt\|save.txt' && ok "its save is still on the card" || bad "save gone"
         shot E4_resumed
-        key ccp_back; sleep 2; key ccp_back; sleep 4 ;;
+        for i in 1 2 3; do key ccp_back; sleep 4; gx 'pidof durak' | grep -q '[0-9]' || break; done ;;   # to the grid, not past it
     E5)
         # start from the grid: a resumed Durak game answers BACK with its menu (and BACK again resumes play),
         # so end whatever app is still open; the launcher reaps it and shows the grid
