@@ -607,6 +607,15 @@ for S in $SCEN; do
             jog -12; sleep 1; [ "${idx:-0}" -gt 0 ] && { jog "$idx"; sleep 1; }; key ccp_push; sleep 2
             llog_since "$l0" | grep -q "unpark carplay: tile" && ok "the tile brings CarPlay back" \
                 || bad "unpark" "$(llog_since "$l0" | tail -5)"
+            # CarPlay 1.3.1 (JOG=knob): BACK goes to the iPhone only while its picture is up; on the plug-in
+            # screen (no phone here) BACK hides CarPlay, never a dead key. Then the tile brings it back.
+            l0=$(llog_lines); key ccp_back; sleep 2
+            llog_since "$l0" | grep -q "park carplay: app asked" && ok "BACK without a picture parks CarPlay (the grid shows)" \
+                || bad "BACK on the plug-in screen" "$(llog_since "$l0" | tail -5)"
+            shot E4_carplay_back_parked
+            l0=$(llog_lines); jog -12; sleep 1; [ "${idx:-0}" -gt 0 ] && { jog "$idx"; sleep 1; }; key ccp_push; sleep 2
+            llog_since "$l0" | grep -q "unpark carplay: tile" && ok "the tile brings CarPlay back after BACK" \
+                || bad "unpark after BACK" "$(llog_since "$l0" | tail -5)"
             # launcher 1.5.0: CarPlay's own item "Clear navi arrow" (app.json menu_item) -> "menu hud-clear" to the
             # app -> engine (docs/43 section 4.1k); then back to CarPlay. No phone here: the engine logs the ask.
             l0=$(llog_lines); c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_menu; sleep 2; jog 2; sleep 1
