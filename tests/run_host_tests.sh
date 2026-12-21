@@ -58,6 +58,7 @@ run_test "sdk/python/g80guide/py26_lint.py" python3 "$REPO/sdk/python/g80guide/p
 run_test "g80card/tests/test_g80card.py" python3 "$REPO/g80card/tests/test_g80card.py"
 run_test "g80card/tests/test_index.py" python3 "$REPO/g80card/tests/test_index.py"
 run_test "g80card/tests/parity.sh" bash "$REPO/g80card/tests/parity.sh"
+run_test "emulator/test_carpanel.py" python3 "$REPO/emulator/test_carpanel.py"
 
 total=$((pass + fail + skip))
 echo

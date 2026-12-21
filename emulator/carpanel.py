@@ -23,10 +23,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO_ROOT = os.path.dirname(HERE)
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
-from tools import manage_images
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+# The emulator's SD slot and USB ports (g80emu sd/usb/fatimg). Before the repo split this was the lab's
+# tools/manage_images.py, which also held the lab's catalog of card recipes; that catalog stays in the lab,
+# so the panel's catalog, build and launcher-card views are empty here (inspect still lists a folder).
+import media  # noqa: E402
+NO_CATALOG = "no image catalog in g80-platform (the card recipes are lab tooling): give a folder or an .img"
 SCREEN_W, SCREEN_H = 1280, 720
 
 # id: (group, label, X keysym, QEMU qcode, UISM event). Order = panel order.
@@ -251,7 +254,7 @@ class Panel:
     def __init__(self, a):
         self.a = a
         self.a.mon = getattr(a, "mon", 4556)
-        self.a.run_dir = getattr(a, "run_dir", manage_images.DEFAULT_RUN_DIR)
+        self.a.run_dir = getattr(a, "run_dir", media.DEFAULT_RUN_DIR)
         self.qmp = QMP(a.qmp)
         self.hub = Hub()
         self.shot_lock = threading.Lock()
@@ -268,41 +271,53 @@ class Panel:
 
     # -- media manager --------------------------------------------------------
     def media_status(self):
-        return manage_images.get_emulator_status(self.a.mon, self.a.qmp, run_dir=self.a.run_dir, qmp_client=self.qmp)
+        return media.get_emulator_status(self.a.mon, self.a.qmp, run_dir=self.a.run_dir, qmp_client=self.qmp)
 
     def media_catalog(self):
-        return manage_images.get_catalog_list()
+        return []                            # NO_CATALOG
 
     def media_sd_insert(self, source):
-        res = manage_images.insert_sd(source, mon_port=self.a.mon, qmp_port=self.a.qmp, run_dir=self.a.run_dir)
+        res = media.insert_sd(source, mon_port=self.a.mon, qmp_port=self.a.qmp, run_dir=self.a.run_dir)
         self.hub.publish("media", f"SD inserted: {res.get('label')}")
         return res
 
     def media_sd_eject(self):
-        res = manage_images.eject_sd(mon_port=self.a.mon, qmp_port=self.a.qmp)
+        res = media.eject_sd(mon_port=self.a.mon, qmp_port=self.a.qmp)
         self.hub.publish("media", "SD card ejected")
         return res
 
     def media_usb_plug(self, source, port="console"):
-        res = manage_images.plug_usb(source, port=port, mon_port=self.a.mon, qmp_port=self.a.qmp, run_dir=self.a.run_dir)
+        res = media.plug_usb(source, port=port, mon_port=self.a.mon, qmp_port=self.a.qmp, run_dir=self.a.run_dir)
         self.hub.publish("media", f"USB plugged ({port}): {res.get('label')}")
         return res
 
     def media_usb_unplug(self, port="console"):
-        res = manage_images.unplug_usb(port=port, mon_port=self.a.mon, qmp_port=self.a.qmp)
+        res = media.unplug_usb(port=port, mon_port=self.a.mon, qmp_port=self.a.qmp)
         self.hub.publish("media", f"USB unplugged ({port})")
         return res
 
     def media_build(self, recipe_id):
-        res = manage_images.build_image(recipe_id)
-        self.hub.publish("media", f"Image rebuilt: {recipe_id}")
-        return res
+        raise ValueError(NO_CATALOG)
 
     def media_inspect(self, target):
-        return manage_images.inspect_image(target)
+        """The files of a card folder (read-only)."""
+        if not target or not os.path.isdir(target):
+            raise ValueError(f"not a folder: {target!r} ({NO_CATALOG})")
+        files = []
+        for root, _dirs, fnames in os.walk(target):
+            for f in sorted(fnames):
+                fp = os.path.join(root, f)
+                sz = 0 if os.path.islink(fp) else os.path.getsize(fp)
+                files.append({"path": os.path.relpath(fp, target), "size": sz,
+                              "size_str": media.format_size(sz), "is_dir": False})
+        size, count = media.get_dir_size_and_count(target)
+        return {"info": {"id": os.path.basename(target.rstrip("/")), "name": os.path.basename(target.rstrip("/")),
+                         "target_dir": target, "is_built": True, "badge": "Custom",
+                         "size_str": media.format_size(size), "file_count": count},
+                "files": files, "manifest_preview": None, "upgrade_script_preview": None}
 
     def media_launcher_cards(self, target):
-        return manage_images.launcher_cards(target)
+        raise ValueError(NO_CATALOG)
 
     # -- actions -------------------------------------------------------------
     def key(self, kid, action):
@@ -324,7 +339,7 @@ class Panel:
 
     def usb_keyboard_set(self, connected):
         self.usb_keyboard_connected = bool(connected)
-        qc = manage_images.QEMUClient(self.a.mon, self.a.qmp)
+        qc = media.QEMUClient(self.a.mon, self.a.qmp)
         mon_out = ""
         try:
             if self.usb_keyboard_connected:
@@ -581,7 +596,7 @@ def main():
     ap.add_argument("--bind", default="127.0.0.1", help="use 0.0.0.0 to reach it from a tablet/phone")
     ap.add_argument("--qmp", type=int, default=4563)
     ap.add_argument("--mon", type=int, default=4556, help="QEMU monitor port")
-    ap.add_argument("--run-dir", default=manage_images.DEFAULT_RUN_DIR, help="QEMU run directory")
+    ap.add_argument("--run-dir", default=media.DEFAULT_RUN_DIR, help="QEMU run directory")
     ap.add_argument("--micom-ctl", type=int, default=4561)
     ap.add_argument("--micom-log", default="")
     ap.add_argument("--aa-port", type=int, default=5277,
