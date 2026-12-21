@@ -2,7 +2,7 @@
 
 Python library and CLI (`Python >= 3.9`, standard library only) for building, validating, and installing `.g80pkg` packages onto G80 head-unit SD cards and USB sticks, per [specs/90_packages_and_g80card.md](../specs/90_packages_and_g80card.md).
 
-`g80card/make_cartridge.sh` is the **frozen reference implementation** until the T1.6 parity gate.
+`g80card/make_cartridge.sh` is the **frozen reference implementation**: the T1.6 parity gate passed (2026-12-17), and it stays only as the reference of the opt-in parity test (`G80_PARITY=1 tests/parity.sh`). Build cards with `g80card`.
 
 ## Usage
 

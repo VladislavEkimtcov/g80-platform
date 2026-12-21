@@ -28,10 +28,13 @@
 #       open again, `sd eject` mid-game -> Durak killed, launcher alive, "Apps card removed", Settings
 #       reachable; `sd insert` -> Durak back, its save still on the card
 #   E5  USB stick with g80apps/: its app listed, Documents/ on the stick; mount options recorded
-#   E6  reboot with the disarmed card: no update popup, Register XMDATA, launcher up, Durak listed
-#   E7  kill the launcher 3 times -> disabled.auto, the shell still answers FG; reboot clears it
+#   E7  kill the launcher 3 times -> disabled.auto, the shell still answers FG; after the next reboot (E6's):
+#       disabled.auto kept as .last only, launcher back
 #   E8  stock (card armed for stock): apps_off, card disarmed, g80cp_off stays; reboot with the card ->
-#       factory app from the backup path; reboot without the card -> shell + launcher again
+#       factory app from the backup path, disabled.once consumed; after the next reboot with a card without
+#       g80cp_off (E6's): shell + launcher again
+#   E6  reboot with the disarmed card: no update popup, Register XMDATA, launcher up, Durak listed; then
+#       the checks E7 and E8 left for this reboot (one boot instead of three)
 #   E9  restore (card armed for restore): RESTORED + disarmed, factory hashes; reboot -> factory app
 #   E10 refused installs (unit factory again): damaged payload -> NO CHANGE, selftest fails ->
 #       selftest_failed; the card stays armed in both
@@ -43,7 +46,11 @@
 #              installer dry run, T3.4) instead of the one g80card arms here; D is copied, never changed.
 #              Use it with E3 E4 (the other scenarios build their own cards).
 #
-# Scenarios depend on each other (E3 installs what E4-E8 use); run them in order.
+# Scenarios depend on each other (E3 installs what E4-E8 use); run them in the default order
+# E1 E2 E3 E4 E5 E7 E8 E6 E9 E10. Boots: E0, E3's own restart, E8's stock boot, E6, E9 (5; was 7). Checks
+# left pending without an E6 get a reboot of their own before the next other scenario or at the end.
+# A boot that hits the emulator boot flake is rebooted within seconds (boot_state); perf.txt ends with the
+# boot count and the total time.
 # Evidence: build/e2e/<run stamp>/ (reports, guide.txt, logs, screenshots, mounts).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -63,7 +70,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ -n "$SCEN" ] || SCEN="E1 E2 E3 E4 E5 E6 E7 E8 E9 E10"
+[ -n "$SCEN" ] || SCEN="E1 E2 E3 E4 E5 E7 E8 E6 E9 E10"   # E7, E8 before E6: one reboot serves all three
 WEB_PORT=$((8080 + G80_INSTANCE - 1))
 W="http://127.0.0.1:$WEB_PORT"
 RUNDIR=${G80_EMU_DIR:-$HOME/Downloads/NaU/g80_emu}/run; [ "$G80_INSTANCE" -gt 1 ] && RUNDIR=${RUNDIR}_$G80_INSTANCE
@@ -110,7 +117,7 @@ shot() { "$emu" shot "$EV/$1.png" >/dev/null 2>&1 && echo "       screenshot $EV
 # memory-starved unit but is not. UISM kicks the MICOM watchdog (019a) every 5 s: the kick cadence in the host-side
 # micom.log is a free, exact liveness and responsiveness signal. micom_sim resets the VM after 90 s without a kick,
 # as the car's MICOM would; we detect the hang sooner, keep the evidence, and wait for that reset.
-PERF=$EV/perf.txt; HANGS=0
+PERF=$EV/perf.txt; HANGS=0; BOOTS=0; FLAKES=0; RUN_T0=$(date +%s)
 hms_s() { awk -F: '{printf "%d", $1 * 3600 + $2 * 60 + $3}'; }
 kick_age() {   # s since UISM's last watchdog kick (999 = none in the recent log)
     local l n; l=$(tail -n 4000 "$MICOM_LOG" 2>/dev/null | grep -- '-> 019a' | tail -1 | cut -c1-8)
@@ -269,24 +276,39 @@ cleanup() {
 trap cleanup EXIT
 
 LOGBASE=0
-boot() {   # [sd dir]: (re)boot overlay gopro, optionally with a card in the SD slot.
-    # Emulator boot flake (apps/STATUS.md 07:50): about every other boot uxlaunch restarts the X session
-    # ~20 s in and the second UISM launches nothing. Success = AppSettings running (it is launched only
-    # after app 25 registered); up to 3 tries. LOGBASE = log.log lines before this boot (boot_log).
-    local i try up
-    LOGBASE=$(gx 'wc -l < /log_data/log/log.log' 15 | tr -dc 0-9); LOGBASE=${LOGBASE:-0}
+log_lines() { local n; n=$(gx 'wc -l < /log_data/log/log.log' 15 | tr -dc 0-9); echo "${n:-0}"; }
+# boot_state <log.log line base, 0 = unknown>: "up" (AppSettings runs: it is launched only after app 25
+# registered), "flake" or "wait". The emulator boot flake (apps/STATUS.md 07:50): about every other boot
+# uxlaunch restarts the X session ~20 s in, a second UISM starts, logs "Can't create the shared memory ->
+# error code : 4" and launches nothing. That line comes within seconds, so a flaked boot is rebooted at once
+# instead of after the whole AppSettings wait. Flake = that error after the base, after the last
+# "Launch MOSTMANAGER" and after the last UISM start (a healthy boot never logs it; the base is unknown right after a snapshot revert, the
+# VM being down), or, with a known base, UISM started twice since it.
+boot_state() {
+    local r
+    r=$(gx "pidof AppSettings >/dev/null && echo up; awk -v b=$1 'NR > b && /Launch MOSTMANAGER/ {m = NR} NR > b && /UIStateManager.log START/ {s++; t = NR} NR > b && /Can.t create the shared memory/ {e = NR} END {print (e > m && e > t) ? 1 : 0, s + 0}' /log_data/log/log.log" 15 | tr '\n' ' ')
+    case "$r" in *up*) echo up; return ;; esac
+    set -- $r
+    if [ "${1:-0}" = 1 ] || { [ "${base_known:-}" = 1 ] && [ "${2:-0}" -ge 2 ]; }; then echo flake; else echo wait; fi
+}
+boot() {   # [sd dir]: (re)boot overlay gopro, optionally with a card in the SD slot; up to 3 tries (boot_state).
+    # LOGBASE = log.log lines before this boot (boot_log). BOOTS counts boots for the summary.
+    local i try st base
+    LOGBASE=$(log_lines); base=$LOGBASE
     for try in 1 2 3; do
         "$emu" stop >/dev/null 2>&1
         if [ -n "${1:-}" ]; then "$emu" run "$OVL" --sd "$1" >/dev/null || return 1
         else "$emu" run "$OVL" >/dev/null || return 1; fi
+        BOOTS=$((BOOTS + 1))
         "$emu" wait 600 >/dev/null 2>&1; "$emu" micom >/dev/null 2>&1
-        for i in $(seq 1 60); do gx 'pidof UIStateManagerDaemon' | grep -q '[0-9]' && break; sleep 5; done
-        up=0
-        for i in $(seq 1 100); do gx 'pidof AppSettings' | grep -q '[0-9]' && { up=1; break; }; sleep 3; done
-        [ "$up" = 1 ] && break
-        echo "  boot try $try: AppSettings never started (emulator boot flake?), rebooting"
+        st=wait
+        for i in $(seq 1 120); do st=$(base_known=$([ "$base" -gt 0 ] && echo 1) boot_state "$base"); [ "$st" = wait ] || break; sleep 3; done
+        [ "$st" = up ] && break
+        if [ "$st" = flake ]; then echo "  boot try $try: emulator boot flake (UISM started twice), rebooting at once"; FLAKES=$((FLAKES + 1))
+        else echo "  boot try $try: AppSettings never started in 6 min, rebooting"; fi
+        base=$(log_lines)
     done
-    [ "$up" = 1 ] || echo "  boot: AppSettings never started in 3 tries"
+    [ "$st" = up ] || { echo "  boot: AppSettings never started in 3 tries"; return 1; }
     if [ -n "${1:-}" ]; then   # a card with a newer version in the slot at boot: UISM asks; answer Cancel
         answer_popup cancel "$(gx "head -n $LOGBASE /log_data/log/log.log | grep -a -c 'ShowPopupWithButtons 1 41'" | tr -dc 0-9)" 25 \
             && echo "       (UISM's update popup at boot answered: Cancel)"
@@ -352,13 +374,17 @@ launch_wait() {
 }
 code() { gx "cat $R/RESULT_CODE 2>/dev/null"; }
 boot_id() { gx 'cat /proc/sys/kernel/random/boot_id' 10 | grep -E '^[0-9a-f-]{36}$'; }
-new_boot() {   # <old boot id>: wait (up to 300 s) for a boot id other than <old>; 0 = with AppSettings running,
-    # 2 = new boot but AppSettings never started (the emulator boot flake, apps/STATUS.md), 1 = no new boot
-    local i b s=1
+new_boot() {   # <old boot id> [log.log line base]: wait (up to 300 s) for a boot id other than <old>; 0 = with
+    # AppSettings running, 2 = new boot but AppSettings never started (or, with a base, the emulator boot flake
+    # seen: returned at once, see boot_state), 1 = no new boot
+    local i b s=1 st
     for i in $(seq 1 60); do
         b=$(boot_id)
         if [ -n "$b" ] && [ "$b" != "$1" ]; then
-            s=2; gx 'pidof AppSettings' | grep -q '[0-9]' && return 0
+            [ $s = 1 ] && BOOTS=$((BOOTS + 1))
+            s=2; st=$(base_known=${2:+1} boot_state "${2:-0}")
+            [ "$st" = up ] && return 0
+            [ "$st" = flake ] && [ -n "${2:-}" ] && { FLAKES=$((FLAKES + 1)); return 2; }
         fi
         sleep 5
     done
@@ -426,7 +452,46 @@ gx 'cat /proc/mounts' > "$EV/E0_mounts.txt"; echo "       /navi options: $(navi_
 shot E0_home
 
 perf_end E0
+# ---- one reboot for several scenarios. E7 (launcher deaths) and E8 (stock card) leave their after-a-reboot
+# checks in PENDING instead of booting for them: E6's reboot with the disarmed card runs them all. Each boot
+# costs ~100 s and is where the emulator boot flake strikes, so the default order puts E7 and E8 before E6.
+# The kill switch at that boot (apps/shell kill_switch_decide): disabled.auto is renamed to .last at every
+# boot, disabled.once is consumed by the first one (E8's stock boot), and the install card has no g80cp_off.
+PENDING=""
+defer() { PENDING="$PENDING $1"; echo "       (its after-a-reboot checks wait for the next reboot with the disarmed card)"; }
+after_boot_E7() {
+    gx '[ -f /usr_data/g80/disabled.auto.last ] && [ ! -f /usr_data/g80/disabled.auto ] && echo Y' | grep -q Y && ok "E7 after the reboot: disabled.auto kept as .last only" || bad "E7: marker after reboot" "$(gx 'ls -la /usr_data/g80')"
+    gx 'pidof g80launcher' | grep -q '[0-9]' && ok "E7 after the reboot: launcher back" || bad "E7: launcher not back"
+}
+after_boot_E8() {
+    app25_exe | grep -q '/app/bin/AppXMData$' && gx 'pidof g80launcher' | grep -q '[0-9]' \
+        && ok "E8 after the next boot (a card without g80cp_off): the shell and launcher again" || bad "E8: after the stock boot" "$(app25_exe; gx 'ls -la /usr_data/g80')"
+}
+reboot_checks() {   # [E6]: reboot with the disarmed card; E6's own checks (with E6), then the pending ones
+    local p0 bl c
+    p0=$(popup_shows)
+    boot "$CARD" || bad "reboot with the disarmed card"
+    if [ "${1:-}" = E6 ]; then
+        bl=$(boot_log); printf '%s\n' "$bl" > "$EV/E6_boot_log.txt"
+        printf '%s\n' "$bl" | grep -q 'Register XMDATA' && ok "Register XMDATA after reboot" || bad "no Register XMDATA" "$bl"
+        printf '%s\n' "$bl" | awk '/Register XMDATA/{r=1} /Launch SETTING/{if (r) s=1} END{exit !s}' && ok "Settings launched after the shell registered" || bad "Settings not launched after XMDATA" "$bl"
+        gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher up" || bad "launcher not up"
+        [ -n "$(tile_index "$(tile_id Durak)")" ] && ok "Durak listed from the disarmed card" || bad "Durak not listed"
+        [ "$(popup_shows)" = "$p0" ] && ok "D7: no update popup at boot with the disarmed card" || bad "update popup at boot"
+    fi
+    for c in $PENDING; do $c; done
+    PENDING=""
+}
+
 for S in $SCEN; do
+    # checks still waiting for a reboot, and this scenario is not one that can share it: reboot for them now
+    # (E7 needs a running launcher, so it never follows E8's stock boot without that reboot)
+    case "$S:$PENDING" in
+        E6:*|E8:*) ;;
+        E7:*after_boot_E8*) echo "== reboot for the pending checks ($PENDING)"; perf_begin; reboot_checks; perf_end reboot ;;
+        E7:*) ;;
+        *:?*) echo "== reboot for the pending checks ($PENDING)"; perf_begin; reboot_checks; perf_end reboot ;;
+    esac
     echo "== $S"
     perf_begin
     case $S in
@@ -459,11 +524,11 @@ for S in $SCEN; do
         sleep 3; shot E3_progress
         LAUNCH_LIMIT=600 launch_wait
         # the guide restarts the unit after its closing line (spec 70 section 4.4): wait for the new boot
-        new_boot "$B0"; nb=$?
+        new_boot "$B0" "$n0"; nb=$?
         case $nb in
             0) ok "unit restarted (new boot id, AppSettings up) $(( $(now) - T0 )) s after the tap" ;;
             2) ok "unit restarted (new boot id)"
-               echo "       AppSettings never started after the reset: emulator boot flake (apps/STATUS.md); rebooting as boot() does"
+               echo "       AppSettings did not start after the reset (emulator boot flake, apps/STATUS.md): rebooting as boot() does"
                boot "$CARD" ;;
             *) bad "no restart" "$(tail -n +$((m0 + 1)) "$MICOM_LOG" | grep -E '0164|Reset')" ;;
         esac
@@ -614,14 +679,7 @@ for S in $SCEN; do
         key ccp_back; sleep 2; key ccp_back; sleep 3
         "$emu" usb unplug >/dev/null 2>&1; sleep 5 ;;
     E6)
-        p0=$(popup_shows)
-        boot "$CARD" || bad "reboot"
-        bl=$(boot_log); printf '%s\n' "$bl" > "$EV/E6_boot_log.txt"
-        printf '%s\n' "$bl" | grep -q 'Register XMDATA' && ok "Register XMDATA after reboot" || bad "no Register XMDATA" "$bl"
-        printf '%s\n' "$bl" | awk '/Register XMDATA/{r=1} /Launch SETTING/{if (r) s=1} END{exit !s}' && ok "Settings launched after the shell registered" || bad "Settings not launched after XMDATA" "$bl"
-        gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher up" || bad "launcher not up"
-        [ -n "$(tile_index "$(tile_id Durak)")" ] && ok "Durak listed from the disarmed card" || bad "Durak not listed"
-        [ "$(popup_shows)" = "$p0" ] && ok "D7: no update popup at boot with the disarmed card" || bad "update popup at boot" ;;
+        reboot_checks E6 ;;
     E7)
         gx 'rm -f /usr_data/g80/disabled.auto'
         for k in 1 2 3; do
@@ -631,15 +689,13 @@ for S in $SCEN; do
         done
         sleep 4
         gx '[ -f /usr_data/g80/disabled.auto ] && cat /usr_data/g80/disabled.auto' | grep -q '[0-9]' && ok "3 deaths -> disabled.auto written" || bad "no disabled.auto" "$(gx 'tail -20 /usr_data/g80/log/shell.log')"
-        sleep 35
+        sleep 35    # the restart back-off is 1, 5, 30 s: a 4th start would have come by now
         gx 'pidof g80launcher' | grep -q '[0-9]' && bad "a 4th launcher was started" || ok "no 4th launcher start"
         s0=$(shell_lines); key ccp_home; sleep 3; tile_tap
         shell_since "$s0" | grep -q 'FG response sent' && ok "shell still answers FG" || bad "no FG response" "$(shell_since "$s0")"
         shot E7_unavailable
         key ccp_back; sleep 2
-        boot "$CARD" || bad "reboot"
-        gx '[ -f /usr_data/g80/disabled.auto.last ] && [ ! -f /usr_data/g80/disabled.auto ] && echo Y' | grep -q Y && ok "reboot: disabled.auto kept as .last only" || bad "marker after reboot" "$(gx 'ls -la /usr_data/g80')"
-        gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher back after the reboot" || bad "launcher not back" ;;
+        defer after_boot_E7 ;;
     E8)
         insert "$work/stock.img" || bad "insert the card armed for stock"
         launch G80CP_NOGUIDE=1; pull_report E8
@@ -649,9 +705,9 @@ for S in $SCEN; do
         boot "$work/stock.img" || bad "reboot with the stock card"
         app25_exe | grep -q '/app/g80cp/backup/_app_bin_AppXMData' && ok "factory app runs from the backup path" || bad "app 25 exe" "$(app25_exe)"
         boot_log | grep -q 'Register XMDATA' && ok "Register XMDATA (factory binary)" || bad "no Register XMDATA" "$(boot_log)"
+        gx '[ -e /usr_data/g80/disabled.once ] && echo Y' | grep -q Y && bad "disabled.once still there after the boot" || ok "disabled.once consumed by the boot"
         shot E8_factory_home
-        boot || bad "reboot without a card"
-        app25_exe | grep -q '/app/bin/AppXMData$' && gx 'pidof g80launcher' | grep -q '[0-9]' && ok "without the card: the shell and launcher again" || bad "after the stock boot" "$(app25_exe; gx 'ls -la /usr_data/g80')" ;;
+        defer after_boot_E8 ;;
     E9)
         insert "$work/restore.img" || bad "insert the card armed for restore"
         n0=$(gx 'wc -l < /log_data/log/log.log' | tr -d ' ')
@@ -684,6 +740,8 @@ for S in $SCEN; do
     perf_end "$S"
 done
 
+if [ -n "$PENDING" ]; then echo "== reboot for the pending checks ($PENDING)"; perf_begin; reboot_checks; perf_end reboot; fi
+
 # the Mac's view of the main card image after everything (what the owner would bring back)
 "$emu" sd eject >/dev/null 2>&1 || true
 case " $SCEN " in *" E3 "*)
@@ -693,5 +751,6 @@ esac
 echo
 echo "performance ($PERF):"; sed 's/^/  /' "$PERF"
 [ $HANGS = 0 ] || echo "UISM hangs: $HANGS (OEM deadlock, the MICOM watchdog reset the unit; evidence *_uism_hang.txt)"
+echo "boots: $BOOTS ($FLAKES emulator boot flakes caught and rebooted); total $(( $(now) - RUN_T0 )) s" | tee -a "$PERF"
 echo "apps emulator_e2e $([ $FAIL = 0 ] && echo PASS || echo FAIL) ($PASS passed, $FAIL failed, $HANGS UISM hangs); evidence in $EV"
 [ $FAIL = 0 ]

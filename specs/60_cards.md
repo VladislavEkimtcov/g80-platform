@@ -117,6 +117,8 @@ A run with nobody at the car must end by itself with a complete report (unattend
   shaded by their normal, never a separate dark square behind each key). Measure the factory icons first (open the three PNGs from the rootfs with Python:
   alpha bounding box, dominant colours, the focus-glow treatment of `_f`, the pressed tint of `_p`) and match
   them; write the measurements into the script header. Pure Python + zlib if pycairo/PIL are missing.
+  It takes ~50 s (pure Python). `g80card` (`pack-core`) draws it into the core package's payload; to change
+  the tile icon, edit `tools/make_icon.py` (that is a core change: raise `L_VERSION`, spec 90 §2).
 
 ## 6. `apps/tools/make_cards.sh <out dir>`
 

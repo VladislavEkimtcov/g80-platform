@@ -74,6 +74,14 @@ no `..`, must be a regular executable file; `icon` optional (relative PNG); `pro
 Invalid manifest = app skipped +
 a problem line ("<folder>: <reason>"). Rescan on every shell `fg` (cheap: ≤ 64 folders, file ≤ 64 KB).
 
+**Changing an app's tile icon.** `icon` points at a PNG inside the app's folder (140x140 RGBA, white line art
+on transparent, as the factory tiles). Each app draws its own at build time (in its own repository, for
+example `make_icon.py` → `build/data/icon.png`, called by its `build.sh`; well under a second, so nothing is
+cached). To change one, edit that app's `make_icon.py`, rebuild and package the app; to use a hand-made
+picture, have `build.sh` copy it to `data/icon.png` instead. The launcher reads the icon at every rescan, so
+a new card shows it without an install. The "Apps" tile on the home screen is not an app icon: it is part of
+the core package's installer payload, drawn by `tools/make_icon.py` (spec 60 §5).
+
 ## 5. Hosting (`g80app/1` on fd 3; master copy of the protocol)
 
 Open (tap / push on a tile):

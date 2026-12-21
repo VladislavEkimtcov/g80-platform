@@ -40,7 +40,7 @@ tests/emulator_e2e.sh
 |---|---|
 | `core/` | Shell (`shell/`), "Apps" launcher (`launcher/`), and on-car installer (`install/`) |
 | `sdk/` | C SDK (`c/`) and Python guided-card engine (`python/g80guide/`) |
-| `g80card/` | Cartridge builder (`make_cartridge.sh`) |
+| `g80card/` | Package and card library + CLI (`pack-app`, `pack-core`, `install`); `make_cartridge.sh` is the frozen parity reference |
 | `emulator/` | QEMU test bench (`g80emu`), hardware simulators, guest shims, and `SHIMS.md` |
 | `specs/` | Platform contracts and event IDs |
 | `docs/` | Head-unit platform documentation and guided-card rules |

@@ -93,6 +93,8 @@ changed, in the same change, before you build a card:
   refused, equal versions with equal files = already installed), and the install
   card's start screen shows them, so a rebuild with changed code and an old
   number looks "already installed" to a person reading the screen.
-- Rebuild the cartridge after a bump
-  (`g80card/make_cartridge.sh <card> --arm install`) so the card's `manifest`
-  carries the new numbers.
+- Rebuild the core package and the card after a bump (`g80card pack-core`, then
+  `g80card install <card> --core <pkg> --arm install`, or the desktop installer)
+  so the card's `manifest` carries the new numbers. `g80card/make_cartridge.sh`
+  is only the frozen reference of the parity test (`G80_PARITY=1
+  g80card/tests/parity.sh`), not a tool to build cards with.
