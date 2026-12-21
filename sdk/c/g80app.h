@@ -65,6 +65,8 @@ typedef struct g80_callbacks {
     void (*on_quit)(g80_app *a, void *ud);
     /* Language changed ("en", "ru", "fr", "es"). */
     void (*on_lang)(g80_app *a, const char *lang, void *ud);
+    /* Vehicle Park state changed: 1 = in P, 0 = not in P, -1 = unknown. */
+    void (*on_parked)(g80_app *a, int parked, void *ud);
 } g80_callbacks;
 
 /* ---------------------------------------------------------------- lifecycle */
@@ -76,6 +78,7 @@ int      g80_run(g80_app *a, const g80_callbacks *cb, void *ud);
 void     g80_quit(g80_app *a);                 /* leave g80_run after the current callback (no on_quit) */
 void     g80_redraw(g80_app *a);               /* schedule on_draw (coalesced, at most every 16 ms) */
 int      g80_is_fg(const g80_app *a);
+int      g80_is_parked(const g80_app *a);      /* 1 = in P, 0 = not in P, -1 = unknown */
 const char *g80_lang(const g80_app *a);        /* "en" default; from G80_LANG and "lang" lines */
 int      g80_headless(const g80_app *a);       /* 1 in G80_HEADLESS mode */
 

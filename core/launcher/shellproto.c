@@ -225,6 +225,14 @@ sh_kind shell_parse(const char *line, sh_msg *m)
         strcpy(m->lang, line + 5);
         return m->kind = SH_LANG;
     }
+    if (!strncmp(line, "parked ", 7)) {
+        const char *v = line + 7;
+        if (!strcmp(v, "1")) m->parked = 1;
+        else if (!strcmp(v, "0")) m->parked = 0;
+        else if (!strcmp(v, "?")) m->parked = -1;
+        else return m->kind = SH_INVALID;
+        return m->kind = SH_PARKED;
+    }
     if (!strncmp(line, "ping ", 5))
         return m->kind = parse_ulong(line + 5, &m->n) ? SH_INVALID : SH_PING;
     if (!strncmp(line, "wid ", 4)) {

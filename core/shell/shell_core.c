@@ -292,6 +292,23 @@ static void do_exit(shell_core *c, const char *why)
     if (c->lstate == SH_L_NONE) finish_exit(c);
 }
 
+static const char *park_str(int p) { return p == 1 ? "1" : p == 0 ? "0" : "?"; }
+
+/* Send the current Park state to a live launcher. */
+static void send_park(shell_core *c)
+{
+    if (launcher_alive(c)) lsend(c, "parked %s", park_str(c->parked));
+}
+
+void shell_on_park(shell_core *c, int parked)
+{
+    int v = parked == 1 ? 1 : parked == 0 ? 0 : -1;
+    if (c->parked == v) return;
+    c->parked = v;
+    clog(c, "park state -> %s", park_str(v));
+    send_park(c);
+}
+
 /* ---- lifecycle --------------------------------------------------------------------------------------- */
 
 void shell_init(shell_core *c, const shell_actions *a, const char *lang, int off)
@@ -299,6 +316,7 @@ void shell_init(shell_core *c, const shell_actions *a, const char *lang, int off
     int k;
     memset(c, 0, sizeof *c);
     c->a = *a;
+    c->parked = -1;
     snprintf(c->lang, sizeof c->lang, "%s", lang ? lang : "en");
     c->off = off ? 1 : 0;
     for (k = 0; k < 3; k++) c->death_ms[k] = INT64_MIN;
@@ -340,6 +358,7 @@ static void lose_name(shell_core *c, int retry)
 {
     c->named = 0;
     c->fg = 0;
+    c->parked = -1;
     c->fg_pending = 0;
     c->a.timer_set(c->a.ctx, SH_T_FGRESP, -1);
     c->a.timer_set(c->a.ctx, SH_T_PING, -1);
@@ -507,6 +526,9 @@ void shell_on_event(shell_core *c, int id, int src, int tgt, int cmd, const uint
     }
     if (tgt == SHELL_APP_ALL) {     /* never act on other broadcasts (APP_EXIT included: stay alive) */
         log_broadcast(c, id, cmd, n);
+        /* Driving-restriction state (Park interlock, docs/36 §1.1): 600 = not in P, 601 = in P. */
+        if (id == EVT_DRS_SHOW) { shell_on_park(c, 0); return; }
+        if (id == EVT_DRS_HIDE) { shell_on_park(c, 1); return; }
         /* power off: the launcher closes its app so the card goes back to read-only before the power does
          * (docs/37 M8). Passed on as a plain "ev" line, which launchers before 1.3.2 ignore. */
         if ((id == EVT_POWER_STATE_NORMAL_OFF || id == EVT_POWER_STATE_LOGIC_OFF) && launcher_alive(c)) {
@@ -551,6 +573,7 @@ void shell_on_launcher_line(shell_core *c, const char *line)
         c->ping_missed = 0;
         c->a.timer_set(c->a.ctx, SH_T_PING, PING_MS);
         clog(c, "launcher ready (%lld ms after spawn)", (long long)(now(c) - c->spawn_ms));
+        send_park(c);
     } else if (strcmp(line, "drawn") == 0) {
         if (c->fg_pending) respond_fg(c);
     } else if (strcmp(line, "back") == 0) {

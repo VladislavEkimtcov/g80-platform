@@ -109,7 +109,7 @@ Open (tap / push on a tile):
    medium busy (docs/37 H5). Shell `ev 801` / `ev 3211` (power off): settings saved, the app closed
    (quit, SIGTERM after 1 s, SIGKILL after 2 s), so the medium goes back to read-only (docs/37 M8).
 4. Send `hello g80app/1 <lang> 1280 627` (`fullscreen`: `1280 720`). Map the window when `ready` arrives or after 3 s.
-Lines L→A: `hello …`, `fg`, `bg`, `key <name> <status> [n]`, `lang <code>`, `ping <n>`, `quit`, `menu <id>` (§5.2,
+Lines L→A: `hello …`, `fg`, `bg`, `key <name> <status> [n]`, `lang <code>`, `parked <0|1|?>` (launcher 1.8.0: `1` = in P, `0` = not in P, `?` = unknown; sent right after `hello` and on change, and resent on `fg`), `ping <n>`, `quit`, `menu <id>` (§5.2,
 launcher 1.5.0; only to an app whose `app.json` declares that item).
 Lines A→L: `ready`, `back-handled`, `back-unhandled`, `title <text>` (≤ 60 chars), `want-fg`, `log <text>`,
 `pong <n>`, `park` (§5.1, launcher 1.2.0).
@@ -209,8 +209,8 @@ the shell, shell `quit` exits within 2 s.
   it (bounded DIS writes; they work with no card). Apps are found on the media only (spec 70); `G80_APPS_DIR`
   is gone. Test hooks: `G80_MOUNTS`, `G80_MEDIA_ROOTS`, `G80_MOUNT_CMD` (spec 70 §11).
 * Extra headless script commands used by the tests: `await ready|exit|app <prefix>|trace <text>`,
-  `poll-mounts`, `expect-state` keys `media`, `refs:<medium>`, `rw:<medium>`, `pending`, `expect-trace`,
-  `expect-not`, `mark`, `expect-state k=v`, `check <cmd>`, `sleep <ms>`; trace in `<dir>/trace.txt`.
+  `poll-mounts`, `expect-state` keys `media`, `refs:<medium>`, `rw:<medium>`, `pending`, `parked-state`,
+  `expect-trace`, `expect-not`, `mark`, `expect-state k=v`, `check <cmd>`, `sleep <ms>`; trace in `<dir>/trace.txt`.
 * Test apps: `apps/launcher/testapps/tapp.c` speaks `g80app/1` raw (no SDK) so it can misbehave on purpose;
   the SDK `demo` is hosted in one case.
 * No PNG assets: built-in glyphs (first letter, gear). Launcher texts are English only.

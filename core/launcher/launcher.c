@@ -251,6 +251,10 @@ static void on_shell_line(void *ud, const char *line)
         snprintf(G.lang, sizeof G.lang, "%s", m.lang);
         host_lang(G.lang);
         break;
+    case SH_PARKED:
+        G.parked = m.parked;
+        host_parked(G.parked);
+        break;
     case SH_EV:
         /* power off (the shell passes on these two broadcasts): close the app now, so its medium is
          * synced and read-only again before the power goes (docs/37 M8) */
@@ -521,6 +525,7 @@ static void state_value(const char *k, char *out, size_t n)
         snprintf(out, n, "%d", p);
     }
     else if (!strcmp(k, "fg")) snprintf(out, n, "%d", G.fg);
+    else if (!strcmp(k, "parked-state")) snprintf(out, n, "%s", G.parked == 1 ? "1" : G.parked == 0 ? "0" : "?");
     else if (!strncmp(k, "svc:", 4)) snprintf(out, n, "%s", svc_state(k + 4));
     else if (!strncmp(k, "svcruns:", 8)) snprintf(out, n, "%d", svc_runs(k + 8));
     else if (!strncmp(k, "svcrw:", 6)) snprintf(out, n, "%d", svc_rw(k + 6));
@@ -710,6 +715,7 @@ int main(int argc, char **argv)
 
     if (argc > 1 && !strcmp(argv[1], "--version")) { printf("g80launcher %s\n", L_VERSION); return 0; }
     memset(&G, 0, sizeof G);
+    G.parked = -1;
     G.shell.fd = -1;
     G.app.ch.fd = -1;
     path_setup();

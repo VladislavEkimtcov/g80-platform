@@ -307,6 +307,8 @@ int host_spawn(const manifest *m)
     if (!m->proto_none) {
         snprintf(buf, sizeof buf, "hello g80app/1 %s %d %d", G.lang, L_W, m->fullscreen ? L_H : L_H - L_HDR_H);
         app_send(buf);
+        snprintf(buf, sizeof buf, "parked %s", G.parked == 1 ? "1" : G.parked == 0 ? "0" : "?");
+        app_send(buf);
     }
     ui_set_screen(SCR_APP);
     /* Apps is in the background (an open asked by a service, spec 30 §10, or a tap whose medium was ready
@@ -604,12 +606,20 @@ void host_fg(void)
     a->missed = 0;
     a->t_ping = now_ms() + T_PING_MS;
     app_send("fg");
+    host_parked(G.parked);
 }
 
 void host_lang(const char *lang)
 {
     char line[32];
     snprintf(line, sizeof line, "lang %s", lang);
+    if (G.app.active) app_send(line);
+}
+
+void host_parked(int parked)
+{
+    char line[24];
+    snprintf(line, sizeof line, "parked %s", parked == 1 ? "1" : parked == 0 ? "0" : "?");
     if (G.app.active) app_send(line);
 }
 

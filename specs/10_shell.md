@@ -81,6 +81,7 @@ int32) only when `len >= 24`.
 | anything else targeted at 25 | forward `ev <id> <src> <cmd> <hex of payload, max 256 bytes>` |
 | broadcasts (tgt 1024) | do not forward (spam: 9109, 9114, 504, …), log at most one line per id per minute |
 | broadcasts 801 `EVT_POWER_STATE_NORMAL_OFF`, 3211 `EVT_POWER_STATE_LOGIC_OFF` (ACC off) | the only broadcasts forwarded, as `ev <id> <src> <cmd> -`: the launcher closes its app so the card is read-only again before the power goes (docs/37 M8; launchers before 1.3.2 ignore the line) |
+| broadcasts 600 `EVT_DRS_SHOW`, 601 `EVT_DRS_HIDE` (Park interlock, shell 1.1.0) | update the shell's Park state (`600` -> `0`, `601` -> `1`) and send `parked <0|1>` to the launcher |
 
 Sending to UISM: method call `ReceiveEvent((iiiiay) ev, int32 display)` to `com.lge.car.afw.app1`
 `/event`, `dbus_message_set_no_reply(TRUE)`. Payload `ay` built with `DBUS_TYPE_ARRAY` of `DBUS_TYPE_BYTE`
@@ -139,6 +140,7 @@ a longer line is discarded up to the next `\n` and logged)
 | S→L | `fg` / `bg` | UISM foreground / background |
 | S→L | `key <name> <status> [<N>]` | `00_common.md` key table |
 | S→L | `lang <code>` | language changed |
+| S→L | `parked <0|1|?>` | vehicle Park state (shell 1.1.0): `1` = in P, `0` = not in P, `?` = unknown. Sent on launcher `ready` and on change from MICOM `LgeDBus_AskSysLastStatus` (byte 2 bit `0x08`, async after `Registered`), `LgeDBus_EventCarIFStatus` (mode 3), or UISH `EVT_DRS_SHOW` (600) / `EVT_DRS_HIDE` (601) |
 | S→L | `ev <id> <src> <cmd> <hex>` | other UISM events for app 25 |
 | S→L | `ping <n>` | liveness, answer `pong <n>` within 30 s |
 | S→L | `quit` | save and exit within 2 s |

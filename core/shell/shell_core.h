@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SHELL_VERSION "1.0.3"
+#define SHELL_VERSION "1.1.0"
 
 #define SHELL_APP_ID    25
 #define SHELL_UISM_ID   1
@@ -23,6 +23,8 @@
 #define EVT_REQUEST_PRE_FG    129
 #define EVT_SOFT_XM_DATA      136
 #define EVT_REQUEST_APP_EXIT  510
+#define EVT_DRS_SHOW          600            /* broadcast: driving restriction on (not in P) */
+#define EVT_DRS_HIDE          601            /* broadcast: driving restriction off (in P) */
 #define EVT_POWER_STATE_NORMAL_OFF 801       /* broadcast: the unit goes to standby */
 #define EVT_POWER_STATE_LOGIC_OFF  3211      /* broadcast: ACC off */
 #define EVT_REQUEST_ABNORMAL_TERMINATION 3225   /* UISM relaunches app 25 on it (SIGTERM only) */
@@ -80,6 +82,7 @@ typedef struct shell_core {
     shell_actions a;
     char lang[4];
     int fg;                 /* UISM says we are in front */
+    int parked;             /* vehicle Park state: 1 = in P, 0 = not in P, -1 = unknown */
     int named;              /* primary owner of com.lge.car.afw.app25 */
     int registered;         /* Registered(1, 25) sent at least once */
     unsigned long wid;      /* toplevel window id, 0 = no X yet */
@@ -146,6 +149,7 @@ void shell_on_bus_down(shell_core *c);
 /* Inputs */
 void shell_on_event(shell_core *c, int id, int src, int tgt, int cmd, const uint8_t *p, int n, int display,
                     int broadcast);
+void shell_on_park(shell_core *c, int parked);   /* 1 = in P, 0 = not in P, -1 = unknown */
 void shell_on_launcher_line(shell_core *c, const char *line);   /* NULL = an over-long line was dropped */
 void shell_on_launcher_dead(shell_core *c, const char *reason);  /* exit, signal, EOF */
 void shell_on_timer(shell_core *c, int id);

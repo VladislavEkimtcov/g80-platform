@@ -32,6 +32,7 @@ components' build scripts can do `$(apps/sdk/flags.sh host-cflags)` etc.
 | `G80_HEADLESS` | directory for PNG output; no X at all | unset |
 | `G80_SCRIPT` | headless input script (§6) | none |
 | `G80_LANG` | `en` `ru` `fr` `es` | `en` |
+| `G80_PARKED` | `1` (in P), `0` (not in P), unset/`?` (unknown) | unknown (`-1`) |
 | `G80_APP_DIR` | app folder (`<medium>/g80apps/<id>`, spec 70) | the current directory |
 | `G80_DATA_DIR` | the app's data folder `<medium>/Documents/<id>` (created if missing); `g80_save_path` lives here | `<app dir>/save` (dev runs only) |
 | `G80_FONT_DIR` | HDR.ttf / HDB.ttf | `/usr/share/fonts` |
@@ -64,6 +65,7 @@ Monotonic clock: `clock_gettime(CLOCK_MONOTONIC)` (link `rt` on target).
 ## 5. fd-3 protocol `g80app/1` (spec 30 §5 is the master copy; summary)
 
 Incoming lines: `hello g80app/1 <lang> <w> <h>`, `fg`, `bg`, `key <name> <status> [<n>]`, `lang <code>`,
+`parked <0|1|?>` (launcher 1.8.0: vehicle Park state; updates `g80_is_parked()` and fires `on_parked`),
 `ping <n>` (answer `pong <n>` immediately, inside the SDK), `quit`, `menu <id>` (launcher 1.5.0, only for an
 `app.json` `menu_item`; the SDK has no callback for it yet, C apps do not declare one). Outgoing: `ready`, `back-handled`,
 `back-unhandled`, `title <text>`, `want-fg`, `log <text>`, `pong <n>`.
@@ -84,7 +86,7 @@ wait <ms>                 advance the virtual clock (fire timers in order, redra
 key <name> <status> [n]   as from the launcher
 tap <x> <y>               DOWN + UP at the same point (on_pointer x2, then on_tap)
 down|move|up <x> <y>      raw pointer
-fg | bg | quit | lang <c>
+fg | bg | quit | lang <c> | parked <0|1|?>
 shot <name>               force a redraw now and write <dir>/<name>.png
 expect-title <text>       fail (exit 3) if the last g80_set_title differs
 ```

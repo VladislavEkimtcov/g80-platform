@@ -32,6 +32,11 @@
 #define UISM_NAME    "com.lge.car.afw.app1"
 #define IFACE        "com.lge.car.afw.iface"
 #define OBJ_PATH     "/event"
+#define MICOM_NAME          "com.lge.car.micom"
+#define MICOM_SYSINFO_PATH  "/SysInfo"
+#define MICOM_SYSINFO_IFACE "com.lge.car.micom.sysinfo"
+#define MICOM_CARIF_PARKING 3
+#define MICOM_LAST_PARKING  0x08
 #define LOG_DIR      SHELL_G80_DIR "/log"
 #define LOG_PATH     LOG_DIR "/shell.log"
 #define LOG_MAX      (1024 * 1024)
@@ -395,12 +400,26 @@ static DBusHandlerResult obj_handler(DBusConnection *conn, DBusMessage *m, void 
     return DBUS_HANDLER_RESULT_HANDLED;
 }
 
-/* Filter: BroadcastEvent from UISM, NameLost(app25), local Disconnected. */
+/* Filter: BroadcastEvent from UISM, EventCarIFStatus from MICOM, NameLost(app25), local Disconnected. */
 static DBusHandlerResult filter(DBusConnection *conn, DBusMessage *m, void *d)
 {
     if (dbus_message_is_signal(m, IFACE, "BroadcastEvent")) {
         const char *path = dbus_message_get_path(m);
         if (path && strcmp(path, OBJ_PATH) == 0) deliver_event(m, 1);
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    if (dbus_message_is_signal(m, MICOM_SYSINFO_IFACE, "LgeDBus_EventCarIFStatus")) {
+        unsigned char mode = 0, status = 0;
+        DBusError err;
+        dbus_error_init(&err);
+        if (dbus_message_get_args(m, &err, DBUS_TYPE_BYTE, &mode, DBUS_TYPE_BYTE, &status,
+                                  DBUS_TYPE_INVALID)) {
+            if (mode == MICOM_CARIF_PARKING)
+                shell_on_park(&g_core, status == 1 ? 1 : 0);
+        } else {
+            slog("micom EventCarIFStatus: %s", err.message ? err.message : "bad args");
+            dbus_error_free(&err);
+        }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
     if (dbus_message_is_signal(m, DBUS_INTERFACE_DBUS, "NameLost")) {
@@ -416,6 +435,54 @@ static DBusHandlerResult filter(DBusConnection *conn, DBusMessage *m, void *d)
         return DBUS_HANDLER_RESULT_HANDLED;
     }
     return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+
+/* Async reply for LgeDBus_AskSysLastStatus(): 3-byte QByteArray; byte 2 bit 0x08 = PARKING. */
+static void on_park_status_reply(DBusPendingCall *pending, void *user_data)
+{
+    DBusMessage *r = dbus_pending_call_steal_reply(pending);
+    dbus_pending_call_unref(pending);
+    (void)user_data;
+    if (!r) return;
+    if (dbus_message_get_type(r) == DBUS_MESSAGE_TYPE_METHOD_RETURN &&
+        dbus_message_has_signature(r, "ay")) {
+        DBusMessageIter it;
+        const unsigned char *b = NULL;
+        int n = 0;
+        dbus_message_iter_init(r, &it);
+        if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+            dbus_message_iter_recurse(&it, &it);
+            if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_BYTE)
+                dbus_message_iter_get_fixed_array(&it, &b, &n);
+        }
+        if (b && n >= 3) {
+            int parked = (b[2] & MICOM_LAST_PARKING) ? 1 : 0;
+            slog("micom AskSysLastStatus: %02x %02x %02x (parked=%d)", b[0], b[1], b[2], parked);
+            /* Never clobber a newer live signal (EventCarIFStatus / EVT_DRS_*). */
+            if (g_core.parked == -1) shell_on_park(&g_core, parked);
+        } else {
+            slog("micom AskSysLastStatus: unexpected length %d", n);
+        }
+    } else if (dbus_message_get_type(r) == DBUS_MESSAGE_TYPE_ERROR) {
+        slog("micom AskSysLastStatus: %s", dbus_message_get_error_name(r) ? dbus_message_get_error_name(r) : "error");
+    }
+    dbus_message_unref(r);
+}
+
+/* Non-blocking initial Park query (never delays boot or UISM registration). */
+static void query_park_status(void)
+{
+    DBusMessage *m;
+    DBusPendingCall *pending = NULL;
+    if (!g_conn) return;
+    m = dbus_message_new_method_call(MICOM_NAME, MICOM_SYSINFO_PATH, MICOM_SYSINFO_IFACE,
+                                     "LgeDBus_AskSysLastStatus");
+    if (!m) return;
+    if (dbus_connection_send_with_reply(g_conn, m, &pending, 2000) && pending) {
+        if (!dbus_pending_call_set_notify(pending, on_park_status_reply, NULL, NULL))
+            dbus_pending_call_unref(pending);
+    }
+    dbus_message_unref(m);
 }
 
 static const DBusObjectPathVTable OBJ_VTABLE = { NULL, obj_handler, NULL, NULL, NULL, NULL };
@@ -450,6 +517,8 @@ static int bus_connect(void)
     }
     dbus_bus_add_match(c, "type='signal',sender='" UISM_NAME "',path='" OBJ_PATH "',interface='" IFACE
                           "',member='BroadcastEvent'", NULL);
+    dbus_bus_add_match(c, "type='signal',sender='" MICOM_NAME "',path='" MICOM_SYSINFO_PATH "',interface='"
+                          MICOM_SYSINFO_IFACE "',member='LgeDBus_EventCarIFStatus'", NULL);
     g_conn = c;
     g_bus_lost = 0;
     return 1;
@@ -877,7 +946,7 @@ static void loop(void)
             g_bus_retry_ms = mono_ms() + 500;
         }
         if (!g_conn && g_bus_retry_ms >= 0 && mono_ms() >= g_bus_retry_ms) {
-            if (bus_connect()) { g_bus_retry_ms = -1; shell_on_bus_up(&g_core); }
+            if (bus_connect()) { g_bus_retry_ms = -1; shell_on_bus_up(&g_core); query_park_status(); }
             else g_bus_retry_ms = mono_ms() + 500;
         }
         if (!g_dpy && g_x_retry_ms >= 0 && mono_ms() >= g_x_retry_ms) x_open();
@@ -956,6 +1025,7 @@ int main(int argc, char **argv)
     lang = shell_lang_from_argv(argc, argv);
     shell_init(&g_core, &ACTIONS, lang, off);
     shell_start(&g_core);
+    query_park_status();
     slog("bus up, name requested %lld ms after exec (lang %s)", (long long)(mono_ms() - t0), lang);
 
     /* 3. X, 4. launcher, loop */

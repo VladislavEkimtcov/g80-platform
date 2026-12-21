@@ -50,6 +50,7 @@ typedef struct {
 struct g80_app {
     char id[40];
     char lang[8];
+    int parked;          /* 1 = in P, 0 = not in P, -1 = unknown */
     char app_dir[512];
     char save_dir[512];
 
@@ -238,6 +239,7 @@ static void do_exit(g80_app *a)
 void g80_quit(g80_app *a) { if (a) a->quit_req = 1; }
 void g80_redraw(g80_app *a) { if (a) a->redraw = 1; }
 int g80_is_fg(const g80_app *a) { return a ? a->fg : 0; }
+int g80_is_parked(const g80_app *a) { return a ? a->parked : -1; }
 const char *g80_lang(const g80_app *a) { return a ? a->lang : "en"; }
 int g80_headless(const g80_app *a) { return a ? a->headless : 0; }
 
@@ -486,6 +488,15 @@ static void set_lang(g80_app *a, const char *l)
     a->redraw = 1;
 }
 
+static void set_parked(g80_app *a, int parked)
+{
+    int v = parked == 1 ? 1 : parked == 0 ? 0 : -1;
+    if (a->parked == v) return;
+    a->parked = v;
+    if (a->cb && a->cb->on_parked) a->cb->on_parked(a, a->parked, a->ud);
+    a->redraw = 1;
+}
+
 static void go_fg(g80_app *a)
 {
     a->redraw = 1;
@@ -542,6 +553,15 @@ static int handle_proto(g80_app *a, char *line)
         char *l = strtok_r(NULL, " ", &save);
         if (!l) return -2;
         set_lang(a, l);
+        return 0;
+    }
+    if (strcmp(cmd, "parked") == 0) {
+        char *v = strtok_r(NULL, " ", &save);
+        if (!v) return -2;
+        if (strcmp(v, "1") == 0) set_parked(a, 1);
+        else if (strcmp(v, "0") == 0) set_parked(a, 0);
+        else if (strcmp(v, "?") == 0) set_parked(a, -1);
+        else return -2;
         return 0;
     }
     if (strcmp(cmd, "key") == 0) {
@@ -814,6 +834,8 @@ g80_app *g80_init(int *argc, char **argv, const char *app_id)
 
     const char *l = getenv("G80_LANG");
     copy_str(a->lang, sizeof a->lang, (l && valid_lang(l)) ? l : "en");
+    const char *pk = getenv("G80_PARKED");
+    a->parked = (pk && strcmp(pk, "1") == 0) ? 1 : (pk && strcmp(pk, "0") == 0) ? 0 : -1;
     const char *d = getenv("G80_APP_DIR");
     if (d && *d) copy_str(a->app_dir, sizeof a->app_dir, d);
     else if (getcwd(a->app_dir, sizeof a->app_dir) == NULL) copy_str(a->app_dir, sizeof a->app_dir, ".");

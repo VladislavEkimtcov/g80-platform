@@ -20,7 +20,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.7.0"
+#define L_VERSION      "1.8.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -80,12 +80,13 @@ const char *key_status_name(int status);
 /* Shell messages (spec 10 §7, S->L). */
 #define EVT_POWER_NORMAL_OFF 801L     /* UISM broadcasts, passed on by the shell (DHAVN_AppFramework_Def.h) */
 #define EVT_POWER_LOGIC_OFF  3211L
-typedef enum { SH_INVALID = 0, SH_HELLO, SH_WID, SH_FG, SH_BG, SH_KEY, SH_LANG, SH_EV, SH_PING, SH_QUIT } sh_kind;
+typedef enum { SH_INVALID = 0, SH_HELLO, SH_WID, SH_FG, SH_BG, SH_KEY, SH_LANG, SH_PARKED, SH_EV, SH_PING, SH_QUIT } sh_kind;
 typedef struct sh_msg {
     sh_kind kind;
     unsigned long wid;               /* HELLO, WID */
     int has_wid;
     char lang[8];                    /* HELLO, LANG */
+    int parked;                      /* PARKED: 1 = in P, 0 = not in P, -1 = unknown */
     int fg;                          /* HELLO: -1 if absent */
     keyev key;                       /* KEY */
     unsigned long n;                 /* PING */
@@ -213,6 +214,7 @@ void host_key(const keyev *k);
 void host_bg(void);
 void host_fg(void);
 void host_lang(const char *lang);
+void host_parked(int parked);
 /* Poll support: fill fds of the open app; handle readiness. */
 int  host_pollfds(struct pollfd *p, int max);
 void host_io(struct pollfd *p, int n);
@@ -324,6 +326,7 @@ typedef struct lstate {
     unsigned long parent_wid;
     int fg;                          /* shell foreground state */
     int ready_sent, need_drawn, dirty, drawn_once;
+    int parked;                      /* vehicle Park state from shell: 1 = in P, 0 = not in P, -1 = unknown */
     char lang[8];
 
     manifest apps[L_MAX_APPS];

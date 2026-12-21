@@ -595,10 +595,34 @@ static void t13_ready(void)
     CHECK(count("kill") == 1);
 }
 
+static void t14_park(void)
+{
+    /* Unknown initially -> sends "parked ?" on ready; DRS broadcasts update and forward. */
+    reset("en", 0);
+    shell_start(&C);
+    shell_on_x_up(&C, 4194305);
+    shell_begin_launcher(&C);
+    clr();
+    shell_on_launcher_line(&C, "ready");
+    CHECK(count("lsend parked ?") == 1);
+    clr();
+    ev(EVT_DRS_HIDE, SHELL_APP_ALL, -1, 0);
+    CHECK(count("lsend parked 1") == 1);
+    ev(EVT_DRS_HIDE, SHELL_APP_ALL, -1, 0);   /* duplicate: ignored */
+    CHECK(count("lsend parked 1") == 1);
+    ev(EVT_DRS_SHOW, SHELL_APP_ALL, -1, 0);
+    CHECK(count("lsend parked 0") == 1);
+    shell_on_park(&C, 1);
+    CHECK(count("lsend parked 1") == 2);
+    /* Lose name resets park state to unknown. */
+    shell_on_name_lost(&C);
+    CHECK(C.parked == -1);
+}
+
 int main(void)
 {
     t1_boot(); t2_fg(); t3_bg_back(); t4_deaths(); t5_ping(); t6_marker(); t7_lang(); t8_exit();
-    t9_malformed(); t10_keys(); t11_name(); t12_killswitch(); t13_ready();
+    t9_malformed(); t10_keys(); t11_name(); t12_killswitch(); t13_ready(); t14_park();
     if (fails) { fprintf(stderr, "test_core: %d FAILED\n", fails); return 1; }
     printf("test_core: all scenarios passed\n");
     return 0;
