@@ -16,6 +16,7 @@ Head unit: Python 2.6.4; host tests: Python 3. No I/O at import time. Spec: docs
 import errno
 import os
 import subprocess
+import sys
 import threading
 import time
 
@@ -191,6 +192,26 @@ def kuptime():
             f.close()
     except Exception:
         return 0.0
+
+
+def steady_time():
+    """From here on time.time() in this process counts the kernel's uptime (from a large base, so 0 still
+    means long ago). The unit sets its wall clock from MICOM while we run: 16 years forward in one step 64 s
+    after a boot (car log of 2026-12-09), and back when the owner sets the clock. A deadline kept in wall time
+    then ends at once, or not for an hour. Call it before importing a module with a default of
+    clock=time.time. Python 2.6's threading and Queue timeouts use time.time() too. Dates stay right:
+    time.strftime() and time.localtime() without a time. No effect without /proc/uptime (a Mac), or when
+    CarPlay's cp_clock did it already."""
+    if getattr(time, '_g80_wall', None) is not None or kuptime() <= 0:
+        return False
+    wall = time.time
+    time._g80_wall = wall
+    time.time = lambda: 1000000000.0 + kuptime()
+    for name in ('threading', 'Queue'):
+        m = sys.modules.get(name)
+        if m is not None and getattr(m, '_time', None) is wall:
+            m._time = time.time
+    return True
 
 
 def run_cmd(cmd, timeout=3.0):

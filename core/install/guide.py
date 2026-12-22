@@ -46,6 +46,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import x15_common  # noqa: E402
+x15_common.steady_time()        # before x15_guide: the unit may set its clock during an install
 import x15_guide as XG  # noqa: E402
 
 # id: (text, seconds, kind). kind: info (no action), progress (installer runs), action (the owner

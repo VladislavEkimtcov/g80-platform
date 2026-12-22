@@ -440,6 +440,25 @@ def versions():
     check(sig.parameters['status_fn'].default is None, 'x15_ask.main status_fn is optional (CarPlay card unchanged)')
     src = open(os.path.join(HERE, 'guide.py')).read()
     check("'--ask', answers, self.card]" in src, 'the start screen child gets the card dir')
+    # the unit sets its wall clock during an install (16 years in one step, car log 2026-12-09)
+    check(src.index('x15_common.steady_time()') < src.index('import x15_guide as XG'),
+          'guide.py asks for the steady clock before x15_guide binds clock=time.time')
+    out = subprocess.Popen([sys.executable, '-c', """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+real, off, up = time.time, [0.0], [70.0]
+time.time = lambda: real() + off[0]
+import x15_common as C
+C.kuptime = lambda: up[0]
+print(C.steady_time())
+import x15_guide
+a, w = time.time(), time.strftime('%Y')
+off[0] = 5e8; b = time.time()
+off[0] = -5e8; up[0] += 2; c = time.time()
+print(b == a, c == a + 2, a > 1e9, time.strftime('%Y') == w, C.steady_time())
+""", os.path.join(REPO, 'sdk', 'python', 'g80guide')], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).communicate()[0]
+    check(out.decode().split() == ['True'] * 5 + ['False'], 'steady_time: waits do not follow the wall clock, dates do',
+          out.decode())
     import shutil
     shutil.rmtree(tmp, True)
 

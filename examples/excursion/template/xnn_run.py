@@ -378,6 +378,8 @@ def finish(cards, saved, logdir=None):
 
 
 def main(argv):
+    import x15_common
+    x15_common.steady_time()          # before x15_ask: the unit sets its clock while cards run
     if len(argv) == 2 and argv[0] == 'survey':
         return survey(argv[1])
     if len(argv) == 3 and argv[0] == 'run':

@@ -346,7 +346,8 @@ answer_popup() {   # <ok|cancel> <popup count before> [wait s]: wait for a NEW u
 insert() {   # <dir> [ok]: insert the card; answer UISM's popup with Cancel (default) or OK (run it via UISM)
     local p0; p0=$(popup_shows)
     "$emu" sd eject >/dev/null 2>&1; sleep 3; "$emu" sd insert "$1" >/dev/null 2>&1
-    if [ "${2:-}" = ok ]; then answer_popup ok "$p0" 20 || { echo "       no update popup after the insert"; return 1; }
+    # OK: ends as soon as the popup is there; a busy host makes log.log lag by minutes (2026-12-22)
+    if [ "${2:-}" = ok ]; then answer_popup ok "$p0" 120 || { echo "       no update popup after the insert"; return 1; }
     else answer_popup cancel "$p0" 15 || true; fi
     gx '[ -d /navi/g80apps ] && echo Y' | grep -q Y || return 1
     return 0
@@ -438,6 +439,8 @@ else
 fi
 boot "$CARD" || { echo "boot failed"; exit 1; }
 gx 'pidof UIStateManagerDaemon' | grep -q '[0-9]' && ok "UISM running" || { bad "UISM never started"; exit 1; }
+# on a busy host log.log runs minutes behind (2026-12-22: written 4 min after the event): look for up to 5 min
+for _ in $(seq 60); do boot_log | grep -q 'Register XMDATA' && break; sleep 5; done
 boot_log | grep -q 'Register XMDATA' && ok "factory app 25 registered at boot" || bad "no Register XMDATA this boot" "$(boot_log)"
 factory_same && ok "the seven target files are factory" || { bad "targets are not factory (revert the overlay)" "$(gx "sha256sum $TARGETS")"; exit 1; }
 # an unpatched DIS: the snapshot may hold /usr_data/g80 from an older run (the old restore card leaves it in
@@ -625,8 +628,8 @@ for S in $SCEN; do
             gx "tail -n +$((${c0:-0} + 1)) /navi/Documents/carplay/carplay.log" | grep -q "hud clear asked" \
                 && ok "Clear navi arrow reached the engine (carplay.log)" || bad "engine did not log the clear" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log')"
             # launcher 1.7.0 + CarPlay 1.2.0: three toggles (app.json menu_items, "stay": true) under Clear navi arrow:
-            # Bad cable guard (row 3), Auto-start on plug, Prewarm at boot; Stop CarPlay is row 6. A toggle keeps
-            # the menu open, flips the setting (saved to Documents/carplay/config.txt) and relabels its row.
+            # Bad cable guard is row 3; Stop CarPlay is always the last row (the focus stops there, however many
+            # items CarPlay adds; the menu scrolls since launcher 1.9.0). A toggle keeps the menu open, flips the setting (saved to Documents/carplay/config.txt) and relabels its row.
             l0=$(llog_lines); c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_menu; sleep 2; jog 3; sleep 1
             key ccp_push; sleep 3; shot E4_carplay_menu_toggle
             llog_since "$l0" | grep -q "menu carplay: item ride-out" && ! llog_since "$l0" | grep -q "menu carplay: back (item)" \
@@ -641,7 +644,7 @@ for S in $SCEN; do
                 && gx "grep -q '^RIDE_OUT=1' /navi/Documents/carplay/config.txt && echo Y" | grep -q Y \
                 && ok "pushed again: RIDE_OUT=1, saved (back as it was)" || bad "second toggle" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log; cat /navi/Documents/carplay/config.txt')"
             key ccp_menu; sleep 2
-            l0=$(llog_lines); key ccp_menu; sleep 2; jog 6; sleep 1; shot E4_carplay_menu_stop; key ccp_push; sleep 6
+            l0=$(llog_lines); key ccp_menu; sleep 2; jog 14; sleep 1; shot E4_carplay_menu_stop; key ccp_push; sleep 6
             llog_since "$l0" | grep -q "menu carplay: close" && ok "Stop CarPlay closes it" \
                 || bad "Stop CarPlay" "$(llog_since "$l0" | tail -5)"
             for i in 1 2 3; do gx "kill -0 $cpid 2>/dev/null && echo Y" | grep -q Y || break; sleep 3; done
