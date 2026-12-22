@@ -46,12 +46,15 @@ enum { MENU_ACT_PIN = 0, MENU_ACT_RESUME, MENU_ACT_MINIMIZE, MENU_ACT_CLOSE, MEN
 #define MENU_ROW_G     12
 #define MENU_PAD_B     36
 #define MENU_PAD_X     40
+#define MENU_VIS       7        /* rows shown at once; a longer menu scrolls (launcher 1.9.0) */
+#define MENU_DRAG_PX   20       /* a finger that moved this far scrolls instead of picking */
 
 #define MAX_ROWS (4 + L_MAX_MEDIA + L_MAX_SVC + L_MAX_PROBLEMS)
 enum { R_INFO, R_WARN, R_ACTION };
 static struct { char text[L_PROBLEM_LEN + 8]; int kind; } rows[MAX_ROWS];
 static int nrows;
 static int ptr_pressed = -1000;   /* target under a held finger (pressed look) */
+static int drag_y, drag_top, dragging;   /* a finger on a menu that scrolls: where it began, the first row then */
 
 int ui_tile_count(void) { return G.napps + 1; }
 
@@ -110,6 +113,28 @@ static int open_menu_items(const char **labels, int *acts, int max)
     return n;
 }
 
+static int menu_vis(int n) { return n > MENU_VIS ? MENU_VIS : n; }
+
+/* menu_scroll_to: the first row shown, kept in range. */
+static void menu_scroll_to(int n, int top)
+{
+    int max = n - menu_vis(n);
+    if (top > max) top = max;
+    if (top < 0) top = 0;
+    if (top != G.app_menu_top) { G.app_menu_top = top; request_redraw(); }
+}
+
+/* menu_focus_to: move the focus; the rows follow it. */
+static void menu_focus_to(int n, int f)
+{
+    if (f > n - 1) f = n - 1;
+    if (f < 0) f = 0;
+    if (f != G.app_menu_focus) { G.app_menu_focus = f; request_redraw(); }
+    if (f < G.app_menu_top) menu_scroll_to(n, f);
+    else if (f >= G.app_menu_top + menu_vis(n)) menu_scroll_to(n, f - menu_vis(n) + 1);
+}
+
+/* The box and its rows: n = the rows shown (menu_vis), i = the place on the screen. */
 static void app_menu_metrics(int n, double *hdr, double *row_h, double *gap, double *pad_b, double *font)
 {
     if (n <= 4) {
@@ -239,7 +264,7 @@ void ui_set_screen(int scr)
         G.confirm = 0;
     }
     if (scr != SCR_GRID) G.app_menu = 0;
-    if (scr == SCR_MENU && G.screen != SCR_MENU) G.app_menu_focus = 0;
+    if (scr == SCR_MENU && G.screen != SCR_MENU) G.app_menu_focus = G.app_menu_top = 0;
     if (G.screen != scr) trace("screen %s", names[scr]);
     G.screen = scr;
     ptr_pressed = -1000;
@@ -487,8 +512,9 @@ static void draw_confirm(cairo_t *cr)
 
 static void draw_menu_box(cairo_t *cr, const char *title, const char **labels, int n)
 {
-    int i;
+    int i, all = n;
     double bx, by, bw, bh, hdr, row_h, gap, pad_b, font;
+    n = menu_vis(all);
     app_menu_metrics(n, &hdr, &row_h, &gap, &pad_b, &font);
     app_menu_box(n, &bx, &by, &bw, &bh);
     cairo_rectangle(cr, 0, L_HDR_H, L_W, L_H - L_HDR_H);
@@ -508,11 +534,31 @@ static void draw_menu_box(cairo_t *cr, const char *title, const char **labels, i
         app_menu_row_rect(n, i, &rx, &ry, &rw, &rh);
         memset(&b, 0, sizeof b);
         b.x = rx; b.y = ry; b.w = rw; b.h = rh;
-        b.label = labels[i];
-        b.focused = i == G.app_menu_focus;
-        b.pressed = ptr_pressed == T_MENU_ITEM + i;
+        b.label = labels[G.app_menu_top + i];
+        b.focused = G.app_menu_top + i == G.app_menu_focus;
+        b.pressed = ptr_pressed == T_MENU_ITEM + G.app_menu_top + i;
         g80_button_draw(cr, &b, font);
     }
+    if (all > n) {   /* scroll bar: how much there is, and where this is */
+        double sx = bx + bw - 23, sy = by + hdr, sh = n * row_h + (n - 1) * gap;
+        g80_round_rect(cr, sx, sy, 8, sh, 4);
+        g80_set_color(cr, G80_COL_PANEL);
+        cairo_fill(cr);
+        g80_round_rect(cr, sx, sy + sh * G.app_menu_top / all, 8, sh * n / all, 4);
+        g80_set_color(cr, G80_COL_TEXT2);
+        cairo_fill(cr);
+    }
+}
+
+/* menu_rows: the rows of the menu on the screen now, 0 = none. */
+static int menu_rows(void)
+{
+    const char *labels[MENU_MAX];
+    int acts[MENU_MAX], idx;
+    if (G.screen == SCR_MENU) return open_menu_items(labels, acts, MENU_MAX);
+    if (G.screen == SCR_GRID && G.app_menu && (idx = app_menu_index()) >= 0)
+        return app_menu_items(&G.apps[idx], labels, acts, MENU_MAX);
+    return 0;
 }
 
 static void draw_app_menu(cairo_t *cr)
@@ -698,21 +744,10 @@ void ui_key(const keyev *k)
     if (k->status != G80_PRESS) return;
     if (G.screen == SCR_OFF) { if (k->key == G80_KEY_BACK) shell_send("back"); return; }
     if (G.screen == SCR_MENU) {
-        const char *labels[MENU_MAX];
-        int acts[MENU_MAX], nitems = open_menu_items(labels, acts, MENU_MAX), f;
         switch (k->key) {
-        case G80_KEY_JOG:
-            f = G.app_menu_focus + k->n;
-            if (f < 0) f = 0;
-            if (f >= nitems) f = nitems - 1;
-            if (f != G.app_menu_focus) { G.app_menu_focus = f; request_redraw(); }
-            break;
-        case G80_KEY_UP:
-            if (G.app_menu_focus > 0) { G.app_menu_focus--; request_redraw(); }
-            break;
-        case G80_KEY_DOWN:
-            if (G.app_menu_focus + 1 < nitems) { G.app_menu_focus++; request_redraw(); }
-            break;
+        case G80_KEY_JOG: menu_focus_to(menu_rows(), G.app_menu_focus + k->n); break;
+        case G80_KEY_UP: menu_focus_to(menu_rows(), G.app_menu_focus - 1); break;
+        case G80_KEY_DOWN: menu_focus_to(menu_rows(), G.app_menu_focus + 1); break;
         case G80_KEY_PUSH:
         case G80_KEY_TUNE_PUSH:
             open_menu_activate(G.app_menu_focus);
@@ -751,25 +786,11 @@ void ui_key(const keyev *k)
     }
     if (G.screen != SCR_GRID) return;
     if (G.app_menu) {
-        int idx = app_menu_index(), nitems;
-        const char *labels[MENU_MAX];
-        int acts[MENU_MAX];
-        if (idx < 0) { app_menu_close(); return; }
-        nitems = app_menu_items(&G.apps[idx], labels, acts, MENU_MAX);
+        if (app_menu_index() < 0) { app_menu_close(); return; }
         switch (k->key) {
-        case G80_KEY_JOG: {
-            int f = G.app_menu_focus + k->n;
-            if (f < 0) f = 0;
-            if (f >= nitems) f = nitems - 1;
-            if (f != G.app_menu_focus) { G.app_menu_focus = f; request_redraw(); }
-            break;
-        }
-        case G80_KEY_UP:
-            if (G.app_menu_focus > 0) { G.app_menu_focus--; request_redraw(); }
-            break;
-        case G80_KEY_DOWN:
-            if (G.app_menu_focus + 1 < nitems) { G.app_menu_focus++; request_redraw(); }
-            break;
+        case G80_KEY_JOG: menu_focus_to(menu_rows(), G.app_menu_focus + k->n); break;
+        case G80_KEY_UP: menu_focus_to(menu_rows(), G.app_menu_focus - 1); break;
+        case G80_KEY_DOWN: menu_focus_to(menu_rows(), G.app_menu_focus + 1); break;
         case G80_KEY_PUSH:
         case G80_KEY_TUNE_PUSH:
             app_menu_activate(G.app_menu_focus);
@@ -794,7 +815,7 @@ void ui_key(const keyev *k)
     case G80_KEY_MENU:
         if (G.focus >= 0 && G.focus < G.napps && !media_pending()) {
             G.app_menu = 1;
-            G.app_menu_focus = 0;
+            G.app_menu_focus = G.app_menu_top = 0;
             snprintf(G.app_menu_id, sizeof G.app_menu_id, "%s", G.apps[G.focus].id);
             ptr_pressed = -1000;
             trace("menu %s", G.app_menu_id);
@@ -806,38 +827,36 @@ void ui_key(const keyev *k)
     }
 }
 
+/* menu_drag: a finger moves on a menu that scrolls: the rows go with it, and it picks nothing any more. */
+static void menu_drag(int y)
+{
+    double hdr, row_h, gap, pad_b, font;
+    int n = menu_rows(), d = y - drag_y, f;
+    if (!dragging && d > -MENU_DRAG_PX && d < MENU_DRAG_PX) return;
+    if (!dragging) { dragging = 1; G.ptr_target = -1000; ptr_pressed = -1000; request_redraw(); }
+    app_menu_metrics(menu_vis(n), &hdr, &row_h, &gap, &pad_b, &font);
+    menu_scroll_to(n, drag_top - (int)lround(d / (row_h + gap)));
+    f = G.app_menu_focus;                    /* the focus stays on the screen: the jog goes on from here */
+    if (f < G.app_menu_top) f = G.app_menu_top;
+    if (f >= G.app_menu_top + menu_vis(n)) f = G.app_menu_top + menu_vis(n) - 1;
+    if (f != G.app_menu_focus) { G.app_menu_focus = f; request_redraw(); }
+}
+
 /* hit: the target under (x, y) on the current screen, or -1000. */
 static int hit(int x, int y)
 {
     int i, n, page;
     if (x >= 8 && x < 104 && y >= 8 && y < 85) return T_BACKBTN;
-    if (G.screen == SCR_MENU) {
-        const char *labels[MENU_MAX];
-        int acts[MENU_MAX], nitems = open_menu_items(labels, acts, MENU_MAX);
+    if (G.screen == SCR_MENU || (G.screen == SCR_GRID && G.app_menu)) {
+        int vis = menu_vis(menu_rows());
         double bx, by, bw, bh;
-        for (i = 0; i < nitems; i++) {
+        if (G.screen == SCR_GRID && vis == 0) return -1000;
+        for (i = 0; i < vis; i++) {
             double rx, ry, rw, rh;
-            app_menu_row_rect(nitems, i, &rx, &ry, &rw, &rh);
-            if (x >= rx && x < rx + rw && y >= ry && y < ry + rh) return T_MENU_ITEM + i;
+            app_menu_row_rect(vis, i, &rx, &ry, &rw, &rh);
+            if (x >= rx && x < rx + rw && y >= ry && y < ry + rh) return T_MENU_ITEM + G.app_menu_top + i;
         }
-        app_menu_box(nitems, &bx, &by, &bw, &bh);
-        if (x >= bx && x < bx + bw && y >= by && y < by + bh) return -1000;
-        if (y >= L_HDR_H) return T_MENU_DISMISS;
-        return -1000;
-    }
-    if (G.screen == SCR_GRID && G.app_menu) {
-        int idx = app_menu_index(), nitems;
-        const char *labels[MENU_MAX];
-        int acts[MENU_MAX];
-        double bx, by, bw, bh;
-        if (idx < 0) return -1000;
-        nitems = app_menu_items(&G.apps[idx], labels, acts, MENU_MAX);
-        for (i = 0; i < nitems; i++) {
-            double rx, ry, rw, rh;
-            app_menu_row_rect(nitems, i, &rx, &ry, &rw, &rh);
-            if (x >= rx && x < rx + rw && y >= ry && y < ry + rh) return T_MENU_ITEM + i;
-        }
-        app_menu_box(nitems, &bx, &by, &bw, &bh);
+        app_menu_box(vis, &bx, &by, &bw, &bh);
         if (x >= bx && x < bx + bw && y >= by && y < by + bh) return -1000;
         if (y >= L_HDR_H) return T_MENU_DISMISS;
         return -1000;
@@ -900,15 +919,21 @@ void ui_pointer(int kind, int x, int y)
     int t = hit(x, y);
     if (G.screen == SCR_APP && t != T_BACKBTN && kind == WEV_DOWN) { ptr_pressed = -1000; return; }
     if (kind == WEV_DOWN) {
+        drag_y = t == T_MENU_DISMISS || t == T_BACKBTN || menu_rows() <= MENU_VIS ? -1 : y;
+        drag_top = G.app_menu_top;
+        dragging = 0;
         G.ptr_target = t;
         G.ptr_down = 1;
         ptr_pressed = t;
         request_redraw();
     } else if (kind == WEV_MOVE) {
+        if (G.ptr_down && drag_y >= 0 && menu_rows() > MENU_VIS) menu_drag(y);
+        if (dragging) return;
         if (G.ptr_down && t != ptr_pressed) { ptr_pressed = t == G.ptr_target ? t : -1000; request_redraw(); }
     } else if (kind == WEV_UP) {
         int was = G.ptr_down ? G.ptr_target : -1000;
         G.ptr_down = 0;
+        dragging = 0;
         ptr_pressed = -1000;
         request_redraw();
         if (was != -1000 && t == was) activate(t);

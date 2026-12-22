@@ -79,6 +79,35 @@ static int num_int(const g80j *v, double lo, double hi, long *out)
     return 1;
 }
 
+/* menu_list: one list of the app's own menu items, appended to what m has. -1 with why. */
+static int menu_list(manifest *m, const g80j *v, const char *key, char *why, size_t whylen)
+{
+#define BAD(...) do { snprintf(why, whylen, __VA_ARGS__); return -1; } while (0)
+    size_t nitems, k;
+    int j;
+    if (g80j_kind(v) != G80J_ARR) BAD("%s must be an array", key);
+    nitems = g80j_len(v);
+    if (nitems < 1 || nitems + (size_t)m->menu_n > M_MAX_MENU) BAD("%s must have 1-%d items", key, M_MAX_MENU - m->menu_n);
+    for (k = 0; k < nitems; k++) {
+        const g80j *it = g80j_at(v, k), *sv;
+        const char *mid = g80j_gets(it, "id", NULL), *ml = g80j_gets(it, "label", NULL);
+        if (g80j_kind(it) != G80J_OBJ || !mid || !id_valid(mid) || strlen(mid) >= sizeof m->menu_ids[0])
+            BAD("%s[%zu] must have an id like an app id", key, k);
+        if (!ml || !*ml || utf8_chars(ml) > 30 || strlen(ml) >= sizeof m->menu_labels[0] || !line_valid(ml))
+            BAD("%s[%zu] label must be 1-30 characters", key, k);
+        for (j = 0; j < m->menu_n; j++)
+            if (!strcmp(m->menu_ids[j], mid)) BAD("%s[%zu] duplicate id %s", key, k, mid);
+        sv = g80j_get(it, "stay");
+        if (sv && g80j_kind(sv) != G80J_BOOL) BAD("%s[%zu] stay must be true or false", key, k);
+        strcpy(m->menu_ids[m->menu_n], mid);
+        strcpy(m->menu_labels[m->menu_n], ml);
+        m->menu_stay[m->menu_n] = sv ? g80j_bool(sv, 0) : 0;
+        m->menu_n++;
+    }
+    return 0;
+#undef BAD
+}
+
 #define FAIL(...) do { snprintf(why, whylen, __VA_ARGS__); goto fail; } while (0)
 
 int manifest_parse(const char *dir, const char *folder, const char *text, size_t len, manifest *m,
@@ -176,33 +205,15 @@ int manifest_parse(const char *dir, const char *folder, const char *text, size_t
         m->menu_n = 1;
     }
 
-    /* "menu_items" (launcher 1.7.0, spec 30 §5.2): array of 1..M_MAX_MENU {"id","label","stay"?}.
-     * When present alongside "menu_item" (kept for older launchers), "menu_items" wins. */
-    v = g80j_get(root, "menu_items");
-    if (v) {
-        size_t nitems, k;
-        if (g80j_kind(v) != G80J_ARR) FAIL("menu_items must be an array");
-        nitems = g80j_len(v);
-        if (nitems < 1 || nitems > M_MAX_MENU) FAIL("menu_items must have 1-%d items", M_MAX_MENU);
+    /* "menu_items" (launcher 1.7.0, spec 30 §5.2): array of {"id","label","stay"?}. When present alongside
+     * "menu_item" (kept for older launchers), "menu_items" wins. "menu_more" (1.9.0): more of the same, after
+     * them; launchers before 1.9.0 take at most 6 in "menu_items" and do not know "menu_more". */
+    if (g80j_get(root, "menu_items")) {
         m->menu_n = 0;
-        for (k = 0; k < nitems; k++) {
-            const g80j *it = g80j_at(v, k), *sv;
-            const char *mid = g80j_gets(it, "id", NULL), *ml = g80j_gets(it, "label", NULL);
-            size_t j;
-            if (g80j_kind(it) != G80J_OBJ || !mid || !id_valid(mid) || strlen(mid) >= sizeof m->menu_ids[0])
-                FAIL("menu_items[%zu] must have an id like an app id", k);
-            if (!ml || !*ml || utf8_chars(ml) > 30 || strlen(ml) >= sizeof m->menu_labels[0] || !line_valid(ml))
-                FAIL("menu_items[%zu] label must be 1-30 characters", k);
-            for (j = 0; j < (size_t)m->menu_n; j++)
-                if (!strcmp(m->menu_ids[j], mid)) FAIL("menu_items[%zu] duplicate id %s", k, mid);
-            sv = g80j_get(it, "stay");
-            if (sv && g80j_kind(sv) != G80J_BOOL) FAIL("menu_items[%zu] stay must be true or false", k);
-            strcpy(m->menu_ids[m->menu_n], mid);
-            strcpy(m->menu_labels[m->menu_n], ml);
-            m->menu_stay[m->menu_n] = sv ? g80j_bool(sv, 0) : 0;
-            m->menu_n++;
-        }
+        if (menu_list(m, g80j_get(root, "menu_items"), "menu_items", why, whylen) != 0) goto fail;
     }
+    if (g80j_get(root, "menu_more") && menu_list(m, g80j_get(root, "menu_more"), "menu_more", why, whylen) != 0)
+        goto fail;
 
     /* "service": {"exec": "bin/<x>"} (launcher 1.6.0, spec 30 §10): a companion process started at boot.
      * Same rules as exec; other members of the object are ignored (as unknown top-level keys are). */

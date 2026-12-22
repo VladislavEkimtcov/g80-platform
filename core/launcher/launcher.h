@@ -20,7 +20,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.8.0"
+#define L_VERSION      "1.9.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -104,7 +104,7 @@ int  lang_valid(const char *s);
 /* ---------------------------------------------------------------- manifests (manifest.c) */
 #define M_MAX_ARGS 16
 #define M_MAX_ENV  16
-#define M_MAX_MENU 6
+#define M_MAX_MENU 16
 typedef struct manifest {
     char id[33];
     char name[41];
@@ -118,7 +118,7 @@ typedef struct manifest {
     int pinned;
     int fullscreen;                  /* app.json "fullscreen": the whole 1280x720, no header; MENU = launcher menu */
     char close_label[124];           /* app.json "close_label": the menu's close item ("" = "Close <name>") */
-    int menu_n;                      /* app.json "menu_items" (or single "menu_item"): 0..M_MAX_MENU */
+    int menu_n;                      /* app.json "menu_items" (or single "menu_item") + "menu_more": 0..M_MAX_MENU */
     char menu_ids[M_MAX_MENU][33];
     char menu_labels[M_MAX_MENU][124];
     int menu_stay[M_MAX_MENU];       /* 1 = keep the menu open after picking (e.g. a toggle) */
@@ -340,6 +340,7 @@ typedef struct lstate {
     int set_focus, set_scroll;
     int confirm, confirm_focus;      /* turn-off dialog; focus 0 = Turn off, 1 = Cancel */
     int app_menu, app_menu_focus;    /* app action menu on SCR_GRID */
+    int app_menu_top;                /* first row shown of a menu longer than MENU_VIS (ui.c) */
     char app_menu_id[33];
     int ptr_target, ptr_down;        /* touch target at DOWN (ui.c) */
 

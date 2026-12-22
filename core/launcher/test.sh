@@ -977,7 +977,7 @@ mkapp "$ROOT" badmdup X 1 ',"menu_items":[{"id":"a","label":"One"},{"id":"a","la
 mkapp "$ROOT" badmstay X 1 ',"menu_items":[{"id":"a","label":"One","stay":"yes"}]'
 mkapp "$ROOT" badmempty X 1 ',"menu_items":[]'
 run_case fullscreen_menu_items 0 "expect-trace problem badmdup: menu_items[1] duplicate id a
-expect-trace problem badmempty: menu_items must have 1-6 items
+expect-trace problem badmempty: menu_items must have 1-16 items
 expect-trace problem badmstay: menu_items[0] stay must be true or false
 key push press
 await ready
@@ -1003,6 +1003,61 @@ key push press
 expect-trace appmenu-pick Stop Alpha
 expect-trace close aa menu"
 check_ok fullscreen_menu_items "app got both ride-out clicks" sh -c "test \"\$(grep -c '^menu ride-out\$' '$W/fullscreen_menu_items/app-aa/recv.txt')\" -eq 2"
+
+# a menu longer than the screen scrolls (launcher 1.9.0): 7 rows at a time, by jog and by finger. "menu_more" holds
+# what launchers before 1.9.0 would refuse in "menu_items" (more than 6)
+six='{"id":"i1","label":"One"},{"id":"i2","label":"Two"},{"id":"i3","label":"Three"},{"id":"i4","label":"Four","stay":true},{"id":"i5","label":"Five"},{"id":"i6","label":"Six"}'
+ROOT="$W/rfull5"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"close_label":"Stop Alpha","menu_items":['"$six"'],"menu_more":[{"id":"i7","label":"Seven","stay":true},{"id":"i8","label":"Eight","stay":true}],"env":{"TAPP_MODE":"park"}'
+mkapp "$ROOT" badmore X 1 ',"menu_items":['"$six"'],"menu_more":[{"id":"i3","label":"x"}]'
+mkapp "$ROOT" badmany X 1 ',"menu_items":['"$six"'],"menu_more":[{"id":"b1","label":"x"},{"id":"b2","label":"x"},{"id":"b3","label":"x"},{"id":"b4","label":"x"},{"id":"b5","label":"x"},{"id":"b6","label":"x"},{"id":"b7","label":"x"},{"id":"b8","label":"x"},{"id":"b9","label":"x"},{"id":"ba","label":"x"},{"id":"bb","label":"x"}]'
+run_case fullscreen_menu_scroll 0 "expect-trace problem badmany: menu_more must have 1-10 items
+expect-trace problem badmore: menu_more[0] duplicate id i3
+key push press
+await ready
+key menu press
+expect-state menutop=0
+shot scroll_top
+key jog press 6
+expect-state menutop=0
+key jog press 1
+expect-state menufocus=7
+expect-state menutop=1
+key jog press 20
+expect-state menufocus=10
+expect-state menutop=4
+shot scroll_end
+key jog press -2
+key push press
+expect-trace appmenu-item aa i7
+expect-state menutop=4
+expect-state screen=menu
+key jog press -20
+expect-state menutop=0
+expect-state menufocus=0
+down 640 600
+move 640 590
+move 640 380
+expect-state menutop=3
+expect-state menufocus=3
+up 640 380
+expect-state screen=menu
+expect-state menutop=3
+shot scroll_drag
+down 640 400
+move 640 700
+up 640 700
+expect-state menutop=0
+expect-state menufocus=3
+expect-state screen=menu
+key jog press 7
+expect-state menutop=4
+tap 640 600
+expect-trace appmenu-pick Eight
+expect-state screen=menu
+key push press
+expect-trace appmenu-pick Stop Alpha
+expect-trace close aa menu"
+check_ok fullscreen_menu_scroll "a finger that scrolled picked nothing" sh -c "test \"\$(grep -c '^menu i' '$W/fullscreen_menu_scroll/app-aa/recv.txt')\" -eq 2"
 
 ROOT="$W/rfull2"; mkapp "$ROOT" aa Alpha 1 ',"fullscreen":true'
 run_case fullscreen_not_resident 0 "key push press

@@ -514,6 +514,8 @@ static void state_value(const char *k, char *out, size_t n)
     else if (!strcmp(k, "stopped")) snprintf(out, n, "%d", G.app.active && G.app.stopped);
     else if (!strcmp(k, "parked")) snprintf(out, n, "%d", G.app.active && G.app.parked);
     else if (!strcmp(k, "appmenu")) snprintf(out, n, "%d", G.app.active && G.app.menu);
+    else if (!strcmp(k, "menutop")) snprintf(out, n, "%d", G.app_menu_top);
+    else if (!strcmp(k, "menufocus")) snprintf(out, n, "%d", G.app_menu_focus);
     else if (!strncmp(k, "title:", 6)) snprintf(out, n, "%s", app_title_get(k + 6));
     else if (!strcmp(k, "apps")) snprintf(out, n, "%d", G.napps);
     else if (!strcmp(k, "problems")) snprintf(out, n, "%d", G.prob.n);
