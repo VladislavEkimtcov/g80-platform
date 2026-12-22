@@ -66,7 +66,8 @@ def cards_dir(tmp):
 
 def env(**kw):
     e = dict(os.environ)
-    e.update({'XNN_NO_OSD': '1'})
+    # DISPLAY empty: on a Mac with XQuartz the survey's xwininfo would connect to launchd's socket and start XQuartz
+    e.update({'XNN_NO_OSD': '1', 'DISPLAY': ''})
     e.update(kw)
     return e
 
@@ -116,6 +117,8 @@ def t_survey(tmp):
     check('survey no version.txt = no version', f2.get('unit_versions') == '-', f2.get('unit_versions'))
     for f in ('unit.txt', 'python.txt', 'storage.txt', 'input.txt', 'display.txt', 'tools.txt', 'processes.txt'):
         check('survey wrote %s' % f, os.path.getsize(os.path.join(out, f)) > 0)
+    check('survey under test reaches no X display',
+          'DISPLAY=' in open(os.path.join(out, 'display.txt')).read().splitlines())
 
 
 def run_card(tmp, name, **kw):
