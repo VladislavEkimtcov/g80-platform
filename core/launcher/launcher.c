@@ -213,6 +213,11 @@ static void begin_quit(const char *why)
 static void dispatch_key(const keyev *k)
 {
     if (G.quitting) return;
+    if (G.popup) { popup_key(k); return; }
+    /* after a pop-up: the release of a key that was pressed on it (or of the BACK the car took to close it)
+     * is not the app's */
+    if (k->status == G80_PRESS) G.key_swallow = 0;
+    else if (G.key_swallow) return;
     if (G.app.active && G.screen == SCR_APP) host_key(k);
     else ui_key(k);
 }
@@ -264,6 +269,10 @@ static void on_shell_line(void *ud, const char *line)
             host_close("power off", 0, 1000, 2000);
         }
         break;
+    case SH_POPUP: if (!G.quitting) popup_begin((unsigned)m.n, (int)m.words); break;
+    case SH_POPUP_DATA: popup_data((unsigned)m.n, m.data); break;
+    case SH_POPUP_SHOW: if (!G.quitting) popup_show((unsigned)m.n); break;
+    case SH_POPUP_HIDE: popup_hide("the car"); break;
     case SH_PING:
         snprintf(out, sizeof out, "pong %lu", m.n);
         shell_send(out);
@@ -409,6 +418,8 @@ static uint64_t timers(uint64_t now)
 {
     uint64_t next = host_timers(now), t = ui_timers(now);
     if (t < next) next = t;
+    t = popup_timers(now);
+    if (t < next) next = t;
     t = svc_timers(now);
     if (t < next) next = t;
     if (!G.quitting) { t = media_timers(now); if (t < next) next = t; }
@@ -514,6 +525,7 @@ static void state_value(const char *k, char *out, size_t n)
     else if (!strcmp(k, "stopped")) snprintf(out, n, "%d", G.app.active && G.app.stopped);
     else if (!strcmp(k, "parked")) snprintf(out, n, "%d", G.app.active && G.app.parked);
     else if (!strcmp(k, "appmenu")) snprintf(out, n, "%d", G.app.active && G.app.menu);
+    else if (!strcmp(k, "popup")) snprintf(out, n, "%d", G.popup);
     else if (!strcmp(k, "menutop")) snprintf(out, n, "%d", G.app_menu_top);
     else if (!strcmp(k, "menufocus")) snprintf(out, n, "%d", G.app_menu_focus);
     else if (!strncmp(k, "title:", 6)) snprintf(out, n, "%s", app_title_get(k + 6));

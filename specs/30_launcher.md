@@ -135,6 +135,10 @@ On shell `quit`: close the open app (quit → kill after 2 s), save settings, ex
 Logging: `g80_log_open(NULL, "launcher", 1 MB)`; log opens, closes, crashes (exit status/signal), refusals.
 Answer the shell's `ping` with `pong`.
 
+**The window exists before the app starts** (launcher 1.9.2): the launcher waits for the X server (`XSync`) after it
+made the app's window. Up to 1.9.1 it only flushed, and on a busy unit a quick app (Durak) asked for the window first:
+`G80_WID ...: no such window`, exit 1, "Durak stopped". Emulator under load: 1.9.1 lost 5 of 8 starts, 1.9.2 none of 9.
+
 ### 5.1 Park (launcher 1.2.0, 2026-12-01; for CarPlay, spec 80 §5)
 
 A `resident` app may answer BACK with `back-handled` and then send `park`: the launcher unmaps its window,
@@ -184,6 +188,29 @@ Jog / tilts up-down move the focus, push activates. While the menu shows, shell 
 (the app already has `bg`; `fg` comes with Back) and `want-fg` from the app does not leave the menu. The app
 exiting or the card being pulled closes it as usual (grid). A launcher older than 1.4.0 ignores both keys: the
 app runs at 1280x627 under the header and gets MENU itself.
+
+### 5.3 The car's pop-ups (launcher 1.9.2, 2026-12-22)
+
+The shell passes on the pop-ups UISM sends to the app in front (spec 10 §3.1). The launcher draws each one over
+whatever is on the screen (`expect-state popup=1`; `screen` does not change), where and how the factory apps do: the
+box 1062 px wide in the middle, text left, up to 4 buttons on the right (two buttons: OK at 1038,290 and Cancel at
+1038,424, the factory's places), first button focused. A longer text makes the box higher, then the text smaller.
+
+* **The open app** is hidden as under its app menu (§5.2: window unmapped, `bg`, SIGSTOP unless resident) so that no
+  video overlay stays in front, and comes back after it (map, SIGCONT, `fg`). A key held in the app is canceled
+  first (`key <name> cancel`), and the release of a key pressed on the pop-up never reaches the app. An app that is
+  parked or under its menu stays so; one that starts or asks for the front meanwhile waits behind the pop-up.
+* **Input**: all of it goes to the pop-up. Jog and tilts move the focus (greyed-out buttons are skipped), push or a
+  tap picks. For the first 400 ms nothing can be picked: a press that was meant for the app must not start an update.
+  A tap beside it closes it only when the car says so (priority 0). MENU does nothing. BACK is the car's own (it
+  closes the pop-up); a BACK that does reach the launcher closes it with button 0.
+* **Time**: the pop-up's own timeout answers 1 and closes it. A message without buttons goes after 3 s.
+* The same pop-up again with a new text (a countdown) replaces it in place; the focus stays.
+* Types the factory does not draw (4) are not drawn. Incomplete or damaged `popup-data` shows nothing.
+* Plain OK / Cancel buttons have no text of their own: OK, Cancel / Annuler / Cancelar / Отмена.
+
+Not as in the factory: a long list does not scroll (it gets smaller, then ends with "…"), and the picture of type 11
+is not shown (its text and buttons are).
 
 ## 6. Settings state
 

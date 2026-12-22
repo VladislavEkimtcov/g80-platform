@@ -7,6 +7,7 @@
  *   host.c        spawning, the g80app/1 conversation, closing, reaping
  *   svc.c         services: an app's companion process started at boot, g80svc/1 (spec 30 §10)
  *   ui.c          drawing and input on the launcher's own screens
+ *   popup.c       the car's own pop-ups, drawn over whatever is open (spec 30 §5.3)
  *   launcher.c    main, the poll loop, timers, modes, the headless script
  */
 #ifndef G80_LAUNCHER_H
@@ -20,7 +21,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.9.1"
+#define L_VERSION      "1.9.2"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -80,7 +81,8 @@ const char *key_status_name(int status);
 /* Shell messages (spec 10 §7, S->L). */
 #define EVT_POWER_NORMAL_OFF 801L     /* UISM broadcasts, passed on by the shell (DHAVN_AppFramework_Def.h) */
 #define EVT_POWER_LOGIC_OFF  3211L
-typedef enum { SH_INVALID = 0, SH_HELLO, SH_WID, SH_FG, SH_BG, SH_KEY, SH_LANG, SH_PARKED, SH_EV, SH_PING, SH_QUIT } sh_kind;
+typedef enum { SH_INVALID = 0, SH_HELLO, SH_WID, SH_FG, SH_BG, SH_KEY, SH_LANG, SH_PARKED, SH_EV, SH_PING, SH_QUIT,
+               SH_POPUP, SH_POPUP_DATA, SH_POPUP_SHOW, SH_POPUP_HIDE } sh_kind;
 typedef struct sh_msg {
     sh_kind kind;
     unsigned long wid;               /* HELLO, WID */
@@ -89,7 +91,9 @@ typedef struct sh_msg {
     int parked;                      /* PARKED: 1 = in P, 0 = not in P, -1 = unknown */
     int fg;                          /* HELLO: -1 if absent */
     keyev key;                       /* KEY */
-    unsigned long n;                 /* PING */
+    unsigned long n;                 /* PING; POPUP*: the pop-up's number */
+    long words;                      /* POPUP: how many int32 words follow */
+    const char *data;                /* POPUP_DATA: the words (points into the line) */
     long ev;                         /* EV: the event id */
 } sh_msg;
 /* Parse one S->L line; returns the kind (SH_INVALID for anything malformed or unknown). */
@@ -163,6 +167,8 @@ typedef struct hosted {
     int mapped, ready, stopped, bg_sent;
     int parked;                      /* resident app hidden behind the grid, still running (spec 30 §5.1) */
     int menu;                        /* fullscreen app hidden under the launcher's app menu (spec 30 §5.2) */
+    int pop;                         /* hidden under one of the car's pop-ups (spec 30 §5.3) */
+    int held;                        /* key pressed in the app and not released yet (G80_KEY_NONE = none) */
     char menu_labels[M_MAX_MENU][124]; /* live labels (from m->menu_labels; updated by "menu-label") */
     uint64_t t_open;                 /* when spawned */
     uint64_t t_stop;                 /* SIGSTOP deadline after bg (0 = none) */
@@ -208,6 +214,9 @@ void host_menu_back(const char *why);
 void host_menu_minimize(void);
 void host_menu_close(void);
 void host_menu_item(int slot);
+/* The car's pop-up (popup.c) opens / closes over the open app: hide it as under the app menu, bring it back. */
+void host_pop_hide(void);
+void host_pop_show(void);
 /* Forward a key to the open app (BACK starts the 150 ms answer wait). */
 void host_key(const keyev *k);
 /* Lifecycle from the shell. */
@@ -315,7 +324,20 @@ void ui_focus_id(const char *id);            /* focus the tile with this id ("" 
 const char *ui_focused_id(void);
 void ui_icons_reload(void);
 void ui_icons_free(void);
+void ui_pointer_drop(void);                  /* forget a finger that is down (something came over the screen) */
 uint64_t ui_timers(uint64_t now);            /* toast expiry, clock minute; returns next deadline */
+
+/* ---------------------------------------------------------------- the car's pop-ups (popup.c, spec 30 §5.3) */
+/* The shell's lines "popup", "popup-data", "popup-show"; popup_hide = "popup-hide" and every other end. */
+void popup_begin(unsigned seq, int words);
+void popup_data(unsigned seq, const char *words);
+void popup_show(unsigned seq);
+void popup_hide(const char *why);
+/* While G.popup is set all input goes here and it is drawn over the screen. */
+void popup_draw(cairo_t *cr);
+void popup_key(const keyev *k);
+void popup_pointer(int kind, int x, int y);
+uint64_t popup_timers(uint64_t now);
 
 /* ---------------------------------------------------------------- launcher.c */
 typedef struct lstate {
@@ -336,6 +358,8 @@ typedef struct lstate {
     char title_id[L_MAX_APPS][33];
     char title_txt[L_MAX_APPS][61];
 
+    int popup;                       /* one of the car's pop-ups is up, over `screen` (popup.c) */
+    int key_swallow;                 /* a pop-up was up: drop key releases until the next press */
     int screen, focus;               /* focus = tile index on the grid */
     int set_focus, set_scroll;
     int confirm, confirm_focus;      /* turn-off dialog; focus 0 = Turn off, 1 = Cancel */

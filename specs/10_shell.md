@@ -78,10 +78,46 @@ int32) only when `len >= 24`.
 | keys (table in `00_common.md`) | if launcher ready: forward `key …`. Else: `back` + `press` → send `EVT_KEY_SOFT_BACK` `(60, 25, 0, -1, empty)` on display 1 (M0: this is how factory apps leave; UISM answers with BG) |
 | 8 `EVT_LANGUAGE_CHANGED` | map languageId @20, send `lang <code>` |
 | 510 `EVT_REQUEST_APP_EXIT` | send `quit`; after 2 s (timer) SIGKILL the launcher's process group; then `exit(0)` |
+| 9 `EVT_SHOW_POPUP`, 10 `EVT_HIDE_POPUP` (shell 1.2.0) | the car's own pop-ups: §3.1 |
 | anything else targeted at 25 | forward `ev <id> <src> <cmd> <hex of payload, max 256 bytes>` |
 | broadcasts (tgt 1024) | do not forward (spam: 9109, 9114, 504, …), log at most one line per id per minute |
 | broadcasts 801 `EVT_POWER_STATE_NORMAL_OFF`, 3211 `EVT_POWER_STATE_LOGIC_OFF` (ACC off) | the only broadcasts forwarded, as `ev <id> <src> <cmd> -`: the launcher closes its app so the card is read-only again before the power goes (docs/37 M8; launchers before 1.3.2 ignore the line) |
 | broadcasts 600 `EVT_DRS_SHOW`, 601 `EVT_DRS_HIDE` (Park interlock, shell 1.1.0) | update the shell's Park state (`600` -> `0`, `601` -> `1`) and send `parked <0|1>` to the launcher |
+
+### 3.1 The car's pop-ups (shell 1.2.0, launcher 1.9.2, 2026-12-22)
+
+UISM draws none of its pop-ups ("update?", Navigation unavailable, low battery, Bluelink call ...): it sends each
+one to the app in front, which draws it and answers. Before 1.2.0 they were lost while Apps was in front.
+
+`EVT_SHOW_POPUP` = `(9, 1, 25, -1, POPUP_SHOW_T)`, 9,620 bytes, all fields int32 LE, texts `wchar_t[]` = UTF-32LE,
+already in the car's language. The installed firmware's struct is one field longer than its source header:
+
+| Offset | Field |
+|---|---|
+| 0 | type: 0 none, 1 message box, 2 and 5 text, 3 custom text, 4 progress (the factory plugin does not draw it), 6 list, 7 toast, 8 SiriusXM alert, 9 navigation text, 10 text + checkbox, 11 text + image, 12 animated toast |
+| 4 | union, 9,584 bytes (below, offsets from its own start) |
+| 9596 | timeout in ms, 0 = none |
+| 9600 | ignoreautoclose (byte): an answer or the timeout does not close it |
+| 9608, 9612 | popup_type (which pop-up it is, e.g. 41 = "update?", 26 = Navigation unavailable), responsesource: both go back in the answer |
+| 9616 | priority: 0 = a touch beside it closes it. Not in structs of 9,616 bytes |
+
+Union: types 2, 5, 9, 10, 11: title[65] 0, text[513] 0x104, button count 0x908 (≤ 4), button types 0x90c, button
+texts [4][65] 0x91c; type 10 also checkbox text[65] 0xd2c, checked 0xe40. Types 7, 12: text 0. Type 1: text 4.
+Type 6: title 0, items[2052] 0x104 (split by `|`), buttons 0x2114 / 0x2118 / 0x2128. Type 3: title 0, line count
+0x104, lines of 2,064 bytes from 0x108, buttons 0x2148 / 0x214c / 0x215c. Type 8: head 0, text 0x104, date 0x908,
+button texts 0xa14, 0xb18. Button types: 0 OK, 1 Cancel, 2 icon, 3 text, 4 text greyed out.
+
+Answer: `EVT_POPUP_RESPONSE` `(128, 25, 1, 0, 28 bytes)` = type, button, -1, value, popup_type, responsesource, 0.
+Button: 0 none, 1 timeout, 2 ... 5 = the first ... fourth button, 9 = touch beside it; value = the checkbox. When a
+pop-up with another popup_type comes while one is up: first `(128, 25, 1, cmd 1, 28 bytes)`, all 0 but popup_type
+and responsesource of the old one. Both forms are byte for byte what the factory Home app sends (captured in the
+emulator); a pop-up that is never answered keeps UISM from showing the same one again ("SAME POPUP").
+
+The shell keeps the raw struct (it reads only type, ignoreautoclose, popup_type, responsesource) and passes it to
+the launcher, which reads and draws it (spec 30 §5.3); a launcher that starts late or again gets it after `ready`.
+It ends: by an answer; by event 10 (`popup-hide`; UISM closes it itself on BACK, and on HOME before its BG); by BG
+with it still up (answer button 0, `bg` before `popup-hide`); by FG, type 0, or the name lost (no answer).
+An answer with an old number is dropped. The texts are never logged.
 
 Sending to UISM: method call `ReceiveEvent((iiiiay) ev, int32 display)` to `com.lge.car.afw.app1`
 `/event`, `dbus_message_set_no_reply(TRUE)`. Payload `ay` built with `DBUS_TYPE_ARRAY` of `DBUS_TYPE_BYTE`
@@ -142,12 +178,17 @@ a longer line is discarded up to the next `\n` and logged)
 | S→L | `lang <code>` | language changed |
 | S→L | `parked <0|1|?>` | vehicle Park state (shell 1.1.0): `1` = in P, `0` = not in P, `?` = unknown. Sent on launcher `ready` and on change from MICOM `LgeDBus_AskSysLastStatus` (byte 2 bit `0x08`, async after `Registered`), `LgeDBus_EventCarIFStatus` (mode 3), or UISH `EVT_DRS_SHOW` (600) / `EVT_DRS_HIDE` (601) |
 | S→L | `ev <id> <src> <cmd> <hex>` | other UISM events for app 25 |
+| S→L | `popup <seq> <words>` | one of the car's pop-ups follows (§3.1): number, count of int32 words (shell 1.2.0) |
+| S→L | `popup-data <seq> <w> <w> …` | its next words in hex, `z<N>` = N words 0; as many lines as needed |
+| S→L | `popup-show <seq>` | complete: show it (instead of the one that is up, if any) |
+| S→L | `popup-hide` | take it away, no answer |
 | S→L | `ping <n>` | liveness, answer `pong <n>` within 30 s |
 | S→L | `quit` | save and exit within 2 s |
 | L→S | `ready` | launcher window exists; until then keys are handled by the shell |
 | L→S | `drawn` | first frame after `fg` is on screen (shell sends `EVT_RESPONSE_FG`) |
 | L→S | `back` | leave Apps: shell sends `EVT_KEY_SOFT_BACK` to UISM |
 | L→S | `want-fg` | shell sends event 136 `(136, 25, 1, -1, 20 zero bytes)` (M0 d: UISM then sends FG) |
+| L→S | `popup-answer <seq> <button> <value>` | the person's choice (§3.1): button 0-9, value 0/1 |
 | L→S | `pong <n>` | liveness |
 | L→S | `log <text>` | one line into the shell log |
 | L→S | `off` | the user turned Apps off in the launcher (it wrote `/usr_data/g80/disabled` itself): shell sends `quit`, shows the `off` bitmap |
@@ -185,6 +226,8 @@ a longer line is discarded up to the next `\n` and logged)
 9. malformed input: short payloads (no keyStatus), unknown key ids, 10 KB line, unknown launcher lines,
    `drawn` without FG — no crash, no response duplicates.
 10. key mapping table: every id in `00_common.md` → expected line, encoder N from the command field.
+11. pop-ups: the words of a captured one, the captured answers byte for byte, replaced, closed by the car, BG, FG,
+   late launcher, ignoreautoclose, short / long / garbage structs, bad and stale answers.
 Also a host check of the kill-switch path logic (pure function `kill_switch_decide(exists_fn)`).
 Build the tests with `hcc` (ASan/UBSan). `test.sh` also runs `build.sh` and fails if the NEEDED check fails.
 

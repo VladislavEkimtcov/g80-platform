@@ -2,7 +2,7 @@
 # End-to-end test of the Apps cartridge in the emulator (spec 70 section 8; spec 60 section 7 for the
 # installer parts). Unattended; never touches instance 3.
 #
-#   tests/emulator_e2e.sh [--fast] [--keep] [--revert <snapshot>] [E1 ... E10]
+#   tests/emulator_e2e.sh [--fast] [--keep] [--revert <snapshot>] [E1 ... E11]
 #
 # The parity gate of the repo split (T1.6): every program and card here is built only from the new
 # repos: this platform (./build.sh, g80card pack-core) and the app repos beside it ($G80_APPS_DIR,
@@ -28,6 +28,9 @@
 #       open again, `sd eject` mid-game -> Durak killed, launcher alive, "Apps card removed", Settings
 #       reachable; `sd insert` -> Durak back, its save still on the card
 #   E5  USB stick with g80apps/: its app listed, Documents/ on the stick; mount options recorded
+#   E11 the car's own pop-ups with Apps in front (system 1.9.2): an armed card goes in while the grid shows ->
+#       BACK (the car closes it), again -> Cancel answered as the factory apps do, again with a game open (from
+#       a stick) -> the game is hidden, then back, again -> OK: the car runs the card (canceled on its start screen)
 #   E7  kill the launcher 3 times -> disabled.auto, the shell still answers FG; after the next reboot (E6's):
 #       disabled.auto kept as .last only, launcher back
 #   E8  stock (card armed for stock): apps_off, card disarmed, g80cp_off stays; reboot with the card ->
@@ -47,7 +50,7 @@
 #              Use it with E3 E4 (the other scenarios build their own cards).
 #
 # Scenarios depend on each other (E3 installs what E4-E8 use); run them in the default order
-# E1 E2 E3 E4 E5 E7 E8 E6 E9 E10. Boots: E0, E3's own restart, E8's stock boot, E6, E9 (5; was 7). Checks
+# E1 E2 E3 E4 E5 E11 E7 E8 E6 E9 E10. Boots: E0, E3's own restart, E8's stock boot, E6, E9 (5; was 7). Checks
 # left pending without an E6 get a reboot of their own before the next other scenario or at the end.
 # A boot that hits the emulator boot flake is rebooted within seconds (boot_state); perf.txt ends with the
 # boot count and the total time.
@@ -65,12 +68,12 @@ while [ $# -gt 0 ]; do
         --fast) FAST=1 ;; --keep) KEEP=1 ;;
         --revert) REVERT=$2; shift ;;
         --card-dir) CARD_DIR=$2; shift ;;
-        E[0-9]|E10) SCEN="$SCEN $1" ;;
+        E[0-9]|E10|E11) SCEN="$SCEN $1" ;;
         *) echo "unknown $1" >&2; exit 2 ;;
     esac
     shift
 done
-[ -n "$SCEN" ] || SCEN="E1 E2 E3 E4 E5 E7 E8 E6 E9 E10"   # E7, E8 before E6: one reboot serves all three
+[ -n "$SCEN" ] || SCEN="E1 E2 E3 E4 E5 E11 E7 E8 E6 E9 E10"   # E7, E8 before E6: one reboot serves all three
 WEB_PORT=$((8080 + G80_INSTANCE - 1))
 W="http://127.0.0.1:$WEB_PORT"
 RUNDIR=${G80_EMU_DIR:-$HOME/Downloads/NaU/g80_emu}/run; [ "$G80_INSTANCE" -gt 1 ] && RUNDIR=${RUNDIR}_$G80_INSTANCE
@@ -172,8 +175,14 @@ tile_index() {   # <app id>: its tile index in the launcher's last scan (the gri
 }
 # open_tile <tile name> [wait s]: on the grid, move the focus to that tile and push; sets OPEN_ID and
 # OPEN_PID. 1 (with the reason in OPEN_WHY) when the name is not on the grid or the launcher did not open it.
+popup_ok() {   # a card without maps makes the car say "Navigation is currently unavailable." (26); since system 1.9.2 it
+    # shows over Apps too and takes the keys: press its OK
+    # (the last pop-up line of any kind: 41 takes the place of 26 without a "closed" line for 26)
+    gx "grep -a ' popup [0-9]' /usr_data/g80/log/launcher.log | tail -1" | grep -q 'popup 26 shown' && { key ccp_push; sleep 1; }
+}
 open_tile() {
     local id idx l0 i n
+    popup_ok
     OPEN_ID=""; OPEN_PID=""; OPEN_WHY=""
     id=$(tile_id "$1"); [ -n "$id" ] || { OPEN_WHY="no app.json names '$1'"; return 1; }
     idx=$(tile_index "$id"); [ -n "$idx" ] || { OPEN_WHY="'$1' ($id) is not in the launcher's last scan"; return 1; }
@@ -257,6 +266,7 @@ if [ -n "$CARD_DIR" ]; then   # the install card from elsewhere (the desktop ins
     echo "  install card: $CARD_DIR ($(awk '$1=="state" || $1=="action" {printf "%s %s; ", $1, $2}' "$CARD_DIR/g80apps/.installer/STATE"))" | tee -a "$EV/sources.txt"
 fi
 CARD=$work/install.img
+cp -c "$CARD" "$work/armed.img" 2>/dev/null || cp "$CARD" "$work/armed.img"   # stays armed: E11 needs the update offer after E3 used $CARD
 FACT=$(awk '$1=="FACTORY" {print $3 "  " $2}' "$repo/core/install/known_versions.txt")
 TARGETS=$(awk '$1=="FACTORY" {print $2}' "$repo/core/install/known_versions.txt" | tr '\n' ' ')
 # img_sha <img>: sha256 of the three package files at the image's root, read on the Mac (mtools)
@@ -681,7 +691,7 @@ for S in $SCEN; do
         llog_since "$l0" | grep -q 'medium /navi is gone' && ok "launcher saw the card leave" || bad "launcher did not notice" "$(llog_since "$l0")"
         gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher alive" || bad "launcher died"
         shot E4_pulled
-        key ccp_push; sleep 3; shot E4_settings_nocard
+        popup_ok; key ccp_push; sleep 3; shot E4_settings_nocard
         key ccp_back; sleep 2
         l0=$(llog_lines)
         "$emu" sd insert "$CARD" >/dev/null 2>&1; sleep 15
@@ -709,6 +719,51 @@ for S in $SCEN; do
         shot E5_usb_app
         key ccp_back; sleep 2; key ccp_back; sleep 3
         "$emu" usb unplug >/dev/null 2>&1; sleep 5 ;;
+    E11)
+        # pop_in: the armed card goes in; wait for the "update?" pop-up (41) on the launcher's screen, not in log.log.
+        # Rarely (1 of about 50 inserts, 2026-12-22; cause not proven, before any answer of ours) UISM takes the card in but never reads its version file (no
+        # "ParseUpgradeXml" in log.log) and so offers nothing: then the card goes in once more. An offer UISM did make
+        # and that did not show is a failure at once.
+        pop_in() {
+            local i t u0
+            for t in 1 2; do
+                "$emu" sd eject >/dev/null 2>&1; sleep 3; l0=$(llog_lines); s0=$(shell_lines); u0=$(log_lines)
+                "$emu" sd insert "$work/armed.img" >/dev/null 2>&1
+                for i in $(seq 1 30); do llog_since "$l0" | grep -q 'popup 41 shown' && { sleep 2; return 0; }; sleep 1; done
+                gx "tail -n +$((u0 + 1)) /log_data/log/log.log | grep -a -c ParseUpgradeXml" | grep -q '^0' || return 1
+                echo "       NOTE UISM did not look at the card (no ParseUpgradeXml): inserting it again"
+                popup_ok
+            done
+            return 1
+        }
+        for i in 1 2 3; do gx 'pidof durak' | grep -q '[0-9]' || break; gx 'pkill -x durak' >/dev/null; sleep 3; done
+        s0=$(shell_lines); key ccp_home; sleep 3; tile_tap; sleep 1
+        shell_since "$s0" | grep -q 'FG response sent' || bad "Apps not in front" "$(shell_since "$s0")"
+        pop_in && ok "card in with Apps in front: the car's \"update?\" pop-up shows over the grid" || bad "no pop-up over Apps" "$(shell_since "$s0" | tail -8)"
+        shot E11_grid
+        key ccp_back; sleep 2
+        shell_since "$s0" | grep -q 'popup closed by the car' && llog_since "$l0" | grep -q 'popup 41 closed (the car)' && ! shell_since "$s0" | grep -q 'popup 41: answer' \
+            && ok "BACK: the car closes it" || bad "BACK on the pop-up" "$(shell_since "$s0" | tail -8)"
+        pop_in && ok "offered again after BACK" || bad "not offered again (UISM: SAME POPUP)" "$(shell_since "$s0" | tail -8)"
+        tap $POPUP_CANCEL_X $POPUP_CANCEL_Y; sleep 2
+        shell_since "$s0" | grep -q 'popup 41: answer 3' && llog_since "$l0" | grep -q 'popup 41 closed (picked)' && ok "Cancel answered (button 3)" || bad "Cancel" "$(shell_since "$s0" | tail -8)"
+        "$emu" usb plug "$work/usb.img" >/dev/null 2>&1; sleep 12
+        "$emu" sd eject >/dev/null 2>&1; sleep 5
+        open_tile "Durak USB" || bad "Durak USB tile" "$OPEN_WHY"
+        dp=$OPEN_PID
+        pop_in && ok "the pop-up shows over a game" || bad "no pop-up over the game" "$(shell_since "$s0" | tail -8)"
+        shot E11_game; sleep 1
+        [ -n "$dp" ] && gx "cut -d' ' -f3 /proc/$dp/stat" | grep -q T && ok "the game is stopped behind it" || bad "game not stopped" "$(gx "cat /proc/$dp/stat")"
+        jog 1; sleep 1; key ccp_push; sleep 2; shot E11_game_back
+        shell_since "$s0" | grep -q 'popup 41: answer 3' && ok "Cancel with the jog" || bad "jog Cancel" "$(shell_since "$s0" | tail -8)"
+        gx "cut -d' ' -f3 /proc/$dp/stat" | grep -q '[SRD]' && [ "$(gx 'pidof durak')" = "$dp" ] && ok "the same game goes on" || bad "game not back" "$(llog_since "$l0" | tail -8)"
+        # an install card, not a restore card: only that one has a start screen to cancel on (a restore card runs at once)
+        pop_in && tap $POPUP_OK_X $POPUP_OK_Y || bad "no pop-up for OK" "$(shell_since "$s0" | tail -8)"
+        T0=$(now); start_tap 1 && ok "OK: the car runs the card (its start screen is up; tapped Cancel)" || bad "OK did not run the card" "$(shell_since "$s0" | tail -8)"
+        launch_wait
+        armed_in_slot && gx 'pidof g80launcher' | grep -q '[0-9]' && ok "canceled there: card still armed, launcher alive" || bad "after the cancel" "$(card_state)"
+        "$emu" usb unplug >/dev/null 2>&1; sleep 3; gx 'pkill -x durak' >/dev/null
+        "$emu" sd eject >/dev/null 2>&1; sleep 3; "$emu" sd insert "$CARD" >/dev/null 2>&1; sleep 8 ;;
     E6)
         reboot_checks E6 ;;
     E7)

@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SHELL_VERSION "1.1.0"
+#define SHELL_VERSION "1.2.0"
 
 #define SHELL_APP_ID    25
 #define SHELL_UISM_ID   1
@@ -19,7 +19,10 @@
 #define EVT_REQUEST_FG        2
 #define EVT_RESPONSE_FG       3
 #define EVT_LANGUAGE_CHANGED  8
+#define EVT_SHOW_POPUP        9              /* the car's own pop-up: the app in front draws it (spec 10 §3.1) */
+#define EVT_HIDE_POPUP        10
 #define EVT_KEY_SOFT_BACK     60
+#define EVT_POPUP_RESPONSE    128            /* our answer to a pop-up */
 #define EVT_REQUEST_PRE_FG    129
 #define EVT_SOFT_XM_DATA      136
 #define EVT_REQUEST_APP_EXIT  510
@@ -49,6 +52,15 @@ enum { SH_L_NONE, SH_L_SPAWNED, SH_L_READY, SH_L_QUITTING };
 #define SHELL_FACTORY_APP    "/app/g80cp/backup/_app_bin_AppXMData"
 
 #define SHELL_LINE_MAX 4096
+
+/* POPUP_SHOW_T as the unit's UISM sends it: 2405 little-endian int32 (spec 10 §3.1). The shell reads only
+ * these; the launcher reads and draws the rest. */
+#define SH_POP_BYTES       9620
+#define SH_POP_MIN         9616              /* without the last field, "priority" (older firmware) */
+#define SH_POP_O_TYPE      0
+#define SH_POP_O_KEEP      9600              /* ignoreautoclose: an answer does not close it */
+#define SH_POP_O_POPTYPE   9608
+#define SH_POP_O_RESPSRC   9612
 
 typedef struct shell_actions {
     void *ctx;
@@ -103,6 +115,12 @@ typedef struct shell_core {
     int ping_missed;
     int64_t start_ms;
     int markers_done;
+    struct {
+        int up;             /* the car waits for an answer to this one */
+        unsigned seq;       /* its number towards the launcher */
+        int n;              /* bytes kept in raw */
+        uint8_t raw[SH_POP_BYTES];
+    } pop;
     struct { int id; int64_t ms; } bclog[32];
     int bclog_n;
 } shell_core;

@@ -5,7 +5,8 @@
  * StructureNotify and is mapped once (the shell maps/unmaps the toplevel on FG/BG; we never touch it).
  * Standalone mode: own 1280x720 toplevel at 0,0 with KeyPress for the dev keyboard mapping.
  * App windows: children of the launcher window, NO input selected (the app selects ButtonPress itself).
- * Drawing: back-buffer Pixmap + cairo_xlib_surface, then XCopyArea + XFlush (never XSync: no blocking). */
+ * Drawing: back-buffer Pixmap + cairo_xlib_surface, then XCopyArea + XFlush (never XSync: no blocking). The one XSync
+ * is in x_child_create: an app's window must exist before the app starts. */
 #include "launcher.h"
 #include "g80app.h"
 
@@ -155,7 +156,9 @@ static unsigned long x_child_create(win *w, int cx, int cy, int cw, int ch)
     c = XCreateWindow(x->dpy, x->win, cx, cy, (unsigned)cw, (unsigned)ch, 0, x->depth, InputOutput, x->visual,
                       CWBackPixel | CWBorderPixel | CWColormap, &swa);
     /* no XSelectInput here: the app is the only client that selects ButtonPress on it */
-    XFlush(x->dpy);
+    /* XSync, not XFlush: the app looks the window up over its own connection, and on a busy unit the server may serve
+     * that first ("no such window", the app exits 1 and the driver sees "<app> stopped"; 2026-12-22) */
+    XSync(x->dpy, False);
     return (unsigned long)c;
 }
 

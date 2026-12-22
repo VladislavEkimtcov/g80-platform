@@ -28,6 +28,12 @@ static void tr(const char *fmt, ...)
 static void f_send_uism(void *x, int id, int src, int tgt, int cmd, const uint8_t *p, int n, int d)
 {
     tr("uism %d %d %d %d len=%d d%d", id, src, tgt, cmd, n, d);
+    if (id == EVT_POPUP_RESPONSE) {
+        char h[80] = "";
+        int k;
+        for (k = 0; k < n && k < 32; k++) snprintf(h + 2 * k, 3, "%02x", p[k]);
+        tr("answer %s", h);
+    }
 }
 static int f_name(void *x) { tr("name"); return name_ok; }
 static void f_reg(void *x) { tr("registered"); }
@@ -619,10 +625,124 @@ static void t14_park(void)
     CHECK(C.parked == -1);
 }
 
+/* ---- the car's pop-ups */
+static uint8_t P[9700];
+static void p32(int o, int v) { P[o] = (uint8_t)v; P[o + 1] = (uint8_t)(v >> 8); P[o + 2] = (uint8_t)(v >> 16); P[o + 3] = (uint8_t)(v >> 24); }
+static void pw(int o, const char *s) { for (; *s; s++, o += 4) p32(o, *s); }
+/* The SD card offer (41) / "Navigation unavailable" (26) as captured: type 5, two buttons / one. */
+static void popup(int poptype, int nbtn, int keep)
+{
+    memset(P, 0, sizeof P);
+    p32(0, 5);
+    pw(4 + 0x104, "Hi A");
+    p32(4 + 0x908, nbtn);
+    p32(4 + 0x90c, 0); p32(4 + 0x910, 1);
+    p32(9600, keep);
+    p32(9608, poptype); p32(9612, 1); p32(9616, 1);
+}
+static void send_popup(int n) { shell_on_event(&C, 9, 1, 25, -1, P, n, 1, 0); }
+
+static void t15_popup(void)
+{
+    /* the launcher gets the words, runs of zeros folded; nothing goes to the car before an answer */
+    boot_ready();
+    popup(41, 2, 0);
+    send_popup(9620);
+    CHECK(count("lsend popup 1 2405\n") == 1);
+    CHECK(count("lsend popup-data 1 5 z65 48 69 20 41 z509 2 z1 1 z1820 29 1 1\n") == 1);
+    CHECK(count("lsend popup-show 1\n") == 1 && count("uism") == 0 && count("lsend ev") == 0);
+    /* Cancel: byte for byte what the factory Home app sent for it (2026-12-22) */
+    clr();
+    shell_on_launcher_line(&C, "popup-answer 1 3 0");
+    CHECK(count("uism 128 25 1 0 len=28 d1") == 1);
+    CHECK(count("answer 0500000003000000ffffffff00000000290000000100000000000000\n") == 1);
+    CHECK(count("lsend") == 0);
+    shell_on_launcher_line(&C, "popup-answer 1 3 0");          /* only one answer */
+    ev(1, 25, 0, -1);                                            /* and BG owes nothing */
+    CHECK(count("uism 128") == 1);
+
+    /* another pop-up replaces it: the captured "replaced" answer, then only the new number counts */
+    boot_ready();
+    popup(26, 1, 0); send_popup(9620);
+    popup(41, 2, 0); send_popup(9620);
+    CHECK(count("uism 128 25 1 1 len=28 d1") == 1);
+    CHECK(count("answer 000000000000000000000000000000001a0000000100000000000000\n") == 1);
+    CHECK(pos("uism 128") < pos("lsend popup 2"));
+    shell_on_launcher_line(&C, "popup-answer 1 2 0");
+    CHECK(count("uism 128") == 1);
+    /* the same one again (a countdown in its text): no answer, a new number */
+    send_popup(9620);
+    CHECK(count("uism 128") == 1 && count("lsend popup-show 3") == 1);
+
+    /* the car closes it (BACK, HOME): hidden, no answer */
+    clr();
+    ev(10, 25, 0, -1);
+    CHECK(count("lsend popup-hide") == 1 && count("uism") == 0);
+    ev(10, 25, 0, -1);
+    CHECK(count("lsend popup-hide") == 1);
+
+    /* BG with it up: button 0; the launcher hears "bg" first, so its app does not wake up in between */
+    popup(41, 2, 0); send_popup(9620);
+    clr();
+    ev(1, 25, 0, -1);
+    CHECK(count("answer 0500000000000000ffffffff00000000290000000100000000000000\n") == 1);
+    CHECK(pos("lsend bg") >= 0 && pos("lsend bg") < pos("lsend popup-hide"));
+
+    /* FG drops a stale one */
+    popup(41, 2, 0); send_popup(9620);
+    clr();
+    ev(2, 25, 0, -1);
+    CHECK(count("lsend popup-hide") == 1 && pos("lsend popup-hide") < pos("lsend fg") && count("uism 128") == 0);
+
+    /* ignoreautoclose: it stays after an answer */
+    popup(41, 2, 1); send_popup(9620);
+    clr();
+    shell_on_launcher_line(&C, "popup-answer 6 2 1");
+    shell_on_launcher_line(&C, "popup-answer 6 1 0");
+    CHECK(count("uism 128") == 2 && count("answer 0500000002000000ffffffff01000000") == 1);
+
+    /* a launcher that starts late or again gets it when it is ready */
+    clr();
+    shell_on_launcher_dead(&C, "exit 1");
+    CHECK(count("lsend popup") == 0);
+    adv(1000);
+    shell_on_launcher_line(&C, "ready");
+    CHECK(count("lsend popup-show 6") == 1 && pos("lsend parked") < pos("lsend popup 6"));
+    /* type 0 = none */
+    clr();
+    memset(P, 0, sizeof P); send_popup(9620);
+    CHECK(count("lsend popup-hide") == 1 && C.pop.up == 0);
+
+    /* odd sizes: too short is ignored, without "priority" and longer are fine; bad answers are dropped */
+    boot_ready();
+    popup(41, 2, 0);
+    send_popup(9615); send_popup(0);
+    CHECK(count("lsend popup") == 0 && C.pop.up == 0);
+    send_popup(9616);
+    CHECK(count("lsend popup 1 2404\n") == 1);
+    send_popup(9700);
+    CHECK(count("lsend popup 2 2405\n") == 1);
+    clr();
+    shell_on_launcher_line(&C, "popup-answer 2 10 0");
+    shell_on_launcher_line(&C, "popup-answer 2 2 2");
+    shell_on_launcher_line(&C, "popup-answer 2 2 0 x");
+    shell_on_launcher_line(&C, "popup-answer 2");
+    shell_on_launcher_line(&C, "popup-answer ");
+    CHECK(count("uism") == 0 && C.pop.up == 1);
+    /* full of garbage: all of it arrives, every line within the limit (f_lsend would cut nothing) */
+    memset(P, 0xff, sizeof P);
+    clr();
+    send_popup(9620);
+    CHECK(count("ffffffff") == 2405 && count("lsend popup-show 3") == 1);
+    /* not ours any more */
+    shell_on_name_lost(&C);
+    CHECK(C.pop.up == 0);
+}
+
 int main(void)
 {
     t1_boot(); t2_fg(); t3_bg_back(); t4_deaths(); t5_ping(); t6_marker(); t7_lang(); t8_exit();
-    t9_malformed(); t10_keys(); t11_name(); t12_killswitch(); t13_ready(); t14_park();
+    t9_malformed(); t10_keys(); t11_name(); t12_killswitch(); t13_ready(); t14_park(); t15_popup();
     if (fails) { fprintf(stderr, "test_core: %d FAILED\n", fails); return 1; }
     printf("test_core: all scenarios passed\n");
     return 0;

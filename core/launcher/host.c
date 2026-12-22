@@ -314,6 +314,7 @@ int host_spawn(const manifest *m)
     /* Apps is in the background (an open asked by a service, spec 30 §10, or a tap whose medium was ready
      * only after HOME): the app learns it at once, as after a shell bg; the shell's fg brings fg + SIGCONT */
     if (!G.fg) host_bg();
+    if (G.popup) host_pop_hide();   /* one of the car's pop-ups is up: the app starts behind it */
     request_redraw();
     return 0;
 }
@@ -370,6 +371,7 @@ static void host_close_impl(const char *why, int kill_now, unsigned term_ms, uns
     if (G.screen == SCR_APP || G.screen == SCR_MENU) ui_set_screen(SCR_GRID);   /* a parked app closes behind the grid/settings */
     a->parked = 0;
     a->menu = 0;
+    a->pop = 0;
     request_redraw();
 }
 
@@ -382,7 +384,7 @@ void host_close(const char *why, int kill_now, unsigned term_ms, unsigned kill_m
 static void map_app(void)
 {
     hosted *a = &G.app;
-    if (!a->active || a->mapped || !a->wid || a->parked || a->menu) return;
+    if (!a->active || a->mapped || !a->wid || a->parked || a->menu || a->pop) return;
     G.w->ops->child_map(G.w, a->wid);
     a->mapped = 1;
     trace("map %s", a->m.id);
@@ -394,6 +396,7 @@ void host_park(const char *why)
     hosted *a = &G.app;
     if (!a->active || a->parked) return;
     a->menu = 0;
+    a->pop = 0;
     if (!a->m.resident) {   /* only a resident app may stay alive out of sight: the others leave */
         g80_log("app %s: park refused (not resident)", a->m.id);
         host_close("park (not resident)", 0, 2000, 4000);
@@ -426,6 +429,7 @@ void host_unpark(const char *why)
         a->t_ping = now_ms() + T_PING_MS;
         app_send("fg");
     }
+    if (G.popup) host_pop_hide();
     request_redraw();
 }
 
@@ -470,6 +474,43 @@ void host_menu_minimize(void)
     g80_log("menu %s: minimize", a->m.id);
     trace("appmenu-minimize %s", a->m.id);
     host_park("menu");      /* a non-resident app is closed there */
+}
+
+/* host_pop_*: one of the car's pop-ups over the open app (spec 30 §5.3), hidden the same way. An app that is
+ * parked or under its menu is out of sight already and stays as it is. */
+void host_pop_hide(void)
+{
+    hosted *a = &G.app;
+    if (!a->active || a->parked || a->menu || a->pop) return;
+    if (a->held != G80_KEY_NONE) {   /* its release will not reach the app any more */
+        keyev k;
+        char line[64];
+        memset(&k, 0, sizeof k);
+        k.key = a->held;
+        k.status = G80_CANCEL;
+        a->held = G80_KEY_NONE;
+        format_key(&k, line, sizeof line);
+        app_send(line);
+    }
+    if (a->mapped && a->wid) { G.w->ops->child_unmap(G.w, a->wid); trace("unmap %s", a->m.id); }
+    a->mapped = 0;
+    a->back_wait = 0;
+    if (!a->bg_sent) {
+        app_send("bg");
+        a->bg_sent = 1;
+        if (!a->m.resident) a->t_stop = now_ms() + T_STOP_MS;
+    }
+    a->pop = 1;
+}
+
+void host_pop_show(void)
+{
+    hosted *a = &G.app;
+    if (!a->active || !a->pop) return;
+    a->pop = 0;
+    if (a->ready || now_ms() >= a->t_open + T_MAP_MS) map_app();
+    if (G.fg) host_fg();   /* in the background the shell's fg sends it later */
+    request_redraw();
 }
 
 static size_t utf8_len(const char *s)
@@ -571,7 +612,7 @@ void host_key(const keyev *k)
 {
     hosted *a = &G.app;
     char line[64];
-    if (!a->active || a->parked || a->menu) return;
+    if (!a->active || a->parked || a->menu || a->pop) return;
     if (a->m.fullscreen && k->key == G80_KEY_MENU) {   /* the launcher's app menu (spec 30 §5.2) */
         if (k->status == G80_PRESS) host_menu_open();
         return;
@@ -582,6 +623,8 @@ void host_key(const keyev *k)
         a->back_wait = 1;
         a->t_back = now_ms() + T_BACK_MS;
     }
+    if (k->status == G80_PRESS && !k->has_n) a->held = k->key;
+    else if (k->status == G80_RELEASE || k->status == G80_CANCEL) a->held = G80_KEY_NONE;
     format_key(k, line, sizeof line);
     app_send(line);
 }
@@ -589,7 +632,7 @@ void host_key(const keyev *k)
 void host_bg(void)
 {
     hosted *a = &G.app;
-    if (!a->active || a->parked || a->menu) return;   /* parked / under the menu: it already has "bg" */
+    if (!a->active || a->parked || a->menu || a->pop) return;   /* parked, under the menu or a pop-up: it already has "bg" */
     app_send("bg");
     a->bg_sent = 1;
     if (!a->m.resident) a->t_stop = now_ms() + T_STOP_MS;
@@ -598,7 +641,7 @@ void host_bg(void)
 void host_fg(void)
 {
     hosted *a = &G.app;
-    if (!a->active || a->parked || a->menu) return;   /* parked: until its tile; menu: until Back */
+    if (!a->active || a->parked || a->menu || a->pop) return;   /* parked: until its tile; menu: until Back; pop-up: until it closes */
     a->t_stop = 0;
     if (a->stopped) { sig_group(a->pid, SIGCONT, a->m.id); a->stopped = 0; }
     a->bg_sent = 0;

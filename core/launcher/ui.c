@@ -625,6 +625,7 @@ void ui_draw(cairo_t *cr)
                      "Apps is off. Restart the car.");
         break;
     }
+    if (G.popup) popup_draw(cr);
     draw_toast(cr);
 }
 
@@ -914,9 +915,18 @@ static void activate(int t)
     }
 }
 
+void ui_pointer_drop(void)
+{
+    G.ptr_down = 0;
+    dragging = 0;
+    ptr_pressed = -1000;
+}
+
 void ui_pointer(int kind, int x, int y)
 {
-    int t = hit(x, y);
+    int t;
+    if (G.popup) { popup_pointer(kind, x, y); return; }
+    t = hit(x, y);
     if (G.screen == SCR_APP && t != T_BACKBTN && kind == WEV_DOWN) { ptr_pressed = -1000; return; }
     if (kind == WEV_DOWN) {
         drag_y = t == T_MENU_DISMISS || t == T_BACKBTN || menu_rows() <= MENU_VIS ? -1 : y;

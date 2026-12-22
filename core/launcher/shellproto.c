@@ -235,6 +235,24 @@ sh_kind shell_parse(const char *line, sh_msg *m)
     }
     if (!strncmp(line, "ping ", 5))
         return m->kind = parse_ulong(line + 5, &m->n) ? SH_INVALID : SH_PING;
+    if (!strcmp(line, "popup-hide")) return m->kind = SH_POPUP_HIDE;
+    if (!strncmp(line, "popup", 5)) {   /* "popup <seq> <words>", "popup-data <seq> <words...>", "popup-show <seq>" */
+        const char *a = strchr(line, ' '), *rest = NULL;
+        char num[16];
+        size_t k;
+        if (!a) return m->kind = SH_INVALID;
+        k = strcspn(++a, " ");
+        if (k == 0 || k >= sizeof num) return m->kind = SH_INVALID;
+        memcpy(num, a, k);
+        num[k] = 0;
+        if (a[k]) rest = a + k + 1;
+        if (parse_ulong(num, &m->n) || m->n > 0xffffffffUL) return m->kind = SH_INVALID;
+        if (!strncmp(line, "popup-show ", 11)) return m->kind = rest ? SH_INVALID : SH_POPUP_SHOW;
+        if (!rest) return m->kind = SH_INVALID;
+        if (!strncmp(line, "popup-data ", 11)) { m->data = rest; return m->kind = SH_POPUP_DATA; }
+        if (!strncmp(line, "popup ", 6)) return m->kind = parse_int(rest, 0, 100000, &m->words) ? SH_INVALID : SH_POPUP;
+        return m->kind = SH_INVALID;
+    }
     if (!strncmp(line, "wid ", 4)) {
         if (parse_ulong(line + 4, &m->wid) || m->wid == 0 || m->wid > 0xffffffffUL) return m->kind = SH_INVALID;
         m->has_wid = 1;

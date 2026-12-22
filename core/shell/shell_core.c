@@ -309,6 +309,106 @@ void shell_on_park(shell_core *c, int parked)
     send_park(c);
 }
 
+/* ---- the car's pop-ups (spec 10 §3.1) ----------------------------------------------------------------- */
+
+/* Little-endian int32 of the pop-up at byte offset o (o is always inside SH_POP_MIN). */
+static int32_t pop_int(const shell_core *c, int o)
+{
+    const uint8_t *p = c->pop.raw + o;
+    return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+
+/* EVT_POPUP_RESPONSE: 7 x int32 = type, button, index, value, popup_type, responsesource, 0. cmd 0 = an
+ * answer, cmd 1 = "replaced by another pop-up" (all 0 but the last two), as the factory apps send them. */
+static void pop_respond(shell_core *c, int replaced, int btn, int value)
+{
+    int32_t v[7];
+    uint8_t b[28];
+    int k;
+    memset(v, 0, sizeof v);
+    if (!replaced) {
+        v[0] = pop_int(c, SH_POP_O_TYPE);
+        v[1] = btn;
+        v[2] = -1;
+        v[3] = value;
+    }
+    v[4] = pop_int(c, SH_POP_O_POPTYPE);
+    v[5] = pop_int(c, SH_POP_O_RESPSRC);
+    for (k = 0; k < 28; k++) b[k] = (uint8_t)((uint32_t)v[k / 4] >> (8 * (k % 4)));
+    c->a.send_uism(c->a.ctx, EVT_POPUP_RESPONSE, SHELL_APP_ID, SHELL_UISM_ID, replaced ? 1 : 0, b, 28, SHELL_DISPLAY);
+    clog(c, "popup %d: %s %d", (int)v[4], replaced ? "replaced, answer" : "answer", btn);
+}
+
+/* Hand the pop-up to a ready launcher: "popup <seq> <words>", its int32 words in hex as "popup-data" lines
+ * ("zN" = N zero words: most of it is empty), "popup-show <seq>". */
+static void pop_send(shell_core *c)
+{
+    char line[1024];
+    size_t head, len;
+    int k, n = c->pop.n / 4;
+    if (!c->pop.up || c->lstate != SH_L_READY) return;
+    lsend(c, "popup %u %d", c->pop.seq, n);
+    head = len = (size_t)snprintf(line, sizeof line, "popup-data %u", c->pop.seq);
+    for (k = 0; k < n && c->lstate == SH_L_READY;) {
+        uint32_t w = (uint32_t)pop_int(c, 4 * k);
+        int run = 0;
+        while (k + run < n && pop_int(c, 4 * (k + run)) == 0) run++;
+        if (run > 0) len += (size_t)snprintf(line + len, sizeof line - len, " z%d", run);
+        else len += (size_t)snprintf(line + len, sizeof line - len, " %x", (unsigned)w);
+        k += run > 0 ? run : 1;
+        if (k >= n || len > sizeof line - 16) {      /* a token is at most 9 bytes */
+            lsend(c, "%s", line);
+            len = head;
+        }
+    }
+    lsend(c, "popup-show %u", c->pop.seq);
+}
+
+static void on_popup(shell_core *c, const uint8_t *p, int n)
+{
+    int32_t old = pop_int(c, SH_POP_O_POPTYPE);
+    int was = c->pop.up;
+    if (n < SH_POP_MIN) {
+        clog(c, "popup of %d bytes ignored (want %d)", n, SH_POP_BYTES);
+        return;
+    }
+    if (was && old != (int32_t)((uint32_t)p[SH_POP_O_POPTYPE] | ((uint32_t)p[SH_POP_O_POPTYPE + 1] << 8) |
+                                ((uint32_t)p[SH_POP_O_POPTYPE + 2] << 16) | ((uint32_t)p[SH_POP_O_POPTYPE + 3] << 24)))
+        pop_respond(c, 1, 0, 0);
+    c->pop.n = (n > SH_POP_BYTES ? SH_POP_BYTES : n) & ~3;
+    memset(c->pop.raw, 0, sizeof c->pop.raw);
+    memcpy(c->pop.raw, p, (size_t)c->pop.n);
+    c->pop.seq++;
+    c->pop.up = pop_int(c, SH_POP_O_TYPE) != 0;      /* type 0 = "none": it only takes the old one away */
+    clog(c, "popup %d type %d%s", (int)pop_int(c, SH_POP_O_POPTYPE), (int)pop_int(c, SH_POP_O_TYPE),
+         launcher_alive(c) ? "" : " (no launcher to draw it)");
+    if (c->pop.up) pop_send(c);
+    else if (was) lsend(c, "popup-hide");
+}
+
+/* Take the pop-up away: the car closed it (10), or it no longer applies. */
+static void pop_drop(shell_core *c)
+{
+    if (!c->pop.up) return;
+    c->pop.up = 0;
+    if (c->lstate == SH_L_READY) lsend(c, "popup-hide");
+}
+
+/* "popup-answer <seq> <button> <value>" from the launcher. */
+static void on_popup_answer(shell_core *c, const char *arg)
+{
+    unsigned seq;
+    int btn, value, end = 0;
+    if (sscanf(arg, "%u %d %d%n", &seq, &btn, &value, &end) != 3 || arg[end] || btn < 0 || btn > 9 ||
+        value < 0 || value > 1) {
+        clog(c, "bad popup answer: %.60s", arg);
+        return;
+    }
+    if (!c->pop.up || seq != c->pop.seq) return;     /* the car took it back, or showed another one, first */
+    pop_respond(c, 0, btn, value);
+    if (!c->pop.raw[SH_POP_O_KEEP]) c->pop.up = 0;
+}
+
 /* ---- lifecycle --------------------------------------------------------------------------------------- */
 
 void shell_init(shell_core *c, const shell_actions *a, const char *lang, int off)
@@ -360,6 +460,7 @@ static void lose_name(shell_core *c, int retry)
     c->fg = 0;
     c->parked = -1;
     c->fg_pending = 0;
+    c->pop.up = 0;
     c->a.timer_set(c->a.ctx, SH_T_FGRESP, -1);
     c->a.timer_set(c->a.ctx, SH_T_PING, -1);
     c->a.timer_set(c->a.ctx, SH_T_RESTART, -1);
@@ -441,6 +542,7 @@ static void on_fg(shell_core *c)
     c->fg = 1;
     c->a.x_map(c->a.ctx);
     clog(c, "FG request");
+    pop_drop(c);                               /* as the factory apps: a pop-up does not outlive a FG */
     if (c->lstate == SH_L_READY) {
         lsend(c, "fg");
         if (c->lstate == SH_L_READY) {
@@ -466,6 +568,10 @@ static void on_bg(shell_core *c)
         clog(c, "pending FG response dropped (BG came first)");
     }
     lsend(c, "bg");
+    if (c->pop.up) {                           /* left without an answer: button 0, as the factory apps */
+        pop_respond(c, 0, 0, 0);
+        pop_drop(c);
+    }
 }
 
 static void on_key(shell_core *c, int id, int cmd, const uint8_t *p, int n, const char *name, int kind)
@@ -541,6 +647,8 @@ void shell_on_event(shell_core *c, int id, int src, int tgt, int cmd, const uint
     case EVT_REQUEST_FG: on_fg(c); return;
     case EVT_REQUEST_BG: on_bg(c); return;
     case EVT_REQUEST_PRE_FG: clog(c, "PRE_FG"); return;
+    case EVT_SHOW_POPUP: on_popup(c, p, n); return;
+    case EVT_HIDE_POPUP: clog(c, "popup closed by the car"); pop_drop(c); return;
     case EVT_REQUEST_APP_EXIT: do_exit(c, "EVT_REQUEST_APP_EXIT"); return;
     default: break;
     }
@@ -574,6 +682,9 @@ void shell_on_launcher_line(shell_core *c, const char *line)
         c->a.timer_set(c->a.ctx, SH_T_PING, PING_MS);
         clog(c, "launcher ready (%lld ms after spawn)", (long long)(now(c) - c->spawn_ms));
         send_park(c);
+        pop_send(c);                         /* one that came while there was no launcher */
+    } else if (strncmp(line, "popup-answer ", 13) == 0) {
+        on_popup_answer(c, line + 13);
     } else if (strcmp(line, "drawn") == 0) {
         if (c->fg_pending) respond_fg(c);
     } else if (strcmp(line, "back") == 0) {

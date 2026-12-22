@@ -1082,6 +1082,267 @@ expect-trace signal aa CONT
 expect-trace A> aa fg
 expect-state screen=app"
 
+# ------------------------------------------------------------------ the car's own pop-ups (spec 30 §5.3, launcher 1.9.2)
+# They come as raw words from the shell (testapps/popup_lines.py builds the same lines), go over whatever is
+# open, take all input, and leave everything below as it was.
+pop() { python3 "$L/testapps/popup_lines.py" "$@"; }
+P41="$(pop 1 5 41 'text=A new version is on the SD Card.\nUpdate now?' btn=0: btn=1:)"
+P26="$(pop 2 5 26 'text=Navigation is currently unavailable.\nPlease check the SD Card.' btn=0: priority=0)"
+ROOT="$W/rpop"; mkapp "$ROOT" aa Alpha 1; mkapp "$ROOT" bb Bravo 2 ',"resident":true,"fullscreen":true,"env":{"TAPP_MODE":"park,wantfgmenu"}'
+rm -rf "$ROOT/state"; run_case popup_grid 0 "key jog press 1
+expect-state focus=bb
+$P41
+expect-trace popup 41 type=5 buttons=2
+expect-state popup=1
+expect-state screen=grid
+shot pop41
+key push press
+expect-not popup-answer
+wait 500
+key menu press
+key jog press 1
+expect-state focus=bb
+key push press
+expect-trace popup-pick Cancel
+expect-sent popup-answer 1 3 0
+expect-state popup=0
+key push release
+expect-state focus=bb
+expect-state open=none
+mark
+$P26
+wait 500
+shot pop26
+tap 1038 360
+expect-sent popup-answer 2 2 0
+expect-state popup=0
+expect-state open=none"
+rm -rf "$ROOT/state"; run_case popup_touch 0 "$P41
+tap 1038 290
+expect-not popup-answer
+wait 500
+tap 640 700
+tap 400 360
+expect-not popup-answer
+down 1038 290
+up 1038 424
+expect-not popup-answer
+expect-state popup=1
+tap 1038 424
+expect-sent popup-answer 1 3 0
+$P26
+wait 500
+tap 640 700
+expect-sent popup-answer 2 9 0
+expect-state popup=0
+expect-state screen=grid"
+# over an app: hidden (bg, SIGSTOP), back to it afterwards (SIGCONT, fg); keys of the pop-up stay out of it
+rm -rf "$ROOT/state"; run_case popup_app 0 "key push press
+await ready
+expect-state mapped=1
+key left press
+mark
+$P41
+expect-trace A> aa key left cancel
+expect-trace unmap aa
+expect-trace A> aa bg
+expect-state mapped=0
+expect-state screen=app
+key left release
+wait 500
+expect-trace signal aa STOP
+shot pop_app
+key jog press -1
+key push press
+expect-trace popup-pick OK
+expect-trace S> popup-answer 1 2 0
+expect-trace map aa
+expect-trace signal aa CONT
+expect-trace A> aa fg
+expect-state mapped=1
+key push release
+expect-not A> aa key
+key push press
+expect-trace A> aa key push press
+key push release
+expect-trace A> aa key push release"
+# the car closes it (BACK: only the release comes; HOME: then bg)
+rm -rf "$ROOT/state"; run_case popup_car_closes 0 "key push press
+await ready
+$P41
+mark
+shell popup-hide
+expect-trace popup-closed the car
+expect-trace A> aa fg
+expect-not popup-answer
+key back release
+expect-not A> aa key
+expect-state screen=app
+$P41
+mark
+shell bg
+shell popup-hide
+expect-trace map aa
+expect-not A> aa fg
+wait 300
+expect-state stopped=1
+shell fg
+expect-trace signal aa CONT
+expect-trace A> aa fg
+expect-state popup=0
+expect-state mapped=1"
+# fullscreen app: over it, over its menu (the menu is still there after), while parked, and an app that wants
+# the front or starts while one is up stays behind it
+rm -rf "$ROOT/state"; run_case popup_fullscreen 0 "key jog press 1
+key push press
+await ready
+$P41
+wait 500
+expect-not signal bb STOP
+expect-state mapped=0
+tap 1038 424
+expect-state mapped=1
+key menu press
+expect-state screen=menu
+key jog press 1
+$P41
+wait 500
+tap 1038 424
+expect-state screen=menu
+expect-state menufocus=1
+expect-state mapped=0
+key push press
+expect-state parked=1
+mark
+$P41
+wait 500
+tap 1038 424
+expect-not A> bb
+expect-state parked=1
+expect-state screen=grid"
+rm -rf "$ROOT/state"; run_case popup_wantfg 0 "key jog press 1
+key push press
+await ready
+key back press
+await app park
+$P41
+shell lang ru
+await app want-fg
+expect-trace unpark bb want-fg
+expect-state screen=app
+expect-state mapped=0
+wait 500
+shot pop_ru
+key back press
+expect-sent popup-answer 1 0 0
+expect-state mapped=1
+expect-trace A> bb fg"
+rm -rf "$ROOT/state"; run_case popup_app_dies 0 "key push press
+await ready
+$P41
+shell ev 801 1 -1 -
+expect-state open=none
+expect-state popup=1
+wait 500
+tap 1038 424
+expect-state popup=0
+expect-state screen=grid"
+rm -rf "$ROOT/state"; run_case popup_replace_timeout 0 "$P26
+$(pop 3 2 50 'text=The next one' btn=3:Later 'btn=4:Not now' btn=3:Restart timeout=8000)
+expect-state popup=1
+wait 500
+shot pop3btn
+key jog press 1
+key push press
+expect-sent popup-answer 3 4 0
+$(pop 4 2 50 'text=Going in 9 s' btn=0: btn=1: timeout=8000)
+key jog press 1
+wait 5000
+$(pop 5 2 50 'text=Going in 4 s' btn=0: btn=1: timeout=8000)
+wait 7900
+expect-state popup=1
+wait 200
+expect-sent popup-answer 5 1 0
+expect-state popup=0"
+rm -rf "$ROOT/state"; run_case popup_kinds 0 "$(pop 1 7 60 'text=A short message' timeout=9000)
+shot pop_toast
+wait 2900
+expect-state popup=1
+wait 200
+expect-sent popup-answer 1 1 0
+expect-state popup=0
+$(pop 2 1 61 'text=Message box')
+expect-state popup=1
+shell popup-hide
+$(pop 3 3 62 title=Custom 'text=Line one\nLine two\nLine three' btn=0:)
+shot pop_custom
+$(pop 4 6 63 title=List 'text=First|Second|Third' btn=3:Close)
+wait 500
+shot pop_list
+$(pop 5 10 64 'text=Read this first.' btn=0: 'check=Do not show again' checked=0)
+wait 500
+key jog press 5
+key push press
+shot pop_check
+key jog press -5
+key push press
+expect-sent popup-answer 5 2 1
+$(pop 6 2 65 'text=Stays' btn=0: keep=1 timeout=1000)
+wait 5000
+key push press
+expect-sent popup-answer 6 2 0
+expect-state popup=1
+shell popup-hide
+$(pop 7 4 66 title=Progress)
+expect-state popup=0
+$(pop 8 5 67 "text=$(printf 'A long text with many words in it. %.0s' $(seq 14))" title=Long btn=0: btn=1:)
+wait 500
+shot pop_long"
+# damaged or incomplete lines never show anything, and never hurt
+rm -rf "$ROOT/state"; run_case popup_bad 0 "shell popup-show 1
+shell popup 1 5
+shell popup-data 1 z5
+shell popup-show 1
+shell popup 2 2405
+shell popup-data 2 5 z9999
+shell popup-show 2
+shell popup 3 2405
+shell popup-data 3 5 z65 48
+shell popup-show 3
+shell popup 4 2405
+shell popup-data 4 5 123456789
+shell popup-data 4 zz qq
+shell popup-data 4 z2404
+shell popup-show 4
+shell popup
+shell popup x y
+shell popup-data 5
+shell popup-answer 1 2 3
+expect-state popup=0
+shell popup 6 2405
+shell popup-data 6 $(python3 -c 'print(" ".join(["ffffffff"]*400))')
+shell popup-data 6 $(python3 -c 'print(" ".join(["ffffffff"]*400))')
+shell popup-data 6 z1605
+shell popup-show 6
+expect-state popup=0
+shell popup 7 2405
+shell popup-data 7 5 $(python3 -c 'print(" ".join(["41"]*400))')
+shell popup-data 7 $(python3 -c 'print(" ".join(["ffffff"]*400))')
+shell popup-data 7 $(python3 -c 'print(" ".join(["1f600"]*400))')
+shell popup-data 7 $(python3 -c 'print(" ".join(["7fffffff"]*400))')
+shell popup-data 7 z804
+shell popup-show 7
+expect-state popup=1
+shot pop_garbage
+wait 500
+key push press
+expect-trace S> popup-answer 7
+expect-state popup=0
+$(pop 8 5 41 'text=Old firmware' btn=0: words=2404)
+wait 500
+tap 640 700
+expect-state popup=1"
+
 # ------------------------------------------------------------------ app menu: pin / unpin (launcher 1.3.0)
 # MENU on a tile opens the app's menu; Pin writes "pinned":true into its app.json (making the read-only
 # card writable for the write, read-only again after) and the app sorts first.
