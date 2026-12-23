@@ -85,7 +85,7 @@ The key, the decryptor, and the decrypted images all stay on your machine. This 
 ## 3. Quick start
 
 ```bash
-cd ~/g80_retromod
+cd g80-platform                     # your clone of this repository
 emulator/g80emu build              # ~20 s; once (rebuild only when firmware/shim changes)
 emulator/g80emu new baseline       # disposable copy-on-write overlay
 emulator/g80emu run baseline       # headless; add --gui for a window
@@ -135,7 +135,7 @@ All commands: `emulator/g80emu help`.
 
 ### 4.1 The emulator shim (the only changes to factory files)
 
-> The full, current list of every OEM deviation (rootfs, data, boot, virtual hardware, simulator replies, overlay drift) is kept in [SHIMS.md](../SHIMS.md). The table below covers the original rootfs shim only.
+> The full, current list of every OEM deviation (rootfs, data, boot, virtual hardware, simulator replies, overlay drift) is kept in [SHIMS.md](../emulator/SHIMS.md). The table below covers the original rootfs shim only.
 
 Applied to `sda2` in `base.img` at build time and recorded in the guest at `/etc/g80emu-shim`:
 
@@ -144,6 +144,7 @@ Applied to `sda2` in `base.img` at build time and recorded in the guest at `/etc
 | `/etc/X11/xorg.conf.d/xorg.conf` | `Driver "emgd"` → `"vesa"` | QEMU has no Intel EMGD GPU. `BusID 0:2:0` is kept; QEMU's VGA is pinned to that slot. |
 | `/etc/inittab` | `+ S0:2345:respawn:/sbin/emu-console` | Root shell on ttyS0. The DHAVN kernel builds the 8250 UART as a module, so `emu-console` loads it first. |
 | `/sbin/emu-console`, `/sbin/emu-shell` | new | Serial console launcher (agetty with no login). |
+| `/sbin/g80-jogd`, `/sbin/g80-jogd-wait` + inittab `J0`, `Jw` | new | The jog dial and touch (QEMU has no MICOM input), and the wait that has the encoder ready before UISM looks for it (SHIMS R5, §8). |
 | `/etc/udev/rules.d/99-g80emu-micom.rules` | new | `ttyS1/2/3` → `/dev/ttyAM0/3/4` (peripheral UARTs) so `UIStateManagerDaemon` gets a valid fd instead of aborting (see §6). The file name is historical; these are not the MICOM link. |
 
 Rule: **never add repairs or workarounds for repairs to the shim.** It may only stand in for hardware that QEMU lacks. Anything else would make a test pass in the emulator and fail on the car.
@@ -176,7 +177,7 @@ Build: host `clang --target=i686-linux-gnu --sysroot=<rootfs>` compiles, the gue
 * AppCamera registers, then its process dies in a kernel oops (`__mutex_lock_common`, at 13.8 s) and stays a zombie. No camera decoder in QEMU.
 * AppBtPhone registers and is relaunched repeatedly; `BtUartController` traps each time. No BT UART.
 
-Limits of the stand-in are listed under R7 in [SHIMS.md](../SHIMS.md) (software speed, no EGL images, shader rewriting).
+Limits of the stand-in are listed under R7 in [SHIMS.md](../emulator/SHIMS.md) (software speed, no EGL images, shader rewriting).
 
 ### 4.5 A real iPhone on the emulated console USB port (2026-11-15)
 
@@ -347,6 +348,21 @@ On a boot where the logger survives, `messages` shows `syslogd 1.5.0: restart.` 
 Fix in the test bench: `g80emu wait` runs `g80emu logfix`, which restarts syslogd when it is dead (SHIMS 5.3). Run `g80emu logfix` by hand if you did not use `wait`.
 
 Do not trace a daemon in the foreground from `g80emu exec` (`strace -f syslogd`, `strace -f DHAVN_logrotate`): the command never returns, Ctrl-C does not reach it, and the serial shell is lost until the VM restarts. Put it in the background and kill `strace` afterwards.
+
+### The jog dial does nothing for a whole boot (found and fixed 2026-12-22)
+
+Symptom: touch works, but no jog step reaches any screen until the next restart. `log.log` has
+`CInputListener: Could not open input rotary device!` from MOSTManager, and `ls -l /proc/$(pidof UIStateManagerDaemon)/fd`
+shows no `/dev/input/event*`.
+
+Cause: `UIStateManagerDaemon` and `DHAVN_MOSTManager` open `/dev/input/micom/rotary_encoders` **once**, when they start.
+The emulator makes that device from a Python program (`g80-jogd`), which used to race the X session. On a slow boot it came
+at 6.5 s instead of 3 to 4 s and lost. The car cannot have this: its kernel driver makes the device.
+
+Fix: `g80-jogd-wait` holds runlevel 5 until the device is there, at most 15 s. Checked with `g80-jogd` delayed by 8 s: both
+programs still had the device open. **An overlay made before this date needs it once:** `g80emu run <name>`,
+`g80emu wait`, `g80emu fixup`, `g80emu stop`; then take again any snapshot that your tests revert to
+(`tests/emulator_e2e.sh` refuses an overlay without it).
 
 | Symptom | Fix |
 | :--- | :--- |

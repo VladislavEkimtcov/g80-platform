@@ -237,10 +237,13 @@ invent a new style. The person at the car has learned this one.
 | :-- | :-- |
 | Python 2.6.4: no set/dict comprehensions, no `with a, b`, no `'{}'.format` auto-numbering, no `argparse`, `OrderedDict`, `check_output` or `Popen(timeout=)` | `python3 sdk/python/g80guide/py26_lint.py <files>` on every on-car file (the builder runs it) |
 | A process blocks in D state (uninterruptible) and `wait` never returns | Never `wait` on anything that can hang. Poll with a deadline (`x15_common.run_cmd`), kill at the deadline, record "killed" |
-| glibc 2.15: `clock_gettime` is in `librt` | A native helper links `-lrt`, or uses `gettimeofday`. A test checks every undefined symbol against the unit's libraries. A native build that falls back silently to a slow path once hid a broken build: make the fallback loud |
+| glibc 2.15: `clock_gettime` is in `librt` | A native helper links `-lrt`, or makes the syscall (not `gettimeofday`: next row). A test checks every undefined symbol against the unit's libraries. A native build that falls back silently to a slow path once hid a broken build: make the fallback loud |
+| The wall clock jumps while programs run: the kernel sets it from MICOM every 30 s, once 16 years forward 64 s after a boot | No deadline in wall time. C: `clock_gettime(CLOCK_MONOTONIC)`. Python 2.6's `Condition.wait(timeout)`, `Event.wait` and `Queue.get(timeout)` use `time.time()` too: call `x15_common.steady_time()` first |
 | busybox `ps` truncates command lines | `pgrep -fl`, or read `/proc/<pid>/cmdline` |
 | `/` and `/navi` are read-only | Remount only the card, only while writing the report, then back. Never `/` on a read-only card |
 | FAT: no `:` in names, no modes, no symlinks | Stamp names `YYYYmmdd_HHMMSS`. A listing carries the modes when they matter |
+| `/navi` is made read-only by another program while you write (seen in the emulator, 2026-12-22) | Keep one file on it open for writing for as long as you need it: the kernel then refuses the read-only remount. Close it before your own |
+| A card pulled while a program holds it leaves a dead `/navi` mount: the next card is `mmcblk1`, and the update offer may not come (emulator) | Hold nothing open on the card longer than needed. The launcher clears it from 1.9.3 on; before that, a restart does |
 | The card is pulled mid-run | Report in `/log_data` first. Copy to the card at the end, verified, with `.saved`. The next run saves unsaved reports |
 | The person presses Update twice | One run at a time (pidfile + `kill -0`) |
 | A toolset copied half | `cmp` every file after the copy; a mismatch runs nothing |

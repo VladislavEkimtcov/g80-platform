@@ -331,7 +331,7 @@ raw devices:
 | CCP Home (82), Map, Media, Phone… | handled by UISM | nothing; UISM switches apps and sends us `EVT_REQUEST_BG` |
 | Jog rotation (104, command = detents) | — | **unmapped in v1.** Experiment: knob HID (§7.4) |
 | Jog centre (88), tilts (84–92) | — | unmapped in v1; knob select / nudge later |
-| Voice key (51) | — | later: `requestSiri` (carplayd: payload unknown, iOS answered 400) |
+| Voice key (51) | — | `requestSiri` with `params: {siriAction: 1|2|3}` (iOS answered 400 without `params`) |
 
 The raw `rotary_encoders` reader (Durak's `DialReader`) remains a fallback if
 UISM does not forward rotation to app 27.

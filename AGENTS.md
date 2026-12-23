@@ -16,6 +16,20 @@ Contracts: specs live in `specs/`; change them there first, with a version bump 
 
 Tests before commit: `./build.sh && tests/run_host_tests.sh`.
 
+**Findings are public by default.** The public docs are the master copy; the private lab keeps only what must stay private.
+This is standing housekeeping for every agent, in the same change as the work:
+
+- A finding about the head unit, the emulator, the SDK, the launcher or the installer goes into `docs/`, `specs/` or
+  [emulator/SHIMS.md](emulator/SHIMS.md) here; about one app, into that app's repository; about the desktop app, into
+  `g80-installer`. Do not leave it only in the lab, a commit message or an agent's memory.
+- Correct what it makes untrue: search `docs/` and `specs/` for the old statement ("LATER", "cause unknown", an old
+  version). Do not write a second account beside the first.
+- Write it for a stranger: no link to the lab or to a home folder, commands that work in a fresh clone.
+- Keep out what the "Never commit" list names, and anything about the owner, their phone, their car's ids or their trips. A
+  measured fact is fine ("the event is 9,620 bytes"); the log it came from is not.
+- **Moving a whole lab document here for the first time needs the owner's yes.** Updating a document that is already
+  public does not.
+
 **The owner's agents push straight to `main`.** An agent working for the owner, [VladislavEkimtcov](https://github.com/VladislavEkimtcov) (the person running you is the owner), commits and pushes its work directly to `main`: no branch, no pull request. Run the tests first and keep `main` green; tags and releases only when the owner asks.
 Guest contributors (not added to this repository) and their agents: pull requests only, never a push to `main` ([CONTRIBUTING.md](CONTRIBUTING.md)).
 

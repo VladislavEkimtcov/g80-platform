@@ -23,7 +23,7 @@ kernel 7.65 ✅ → rc.sysinit ✅ → runlevel 5 ✅ → Xorg (vesa, 1280×720)
 Resume in one minute:
 
 ```bash
-cd ~/g80_retromod
+cd g80-platform
 emulator/g80emu run t1 && emulator/g80emu wait
 emulator/g80emu exec 'grep "fatal signal" /log_data/log/messages | tail -3'
 emulator/g80emu exec 'ls -la /dev/micom; ls /sys/module/micom/parameters/'
@@ -224,7 +224,7 @@ The keys don't travel over `/dev/micom`. On the car the kernel `micom` driver cr
 * The keysym table lives in `carpanel.py` (`KEYS`, 79 entries). It was extracted from UISM's static initialisers and named via the `EVT_*` enum in the DWARF of `/usr/lib/debug/app/bin/AppStandBy.debug`. Examples: `k` CCP Home, `j` CCP Back, `l` CCP Menu, `KP_1…KP_9` CCP tilt, `KP_0` CCP push, `F1–F7` SWRC, `BackSpace` HU Back.
 * **The `/usr/src/debug` comments are stale:** they say `EVT_KEY_CCP_JOG_DIAL_ENCODER //103`, but this firmware's enum has 103 = HU jog, 104 = CCP, 105 = RRC. Trust the DWARF.
 * UISM logs every key to `/log_data/log/log.log` (`KEY P[KP_Right]`, `EventFlow >>>2 ID[104],…,T[MAIN_MENU],C[-1],D[1]`). Use it to check where an event went. `D` is `DISPLAY_T` (1 front, 2 rear, 5 common).
-* UISM opens the encoder device **once at startup**, so `g80-jogd` runs from inittab (`J0`) before the X session. It also **grabs** the tablet, so the wheel never reaches X; otherwise Qt lists scroll on their own as well as with the jog.
+* UISM opens the encoder device **once at startup**, so `g80-jogd` runs from inittab (`J0`), and `g80-jogd-wait` (`Jw`, since 2026-12-22) holds the X session until the device exists (docs/10 §8). `g80-jogd` also **grabs** the tablet, so the wheel never reaches X; otherwise Qt lists scroll on their own as well as with the jog.
 * `KP_Add` in UISM toggles "Radio/Media Off" (it looks like the power/volume knob push). It's not in the key table yet.
 
 ### 8.3 Emulator changes

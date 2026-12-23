@@ -213,8 +213,8 @@ restore cartridge stay available, and only app 25's files and `/navi` are touche
 | H4 rebuild without `--arm` deletes `g80cp_off` | kill switch | FIXED: only `--arm install|restore` removes it. |
 | H5 grandchildren keep the medium busy | nav SD left rw | FIXED: `host_reap` SIGKILLs the process group. Launcher test `media_orphan` (fails without the fix). |
 | M8 power off not seen | nav SD left rw | FIXED, and the review was wrong about one point: power-off events are broadcasts, and the shell **did not forward broadcasts at all**. Now 801/3211 go through as `ev` lines and the launcher closes the app. Shell test, launcher test `power_off`. Launcher 1.3.2. |
-| H2 stale `/navi` after a pull with an app open | nav until restart | MITIGATED: meego may run `/bin/mount` (util-linux 2.20, cannot unmount), not `/bin/umount` (factory sudoers), so the stale mount cannot be removed. The toast now says "Card removed. Restart the car to use it." |
-| H1 popups dropped in Apps | UX | LATER: first capture in the emulator which popups reach app 25. |
+| H2 stale `/navi` after a pull with an app open | nav until restart | FIXED in the launcher 1.9.3 (2026-12-22; emulator, not on the car yet): it runs `sudo -n /bin/umount -n -l <device>` after killing the card's apps. The earlier note that meego may not run `/bin/umount` was wrong: the factory `/etc/sudoers` lists it. The restart toast remains only for when that fails 3 times (spec 70 §3) |
+| H1 popups dropped in Apps | UX | FIXED 2026-12-22: shell 1.2.0 passes them on, launcher 1.9.2 draws and answers them (specs 10 §3.1 and 30 §5.3). E2E E11. |
 | M2 restore without rollback | cosmetic | ACCEPTED: a mix only affects labels/icons, restore can be re-run, backups are kept. |
 | M3 XAUTHORITY fallback, M7 close/open overlap | minor | LATER. |
 | M5, M6, H6, L1-L3 | nits | LATER / documentation only. |
