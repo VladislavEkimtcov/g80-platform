@@ -155,6 +155,7 @@ class Sim:
         self.lock = threading.Lock()
         self.logf = open(a.log, "a", buffering=1) if a.log else None
         self.seen = {}
+        self.sources = []       # main sources asked for (0110), newest first: the answer to 0212
         self.wdt_last = None    # time.monotonic() of the last kick; None = disarmed
 
     def log(self, msg):
@@ -190,7 +191,11 @@ class Sim:
             self.wdt_last = None
         if cmd == RESET_CMD and self.a.mon_port:
             threading.Thread(target=self.reset_vm, daemon=True).start()
+        if cmd == 0x0110 and payload:
+            self.sources = [payload[0]] + [s for s in self.sources if s != payload[0]][:7]
         rep = REPLIES.get(cmd)
+        if cmd == 0x0212 and self.sources and not any(rep):
+            rep = bytes(self.sources).ljust(8, b"\x00")
         if rep is None and self.a.reply_all and cmd not in NO_REPLY:
             rep = bytes(self.a.reply_len)
         if rep is not None:
