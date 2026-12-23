@@ -113,6 +113,10 @@ fix_owner() {  # fix_owner <partnum> <staging dir>: root-own everything, meego-o
   rm -f "$cmds"
 }
 
+# the inittab lines of the rotary encoder: g80-jogd and the wait for its device go right after "si", so that init has
+# them done before it starts runlevel 5 ("l5") and the X session. Used on the host (apply_shim) and in the guest (fixup)
+JOGD_INITTAB_AWK='/g80-jogd|MICOM rotary-encoder stand-in/ {next} {print} /^si:/ {print "# g80emu shim: MICOM rotary-encoder stand-in (uinput), and the wait for its device"; print "J0:2345:respawn:/sbin/g80-jogd"; print "Jw:2345:wait:/sbin/g80-jogd-wait"}'
+
 apply_shim() {  # emulator-only changes to the rootfs (sda2). Keep minimal.
   local t="$WORK/.shim"; rm -rf "$t"; mkdir -p "$t"
   dfs 2 -R "dump /etc/inittab $t/inittab" >/dev/null
@@ -120,11 +124,11 @@ apply_shim() {  # emulator-only changes to the rootfs (sda2). Keep minimal.
   [ -s "$t/inittab" ] && [ -s "$t/xorg.conf" ] || die "could not read inittab/xorg.conf from rootfs"
 
   printf '\n# g80emu shim: root shell on QEMU serial port\nS0:2345:respawn:/sbin/emu-console\n' >> "$t/inittab"
-  printf '# g80emu shim: MICOM rotary-encoder stand-in (uinput)\nJ0:2345:respawn:/sbin/g80-jogd\n' >> "$t/inittab"
+  awk "$JOGD_INITTAB_AWK" "$t/inittab" > "$t/inittab.new" && mv "$t/inittab.new" "$t/inittab"
   # QEMU has no Intel EMGD GPU; use VESA on the same PCI slot (00:02.0)
   sed -i '' 's/Driver     "emgd"/Driver     "vesa"/' "$t/xorg.conf"
   grep -q 'Driver     "vesa"' "$t/xorg.conf" || die "xorg.conf patch did not apply"
-  cp "$SHIM/emu-console" "$SHIM/emu-shell" "$SHIM/g80-jogd" "$SHIM/99-g80emu-micom.rules" "$t/"
+  cp "$SHIM/emu-console" "$SHIM/emu-shell" "$SHIM/g80-jogd" "$SHIM/g80-jogd-wait" "$SHIM/99-g80emu-micom.rules" "$t/"
   cat > "$t/g80emu-shim" <<EOF
 This rootfs was modified for QEMU by emulator/g80emu (NOT present on the car):
   /etc/inittab                     + S0 serial root shell (/sbin/emu-console)
@@ -132,6 +136,7 @@ This rootfs was modified for QEMU by emulator/g80emu (NOT present on the car):
   /etc/udev/rules.d/99-g80emu-micom.rules  ttyS1-3 -> ttyAM0/3/4, ttyS4 -> /dev/micom (raw)
   /sbin/emu-console, /sbin/emu-shell
   /sbin/g80-jogd + inittab J0      uinput MICOM rotary encoder fed by the USB tablet wheel
+  /sbin/g80-jogd-wait + inittab Jw  runlevel 5 waits for that encoder's device
 Built $(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
   cat > "$t/cmds" <<EOF
@@ -142,11 +147,12 @@ write $t/xorg.conf /etc/X11/xorg.conf.d/xorg.conf
 write $t/emu-console /sbin/emu-console
 write $t/emu-shell /sbin/emu-shell
 write $t/g80-jogd /sbin/g80-jogd
+write $t/g80-jogd-wait /sbin/g80-jogd-wait
 write $t/g80emu-shim /etc/g80emu-shim
 write $t/99-g80emu-micom.rules /etc/udev/rules.d/99-g80emu-micom.rules
 sif /etc/udev/rules.d/99-g80emu-micom.rules mode 0100644
 EOF
-  for f in /etc/inittab /etc/X11/xorg.conf.d/xorg.conf /sbin/emu-console /sbin/emu-shell /sbin/g80-jogd /etc/g80emu-shim \
+  for f in /etc/inittab /etc/X11/xorg.conf.d/xorg.conf /sbin/emu-console /sbin/emu-shell /sbin/g80-jogd /sbin/g80-jogd-wait /etc/g80emu-shim \
            /etc/udev/rules.d/99-g80emu-micom.rules; do
     echo "sif $f uid 0"; echo "sif $f gid 0"
   done >> "$t/cmds"
@@ -156,6 +162,7 @@ EOF
   echo "sif /sbin/emu-console mode 0100755" >> "$t/cmds"
   echo "sif /sbin/emu-shell mode 0100755" >> "$t/cmds"
   echo "sif /sbin/g80-jogd mode 0100755" >> "$t/cmds"
+  echo "sif /sbin/g80-jogd-wait mode 0100755" >> "$t/cmds"
   dfs 2 -w -f "$t/cmds" >/dev/null
   dfs 2 -R "cat /etc/inittab" | grep -q emu-console || die "shim not applied to inittab"
   rm -rf "$t"
@@ -825,14 +832,17 @@ cmd_fixup() {  # bring an overlay of the Nov-11 base.img up to the current shim 
   #   D1a  /rw_data/data/** and /rw_data/tracker/** owned meego:meego
   #   D4   /rw_data/data/AppEngineeringMode exists
   #   J0   /sbin/g80-jogd + its inittab line (must start before UISM: reboot afterwards)
+  #   Jw   /sbin/g80-jogd-wait + its inittab line (UISM's start waits for the encoder's device)
   # Idempotent; persists in the overlay. Run once after the first boot, then restart the VM.
   is_running || die "not running (g80emu run <name>)"
   ser push "$SHIM/g80-jogd" /tmp/g80-jogd
+  ser push "$SHIM/g80-jogd-wait" /tmp/g80-jogd-wait
   ser exec 'set -e; mount -o remount,rw / 2>/dev/null || true
     mkdir -p /rw_data/data/AppEngineeringMode
     chown -R meego:meego /rw_data/data /rw_data/tracker
-    cp /tmp/g80-jogd /sbin/g80-jogd; chmod 755 /sbin/g80-jogd
-    grep -q g80-jogd /etc/inittab || printf "# g80emu shim: MICOM rotary-encoder stand-in (uinput)\nJ0:2345:respawn:/sbin/g80-jogd\n" >> /etc/inittab
+    cp /tmp/g80-jogd /tmp/g80-jogd-wait /sbin/; chmod 755 /sbin/g80-jogd /sbin/g80-jogd-wait
+    awk '"'$JOGD_INITTAB_AWK'"' /etc/inittab > /etc/inittab.new; [ $(grep -c g80-jogd /etc/inittab.new) = 2 ]
+    chmod 644 /etc/inittab.new; mv -f /etc/inittab.new /etc/inittab
     sync; mount -o remount,ro / 2>/dev/null || true
     ls -ld /rw_data/data/AppEngineeringMode; grep -c g80-jogd /etc/inittab' 60
   log "overlay fixed up (D1a, D4, jogd). Restart: g80emu stop; g80emu run <name>"

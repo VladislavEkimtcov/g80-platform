@@ -12,12 +12,14 @@
  *
  * A pulled card can stay in /proc/mounts: the kernel cannot unmount it while an app still has its cwd or a
  * file open there (emulator 2026-11-30: `sd eject` with Durak open left /navi mounted rw). So a medium also
- * counts as gone when its block device has left /sys/class/block (mmcblk0p1, sdb1, ...).
+ * counts as gone when its block device has left /sys/class/block (mmcblk0p1, sdb1, ...). Such a dead mount on the
+ * SD card's folder is then unmounted here (dead_step, launcher 1.9.3): left alone it keeps the old block device
+ * alive, the next card becomes mmcblk1, which the factory udev rule does not mount, and UISM misses its update.
  *
  * Test hooks: G80_MOUNTS (a file in /proc/mounts format), G80_MEDIA_ROOTS (colon-separated mount points that
  * count as media, in order; the first is "the SD card"), G80_MOUNT_CMD (run as `<cmd> remount,rw|ro <root>`
- * instead of sudo mount), G80_SYS_BLOCK (stands in for /sys/class/block; when that folder does not exist,
- * as on the Mac, the device check is skipped). */
+ * or `<cmd> umount <device>` instead of sudo mount / umount), G80_SYS_BLOCK (stands in for /sys/class/block;
+ * when that folder does not exist, as on the Mac, the device check is skipped). */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -35,6 +37,8 @@
 #define T_HELPER_RW_MS   3000     /* an open never waits longer for its medium */
 #define T_HELPER_RO_MS   10000    /* sync may take a while on a busy card */
 #define T_RETRY_MS       5000
+#define T_UMOUNT_MS      3000     /* sudo umount -l does not touch the card: it ends at once */
+#define UMOUNT_TRIES     3
 #define MAX_ORPHANS      8
 
 static struct {
@@ -55,6 +59,15 @@ static struct {
     uint64_t deadline;
     int tried;
 } Pin;                                 /* a manifest update waiting for its medium */
+
+static struct {
+    int active;
+    char mp[L_MP_LEN];
+    char dev[128];
+    pid_t pid;                         /* the umount helper, 0 = none */
+    uint64_t t;                        /* pid: its deadline; else: the next try */
+    int tries;
+} D;                                   /* the dead mount of a pulled SD card with apps */
 
 static pid_t orphans[MAX_ORPHANS];     /* helpers of media that were pulled or timed out */
 
@@ -151,13 +164,17 @@ static void root_add(medium *out, int *n, const char *mp, const char *opts, int 
     (*n)++;
 }
 
-/* still_listed: mp is in the mounts although its medium counts as gone (the device left: a stale mount). */
-static int still_listed(const char *mp)
+/* dead_mount: 1 if the last mount on mp is of a device that is gone; its device into dev. Only the last one can be
+ * unmounted: a card mounted over a dead mount hides it until that card is pulled too. */
+static int dead_mount(const char *mp, char *dev, size_t n)
 {
     static mline ml[256];
+    const mline *m = NULL;
     int nm = read_mounts(ml, 256), i;
-    for (i = 0; i < nm; i++) if (!strcmp(ml[i].mp, mp)) return 1;
-    return 0;
+    for (i = 0; i < nm; i++) if (!strcmp(ml[i].mp, mp)) m = &ml[i];
+    if (!m || dev_present(m->dev)) return 0;
+    snprintf(dev, n, "%s", m->dev);
+    return 1;
 }
 
 /* read_roots: the media roots now mounted, in order. -1 if the mounts cannot be read. */
@@ -220,6 +237,25 @@ static void orphan_add(pid_t pid)
 
 static const char *label_of(const medium *m) { return m->usb ? "USB stick" : "SD card"; }
 
+/* helper_child: what every forked helper does before its exec: default signals, no stdio, no fds of ours. */
+static void helper_child(void)
+{
+    struct sigaction sa;
+    sigset_t none;
+    int fd;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = SIG_DFL;
+    sigaction(SIGPIPE, &sa, NULL);
+    sigaction(SIGCHLD, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    fd = open("/dev/null", O_RDWR);
+    if (fd >= 0) { dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
+    for (fd = 3; fd < 1024; fd++) close(fd);
+}
+
 /* start_helper: fork a remount helper for m (rw = 1: remount,rw; 0: sync + remount,ro). */
 static void start_helper(medium *m, int rw)
 {
@@ -230,20 +266,7 @@ static void start_helper(medium *m, int rw)
     snprintf(mp, sizeof mp, "%s", m->mp);
     pid = fork();
     if (pid == 0) {
-        struct sigaction sa;
-        sigset_t none;
-        int fd;
-        memset(&sa, 0, sizeof sa);
-        sa.sa_handler = SIG_DFL;
-        sigaction(SIGPIPE, &sa, NULL);
-        sigaction(SIGCHLD, &sa, NULL);
-        sigaction(SIGTERM, &sa, NULL);
-        sigaction(SIGINT, &sa, NULL);
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, NULL);
-        fd = open("/dev/null", O_RDWR);
-        if (fd >= 0) { dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
-        for (fd = 3; fd < 1024; fd++) close(fd);
+        helper_child();
         if (!rw) sync();
         if (cmd && *cmd) execl(cmd, cmd, mode, mp, (char *)NULL);
         else execl("/usr/bin/sudo", "sudo", "-n", "/bin/mount", "-n", "-o", mode, mp, (char *)NULL);
@@ -259,6 +282,46 @@ static void start_helper(medium *m, int rw)
     m->t_helper = now_ms() + (rw ? T_HELPER_RW_MS : T_HELPER_RO_MS);
     g80_log("mount %s %s (helper pid %d)", mode, m->mp, (int)pid);
     trace("mount %s %s", mode, m->mp);
+}
+
+/* dead_step: unmount the dead mount a pulled card left (D), until it is gone or UMOUNT_TRIES failed. The factory
+ * sudoers lets meego run /bin/umount. Lazily (-l): a killed app may not be reaped yet. By DEVICE, never by folder:
+ * if a new card is mounted over it meanwhile, umount then refuses, instead of taking the new card away. */
+static void dead_step(void)
+{
+    const char *cmd = getenv("G80_MOUNT_CMD");
+    if (!D.active || D.pid) return;
+    if (!dead_mount(D.mp, D.dev, sizeof D.dev)) {
+        g80_log("no dead mount on %s (any more)", D.mp);
+        trace("dead-clear %s", D.mp);
+        D.active = 0;
+        return;
+    }
+    if (D.tries && now_ms() < D.t) return;
+    if (D.tries >= UMOUNT_TRIES) {
+        g80_log("the dead mount of %s on %s stays until the next start", D.dev, D.mp);
+        trace("dead-stays %s", D.mp);
+        D.active = 0;
+        ui_toast("Card removed. Restart the car to use it.", 5000);
+        return;
+    }
+    D.tries++;
+    D.pid = fork();
+    if (D.pid == 0) {
+        helper_child();
+        if (cmd && *cmd) execl(cmd, cmd, "umount", D.dev, (char *)NULL);
+        else execl("/usr/bin/sudo", "sudo", "-n", "/bin/umount", "-n", "-l", D.dev, (char *)NULL);
+        _exit(127);
+    }
+    if (D.pid < 0) {
+        g80_log("umount %s: fork: %s", D.dev, strerror(errno));
+        D.pid = 0;
+        D.t = now_ms() + T_POLL_MS;
+        return;
+    }
+    D.t = now_ms() + T_UMOUNT_MS;
+    g80_log("umount %s, dead on %s (helper pid %d)", D.dev, D.mp, (int)D.pid);
+    trace("umount %s", D.dev);
 }
 
 /* media_step: move the pending open and the ro returns forward (called after every state change). */
@@ -335,10 +398,11 @@ static void media_step(void)
 
 int media_pending(void) { return P.active || Pin.active; }
 
-/* media_helpers_busy: a remount helper is still running (the test script's settle waits for it) */
+/* media_helpers_busy: a remount or umount helper is still running (the test script's settle waits for it) */
 int media_helpers_busy(void)
 {
     int i;
+    if (D.pid) return 1;
     for (i = 0; i < G.nmedia; i++) if (G.media[i].helper) return 1;
     return 0;
 }
@@ -418,6 +482,14 @@ int media_reaped(pid_t pid, int st)
     for (i = 0; i < MAX_ORPHANS; i++) {
         if (orphans[i] == pid) { orphans[i] = 0; return 1; }
     }
+    if (D.pid && D.pid == pid) {
+        D.pid = 0;
+        D.t = now_ms() + T_POLL_MS;      /* if it failed: the next try */
+        g80_log("umount %s: %s (status %d)", D.dev, ok ? "ok" : "FAILED", WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st));
+        trace("umount-done %s %s", D.dev, ok ? "ok" : "fail");
+        media_poll(0);
+        return 1;
+    }
     for (i = 0; i < G.nmedia; i++) {
         medium *m = &G.media[i];
         if (m->helper != pid) continue;
@@ -440,7 +512,7 @@ int media_reaped(pid_t pid, int st)
 void media_poll(int force_scan)
 {
     medium now[L_MAX_MEDIA];
-    int n = read_roots(now), i, j, changed = 0, pulled_apps = 0, pulled_sd = 0;
+    int n = read_roots(now), i, j, changed = 0, pulled_apps = 0;
     if (n < 0) {
         g80_log("cannot read the mounts");
         if (force_scan) apps_rescan();
@@ -456,12 +528,13 @@ void media_poll(int force_scan)
         trace("medium-gone %s", o->mp);
         if (o->helper) { kill(o->helper, SIGKILL); orphan_add(o->helper); }
         svc_kill_root(o->mp);   /* services hold no ref while they only run: they go without a toast */
-        if (host_kill_root(o->mp) || o->napps > 0 || o->refs > 0) {
-            pulled_apps = 1;
-            /* the kernel could not unmount a card that an app was using, and meego may run /bin/mount but
-             * not /bin/umount (factory sudoers): /navi stays a stale mount, and a card put back gets
-             * mmcblk1p1, which the factory udev rule ignores, until the next start (docs/37 H2) */
-            if (o->refs > 0 && !o->usb && still_listed(o->mp)) pulled_sd = 1;
+        if (host_kill_root(o->mp) || o->napps > 0 || o->refs > 0) pulled_apps = 1;
+        /* udev's own umount came while an app still used the card, and nobody else tries again (docs/37 H2). Only
+         * for the SD card and only if it had apps: a card that has nothing to do with us is the factory's affair */
+        if (!o->usb && (o->has_apps || o->refs > 0) && !D.pid && dead_mount(o->mp, D.dev, sizeof D.dev)) {
+            snprintf(D.mp, sizeof D.mp, "%s", o->mp);
+            D.active = 1;
+            D.tries = 0;
         }
     }
     /* keep the state of media that stayed */
@@ -498,9 +571,9 @@ void media_poll(int force_scan)
             start_helper(m, 1);
         }
     }
-    if (pulled_sd) ui_toast("Card removed. Restart the car to use it.", 5000);
-    else if (pulled_apps) ui_toast("Apps card removed", 3000);
+    if (pulled_apps) ui_toast("Apps card removed", 3000);
     if (changed || force_scan) apps_rescan();
+    dead_step();
     media_step();
 }
 
@@ -530,7 +603,19 @@ uint64_t media_timers(uint64_t now)
         media_poll(0);
         host_cap_stderr();
     }
-    next = G.t_mounts;
+    next = G.t_mounts;                   /* dead_step's next try waits for this tick */
+    if (D.pid) {
+        if (now >= D.t) {
+            g80_log("umount %s did not finish: killed", D.dev);
+            trace("umount-timeout %s", D.dev);
+            kill(D.pid, SIGKILL);
+            orphan_add(D.pid);
+            D.pid = 0;
+            D.t = now + T_POLL_MS;
+        } else if (D.t < next) {
+            next = D.t;
+        }
+    }
     for (i = 0; i < G.nmedia; i++) {
         medium *m = &G.media[i];
         if (m->helper) {

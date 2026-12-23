@@ -116,7 +116,8 @@ pid_gone() { until_guest "${2:-5}" "! kill -0 $1"; }           # <pid> [limit s]
 tap() { curl -s -XPOST "$W/api/touch" -d "{\"x\":$1,\"y\":$2,\"action\":\"down\"}" >/dev/null; perl -e 'select(undef,undef,undef,0.12)'
         curl -s -XPOST "$W/api/touch" -d "{\"x\":$1,\"y\":$2,\"action\":\"up\"}" >/dev/null; }
 car_popup() {   # 0 = one of the car's own pop-ups is open (UISM's log, this boot): it covers the home screen and takes every tap
-    gx "awk '/UIStateManager.log START/ {o = 0} /ShowPopupWithButtons/ {o = 1} /OnHandlePopupResponse/ {o = 0} END {print o + 0}' /log_data/log/log.log" | grep -q '^1'
+    # by number: 26 closing while 41 has already replaced it leaves 41 open
+    gx "awk '/UIStateManager.log START/ {split(\"\", o)} /ShowPopupWithButtons/ {o[\$NF] = 1} /OnHandlePopupResponse/ {split(\$0, f, /[][]+/); for (i in f) if (f[i] ~ /HandlePopupResponse/) delete o[f[i + 3]]} END {n = 0; for (i in o) n++; print (n > 0)}' /log_data/log/log.log" | grep -q '^1'
 }
 close_car_popup() {   # HOME closes any of them unanswered (OK on the update pop-up would run the card)
     local i
@@ -148,9 +149,9 @@ key_in() {   # <key>: press it and wait until the shell has had both of its even
 jog_send() { curl -s -XPOST "$W/api/jog" -d "{\"dial\":\"ccp\",\"steps\":$1}" >/dev/null; }   # CCP jog spin, +N = clockwise
 JOG_BAD=0; JOG_WHY=""
 jog() {   # <steps>: spin, and wait until every step has reached the shell (one "rx event 104" each). 1 = some did not
-    # (JOG_WHY): then the focus is not where the test thinks it is, and a push would open the wrong thing. Twice on
-    # 2026-12-22, with two emulators side by side, no step arrived for a whole boot (cause unknown): what the unit
-    # looked like is kept in jog_dead_*.txt
+    # (JOG_WHY): then the focus is not where the test thinks it is, and a push would open the wrong thing. In some
+    # boots of 2026-12-22 no step ever arrived: the encoder came after UISM had looked for it (fixed, SHIMS R5). What
+    # the unit looked like is kept in jog_dead_*.txt
     local s0 got n=${1#-}
     s0=$(shell_lines); jog_send "$1"
     until_guest 8 "[ \$(tail -n +$((s0 + 1)) $SLOG | grep -c 'rx event 104 ') -ge $n ]" && return 0
@@ -370,6 +371,7 @@ boot() {   # [sd dir]: (re)boot overlay gopro, optionally with a card in the SD 
         answer_popup cancel "$LOGBASE" 25 && echo "       (UISM's update popup at boot answered: Cancel)"
     fi
     if [ -z "$WEBPID" ] || ! kill -0 "$WEBPID" 2>/dev/null; then
+        curl -s -o /dev/null -m 2 "$W/" && { echo "port $WEB_PORT is taken by another web panel: stop it first"; exit 2; }
         "$emu" web --port "$WEB_PORT" > "$EV/web.txt" 2>&1 & WEBPID=$!
         for i in $(seq 1 50); do curl -s -o /dev/null "$W/" && break; sleep 0.2; done
     fi
@@ -396,18 +398,16 @@ popup_wait() {   # <log.log line base> [limit s]: 0 = UISM showed an update popu
 }
 answer_popup() {   # <ok|cancel> <log.log line base> [limit s]: wait for an update popup after that line, then tap OK or
     # Cancel; 1 if none appeared (never tap blindly: Cancel's spot is near the Settings tile)
-    local l0
+    local l0 i
     popup_wait "$2" "${3:-15}" || return 1
-    sleep 1; l0=$(log_lines)     # drawn
-    if [ "$1" = ok ]; then tap $POPUP_OK_X $POPUP_OK_Y; else tap $POPUP_CANCEL_X $POPUP_CANCEL_Y; fi
-    until_guest 5 "tail -n +$((l0 + 1)) /log_data/log/log.log | grep -a -q 'popupText onBtnClicked'"; return 0
-}
-drop_dead_navi() {   # with the slot EMPTY: unmount what an earlier card left at /navi
-    # A card pulled while its app runs (E4) stays mounted, as in the car: udev's umount finds it busy, and nobody tries
-    # again. Its block device then lives on, so the next card is mmcblk1; the car's udev rule mounts mmcblk0p1 only, the
-    # automounter mounts the other one later, and UISM often looks at the card before that. Until the next restart.
-    gx 'n=0; while grep -q " /navi " /proc/mounts && [ $n -lt 9 ]; do n=$((n+1)); umount -l /navi || break; done; echo $n' | grep -q '^0' \
-        || echo "       NOTE unmounted a dead /navi (left by a card pulled while its app ran)"
+    for i in 1 2 3; do     # a tap that comes while the pop-up still opens is lost (2026-12-22): only UISM's answer counts
+        sleep 1; l0=$(log_lines)     # drawn
+        if [ "$1" = ok ]; then tap $POPUP_OK_X $POPUP_OK_Y; else tap $POPUP_CANCEL_X $POPUP_CANCEL_Y; fi
+        until_guest 6 "tail -n +$((l0 + 1)) /log_data/log/log.log | grep -a -q 'OnHandlePopupResponse \[[0-9]*\]\[[0-9]*\]\[41\]'" && return 0
+        car_popup || return 0        # closed all the same: never tap what is behind it
+        echo "       NOTE the update pop-up did not take the tap ($i): again"
+    done
+    return 1
 }
 insert() {   # <dir> [ok]: insert the card; answer UISM's popup with Cancel (default) or OK (run it via UISM)
     local u0
@@ -419,8 +419,7 @@ insert() {   # <dir> [ok]: insert the card; answer UISM's popup with Cancel (def
 }
 R=""
 launch() {   # <env...>: run the card as UISM does (root, /tmp copy), wait for the guide to end
-    # Its own copy, not UISM's /tmp/AppUpgrade: UISM copies that one again about 0.5 s after each insert, and a run
-    # that has just started from it then ends in the middle, without a word (E9 and E10a, 2026-12-22)
+    # Its own copy, not /tmp/AppUpgrade: UISM copies that one again about 0.5 s after each insert
     # (NOWAIT=1: return at once; call launch_wait later. One g80emu exec at a time: it is serial)
     gx "rm -f /tmp/g80cp_e2e.out /tmp/g80cp_e2e.end; cp /navi/AppUpgrade /tmp/g80cp_e2e_run; chmod 755 /tmp/g80cp_e2e_run
         export DISPLAY=:0 XAUTHORITY=/home/meego/.Xauthority G80CP_TIME_SCALE=$SCALE $*
@@ -499,6 +498,7 @@ else
     "$emu" snap "$OVL" pre-apps >/dev/null && echo "  snapshot pre-apps taken"
 fi
 boot "$CARD" || { echo "boot failed"; exit 1; }
+gx 'grep -c g80-jogd-wait /etc/inittab' | grep -q '^[1-9]' || { echo "overlay $OVL has the old jog stand-in (the dial is dead in some boots): revert it to its snapshot, boot it, g80emu fixup, stop, take the snapshot again"; exit 1; }
 gx 'pidof UIStateManagerDaemon' | grep -q '[0-9]' && ok "UISM running" || { bad "UISM never started"; exit 1; }
 # on a busy host log.log runs minutes behind (2026-12-22: written 4 min after the event): look for up to 5 min
 for _ in $(seq 150); do boot_log | grep -q 'Register XMDATA' && break; sleep 2; done
@@ -735,9 +735,11 @@ for S in $SCEN; do
         l0=$(llog_lines)
         open_tile Durak || bad "Durak tile" "$OPEN_WHY"
         gx 'pidof durak' | grep -q '[0-9]' || bad "Durak did not open again"
-        "$emu" sd eject >/dev/null 2>&1; llog_wait "$l0" 'medium /navi is gone'; gone durak 5; until_guest 5 "! grep -q ' /navi ' /proc/mounts"
+        "$emu" sd eject >/dev/null 2>&1; llog_wait "$l0" 'medium /navi is gone'; gone durak 5; until_guest 10 "! grep -q ' /navi ' /proc/mounts"
         gx 'cat /proc/mounts' > "$EV/E4_mounts_pulled.txt"
-        grep -q ' /navi ' "$EV/E4_mounts_pulled.txt" && echo "       NOTE /navi is still in /proc/mounts after the eject"
+        # udev's umount is often too early (Durak still holds the card); the launcher then does it (1.9.3, docs/37 H2)
+        grep -q ' /navi ' "$EV/E4_mounts_pulled.txt" && bad "a dead /navi stays mounted after the pull" "$(llog_since "$l0")" \
+            || ok "no dead /navi left ($(llog_since "$l0" | grep -q 'umount /dev/.*: ok' && echo "the launcher unmounted it" || echo "udev unmounted it"))"
         gx 'pidof durak' | grep -q '[0-9]' && bad "Durak still running after the card was pulled" "$(llog_since "$l0")" || ok "card pulled: Durak gone"
         llog_since "$l0" | grep -q 'medium /navi is gone' && ok "launcher saw the card leave" || bad "launcher did not notice" "$(llog_since "$l0")"
         gx 'pidof g80launcher' | grep -q '[0-9]' && ok "launcher alive" || bad "launcher died"
@@ -761,7 +763,8 @@ for S in $SCEN; do
         gx 'cat /proc/mounts' > "$EV/E5_mounts_usb.txt"
         um=$(gx "awk '\$2 ~ /^\\/rw_data\\/media\\// {print \$2, \$4}' /proc/mounts | tail -1")
         echo "       USB stick mounted: ${um:-?} (spec 70 section 3)"
-        [ -n "$um" ] && ok "stick mounted under /rw_data/media" || bad "stick not mounted" "$(cat "$EV/E5_mounts_usb.txt")"
+        [ -n "$um" ] && ok "stick mounted under /rw_data/media" || { bad "stick not mounted" "$(cat "$EV/E5_mounts_usb.txt")"
+            gx 'dmesg | tail -150; grep -a -E "automounter|usb|sd[b-z]" /log_data/log/messages | tail -60; cat /proc/interrupts; ls /sys/block' > "$EV/E5_usb_dead.txt"; }   # seen once, 2026-12-22, cause unknown
         llog_since "$l0" | grep -q 'scan:.*durakusb' && ok "launcher lists the stick's app" || bad "stick app not listed" "$(llog_since "$l0")"
         open_tile "Durak USB" || bad "Durak USB tile" "$OPEN_WHY"
         llog_since "$l0" | grep -q 'open durakusb from /rw_data/media/' && gx 'pidof durak' | grep -q '[0-9]' \
@@ -774,11 +777,12 @@ for S in $SCEN; do
         # pop_in: the armed card goes in; wait for the "update?" pop-up (41) on the launcher's screen, not in log.log.
         # UISM may take the card in but never read its version file (no "ParseUpgradeXml" in log.log), and so offer
         # nothing: then the card goes in once more. An offer UISM did make and that did not show is a failure at once.
-        # Measured 2026-12-22: with a dead /navi mount (drop_dead_navi) UISM read 19 of 24 inserts, without one 12 of 12.
+        # Measured 2026-12-22: with a dead /navi mount under it UISM read 19 of 24 inserts, without one 12 of 12;
+        # since system 1.9.3 the launcher removes that mount (E4 checks it).
         pop_in() {
             local t u0
             for t in 1 2; do
-                "$emu" sd eject >/dev/null 2>&1; sleep 3; drop_dead_navi; l0=$(llog_lines); s0=$(shell_lines); u0=$(log_lines)
+                "$emu" sd eject >/dev/null 2>&1; sleep 3; l0=$(llog_lines); s0=$(shell_lines); u0=$(log_lines)
                 "$emu" sd insert "$work/armed.img" >/dev/null 2>&1
                 llog_wait "$l0" 'popup [0-9]* shown' 40     # 26 (no maps) first; 41 follows 0.1 s later, if at all
                 llog_wait "$l0" 'popup 41 shown' 8 && { llog_wait "$l0" 'scan:.*durak' 5; sleep 1; return 0; }

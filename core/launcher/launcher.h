@@ -21,7 +21,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.9.2"
+#define L_VERSION      "1.9.3"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93

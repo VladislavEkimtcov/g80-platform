@@ -252,9 +252,10 @@ t '[ ! -e "$R/usr_data/g80/disabled" ] && [ ! -e "$R/usr_data/g80/disabled.auto.
 
 echo "T5 install, no relaunch: fallback start as meego with UISM's env"
 fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"
-run "$R" "$C" G80_TEST_START="mkdir -p $R/usr_data/g80/log; echo 'shell registered app25' >> $R/usr_data/g80/log/shell.log"
+run "$R" "$C" G80_TEST_START="{ : >&9; } 2>/dev/null && touch $R/fd9_leaked; mkdir -p $R/usr_data/g80/log; echo 'shell registered app25' >> $R/usr_data/g80/log/shell.log"
 code_is installed
 t 'grep -q "^start " "$R/kill.log"' "own start after 15 s" "$(cat "$R/kill.log")"
+t '[ ! -e "$R/fd9_leaked" ]' "the app started by the installer does not keep the card open (fd 9)"
 S=$(ls "$R"/tmp/g80cp_start_*.sh 2>/dev/null | head -1)
 t '[ -n "$S" ] && grep -q "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/dbus-1" "$S" && ! grep -q SECRET "$S" && grep -q "setsid /app/bin/AppXMData '"'"'bg'"'"' '"'"'-l:7'"'"'" "$S"' \
   "start script: UISM env only, old argv" "$(cat "$S" 2>/dev/null)"

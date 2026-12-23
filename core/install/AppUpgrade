@@ -75,7 +75,7 @@
 # this run right after disarm step n (1-3: a power cut), G80_TEST_DAMAGE_STASH=<name> damages that stash
 # file just before the disarm.
 
-INSTALLER_VERSION=7
+INSTALLER_VERSION=8
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export LANG=C LC_ALL=C
 umask 022
@@ -175,12 +175,27 @@ ACTION=${G80CP_ACTION:-${ACTION:-check}}
 mount_opts() { awk -v m="$1" '{ p = $2; gsub(/\\040/, " ", p); gsub(/\\011/, "\t", p); gsub(/\\134/, "\\", p) } p==m {print $4}' "$MOUNTS" | tail -1; }
 CARD_REMOUNTED=""
 OUT=""
-if [ -n "$SRC" ]; then
-    case ",$(mount_opts "$SRC_MP")," in
-        *,ro,*) domount -n -o remount,rw "$SRC_MP" 2>/dev/null && CARD_REMOUNTED=$SRC_MP ;;
-    esac
-    mkdir -p "$SRC/g80probe/${ACTION}_$STAMP" 2>/dev/null && OUT="$SRC/g80probe/${ACTION}_$STAMP"
-fi
+# hold_card: make the card writable and keep it so: the report stays open for writing (fd 9) until finish(), and the
+# kernel refuses to make a file system read-only while a file on it is open for writing. Without it the launcher
+# could do that under us: it makes the card writable for a moment when an app's service saves something, a run that
+# started just then found it writable, and lost it 0.3 s later (emulator, 2026-12-22: checks "failed" because PASS
+# could not be written; inside the disarm it would have left a half-disarmed card). Every program started from here
+# on that could outlive this run gets 9>&-.
+hold_card() {
+    local n=0
+    while [ $n -lt 5 ]; do
+        case ",$(mount_opts "$SRC_MP")," in
+            *,ro,*) domount -n -o remount,rw "$SRC_MP" 2>/dev/null && CARD_REMOUNTED=$SRC_MP ;;
+        esac
+        OUT="$SRC/g80probe/${ACTION}_$STAMP"
+        mkdir -p "$OUT" 2>/dev/null && { exec 9>>"$OUT/REPORT.txt"; } 2>/dev/null && break
+        OUT=""; n=$((n + 1)); [ -n "$TEST" ] || sleep 1
+    done
+    # /navi is read-only in the factory state: put it back at the end, whoever made it writable
+    [ "$SRC_MP" = /navi ] && CARD_REMOUNTED=$SRC_MP
+    [ -n "$OUT" ]
+}
+[ -n "$SRC" ] && hold_card
 if [ -z "$OUT" ] || ! echo ok > "$OUT/.w" 2>/dev/null; then
     OUT="$R/log_data/g80probe/${ACTION}_$STAMP"
     mkdir -p "$OUT" 2>/dev/null || { OUT="$R/tmp/g80probe/${ACTION}_$STAMP"; mkdir -p "$OUT"; }
@@ -237,6 +252,7 @@ finish() {
     echo "$2" > "$OUT/RESULT"
     echo "$1" > "$OUT/RESULT_CODE"
     status "result=$2" "code=$1"
+    exec 9>&-            # hold_card: from here on the card may become read-only
     sync
     [ -n "$CARD_REMOUNTED" ] && domount -n -o remount,ro "$CARD_REMOUNTED" 2>/dev/null
     sync
@@ -385,9 +401,9 @@ run_selftest() {
     shift
     log="$OUT/selftest_$(basename "$exe").txt"
     if [ -n "${G80_TEST_NOSU:-}" ]; then
-        "$exe" "$@" > "$log" 2>&1 &
+        "$exe" "$@" > "$log" 2>&1 9>&- &
     else
-        su meego -c "$exe $*" > "$log" 2>&1 &
+        su meego -c "$exe $*" > "$log" 2>&1 9>&- &
     fi
     local pid=$! n=0 rc
     while kill -0 $pid 2>/dev/null && [ $n -lt 20 ]; do nap; n=$((n + 1)); done
@@ -410,8 +426,8 @@ is_our_shell() { [ -f "$1" ] && LC_ALL=C grep -a -q -F "$SHELL_MARK" "$1" 2>/dev
 # run_version <executable>: its "--version" output (5 s limit, as meego); empty if it gives none
 run_version() {
     local exe=$1 log="$OUT/version_$$.txt" pid n=0
-    if [ -n "${G80_TEST_NOSU:-}" ]; then "$exe" --version > "$log" 2>&1 &
-    else su meego -c "$exe --version" > "$log" 2>&1 & fi
+    if [ -n "${G80_TEST_NOSU:-}" ]; then "$exe" --version > "$log" 2>&1 9>&- &
+    else su meego -c "$exe --version" > "$log" 2>&1 9>&- & fi
     pid=$!
     while kill -0 $pid 2>/dev/null && [ $n -lt 10 ]; do nap; n=$((n + 1)); done
     if kill -0 $pid 2>/dev/null; then
@@ -892,9 +908,9 @@ live_swap() {
             say "  start script: $(tail -1 "$script")"
             if [ -n "$TEST" ]; then
                 echo "start $script" >> "$R/kill.log"
-                [ -n "${G80_TEST_START:-}" ] && bash -c "$G80_TEST_START" >/dev/null 2>&1
+                [ -n "${G80_TEST_START:-}" ] && bash -c "$G80_TEST_START" >/dev/null 2>&1 9>&-
             else
-                su meego -c "/bin/sh $script </dev/null >/dev/null 2>&1 &" </dev/null >/dev/null 2>&1
+                su meego -c "/bin/sh $script </dev/null >/dev/null 2>&1 &" </dev/null >/dev/null 2>&1 9>&-
             fi
         fi
         n=0; reg=""

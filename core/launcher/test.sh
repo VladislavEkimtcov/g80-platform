@@ -78,6 +78,15 @@ same() { cmp -s "$1" "$2"; }
 cat > "$W/mount.sh" <<'EOS'
 #!/bin/sh
 # fake "mount -n -o remount,rw|ro <mp>": flips the option in <root>/mounts (root = the mp's parent)
+# fake "umount -n -l <device>": drops the device's line, but refuses when another mount lies over it (util-linux 2.20.1)
+if [ "$1" = umount ]; then
+    root=$(dirname "$G80_MOUNTS")
+    echo "umount $2" >> "$root/mount.log"
+    [ -f "$root/sd.fail_umount" ] && exit 1
+    mp=$(awk -v d="$2" '$1 == d { m = $2 } END { print m }' "$G80_MOUNTS"); [ -n "$mp" ] || exit 1
+    [ "$(awk -v m="$mp" '$2 == m { d = $1 } END { print d }' "$G80_MOUNTS")" = "$2" ] || exit 32
+    grep -v "^$2 " "$G80_MOUNTS" > "$root/mounts.tmp.$$"; mv "$root/mounts.tmp.$$" "$G80_MOUNTS"; exit 0
+fi
 mode=$1 mp=$2 root=$(dirname "$2") name=$(basename "$2")
 echo "$mode $name" >> "$root/mount.log"
 want=${mode#remount,}
@@ -709,6 +718,7 @@ key push press
 await ready
 expect-state screen=app"
 
+# the dead mount a card pulled under a running app leaves (launcher 1.9.3): unmounted, by device; the next card is normal
 ROOT="$W/rpulldev"; mkapp "$ROOT" aa Alpha 1; mkdir -p "$ROOT/sysblock"; touch "$ROOT/sysblock/fake_sd"
 run_case media_pull_dev 0 "key push press
 await ready
@@ -717,14 +727,72 @@ poll-mounts
 expect-trace medium-gone $ROOT/sd
 expect-trace signal aa KILL
 expect-state screen=grid
-expect-state toast=Card removed. Restart the car to use it.
+expect-state toast=Apps card removed
 expect-state media=
+expect-trace umount /dev/fake_sd
 await exit
+await trace umount-done /dev/fake_sd ok
+expect-trace dead-clear $ROOT/sd
+check sh -c '! grep -q $ROOT/sd $ROOT/mounts'
+mark
+wait 6000
+expect-not umount
 check touch $ROOT/sysblock/fake_sd
+check $MNT $ROOT sd ro,relatime
 poll-mounts
 expect-trace medium-new $ROOT/sd
-expect-state apps=1"
-check_ok media_pull_dev "the mount stayed listed all along (a busy card cannot be unmounted)" grep -q " $ROOT/sd " "$ROOT/mounts"
+expect-state apps=1
+key push press
+await ready
+expect-state rw:sd=1"
+
+ROOT="$W/rdeadfail"; mkapp "$ROOT" aa Alpha 1; mkdir -p "$ROOT/sysblock"; touch "$ROOT/sysblock/fake_sd" "$ROOT/sd.fail_umount"
+run_case media_dead_fail 0 "key push press
+await ready
+check rm $ROOT/sysblock/fake_sd
+poll-mounts
+expect-state toast=Apps card removed
+await trace umount-done /dev/fake_sd fail
+wait 6500
+expect-trace dead-stays $ROOT/sd
+expect-state toast=Card removed. Restart the car to use it.
+mark
+wait 10000
+expect-not umount"
+check_ok media_dead_fail "three tries, no more" sh -c "[ \$(grep -c '^umount /dev/fake_sd' $ROOT/mount.log) = 3 ]"
+
+ROOT="$W/rdeadover"; mkapp "$ROOT" aa Alpha 1; mkdir -p "$ROOT/sysblock"; touch "$ROOT/sysblock/fake_sd" "$ROOT/sd.fail_umount"
+run_case media_dead_covered 0 "key push press
+await ready
+check rm $ROOT/sysblock/fake_sd
+poll-mounts
+await trace umount-done /dev/fake_sd fail
+check rm $ROOT/sd.fail_umount
+check touch $ROOT/sysblock/fake_sd2
+check sh -c 'echo /dev/fake_sd2 $ROOT/sd vfat ro,relatime 0 0 >> $ROOT/mounts'
+mark
+poll-mounts
+expect-trace medium-new $ROOT/sd
+expect-trace dead-clear $ROOT/sd
+expect-state apps=1
+wait 6000
+expect-not umount
+mark
+check rm $ROOT/sysblock/fake_sd2
+check sh -c 'grep -v fake_sd2 $ROOT/mounts > $ROOT/m2; mv $ROOT/m2 $ROOT/mounts'
+poll-mounts
+expect-trace umount /dev/fake_sd
+await trace umount-done /dev/fake_sd ok
+check sh -c '! grep -q $ROOT/sd $ROOT/mounts'"
+
+ROOT="$W/rdeadother"; mkapp "$ROOT" aa Alpha 1; rm -rf "$ROOT/sd/g80apps"; mkdir -p "$ROOT/sysblock" "$ROOT/usb1/g80apps"
+touch "$ROOT/sysblock/fake_sd" "$ROOT/sysblock/fake_usb1"; mnt "$ROOT" sd ro,relatime; mnt "$ROOT" usb1 rw,relatime
+run_case media_dead_not_ours 0 "check rm $ROOT/sysblock/fake_sd $ROOT/sysblock/fake_usb1
+poll-mounts
+expect-trace medium-gone $ROOT/sd
+expect-trace medium-gone $ROOT/usb1
+wait 6000
+expect-not umount"
 
 ROOT="$W/rpullbg"; mkapp "$ROOT" aa Alpha 1
 run_case media_pull_bg 0 "key push press

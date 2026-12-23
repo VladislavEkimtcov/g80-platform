@@ -1,0 +1,8 @@
+#!/bin/sh
+# g80emu shim: holds the runlevel-5 start until the rotary encoder of g80-jogd is there (inittab "Jw", type wait, before
+# "l5"). UISM and MOSTManager open /dev/input/micom/rotary_encoders once, at their start: on a slow boot Python and
+# udev were later than that, and the jog dial was dead until the next restart (2026-12-22: encoder at 6.5 s instead of
+# 3-4 s, "CInputListener: Could not open input rotary device!"). Gives up after 15 s. NOT present on the car.
+n=0
+while [ ! -e /dev/input/micom/rotary_encoders ] && [ $n -lt 150 ]; do sleep 0.1; n=$((n + 1)); done
+exit 0

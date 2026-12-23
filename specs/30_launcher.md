@@ -102,9 +102,9 @@ Open (tap / push on a tile):
    `HOME` = `TMPDIR` = `<root>/Documents/<id>` (spec 70 §5: nothing of an app lands on the DIS), `G80_LANG`,
    `G80_FONT_DIR` if set, manifest `env` (its `HOME`/`TMPDIR` are ignored); `execv(<app>/<exec>, [exec, args…])`.
    Card pulled (the root leaves `/proc/mounts`, read every 2 s and on every shell `fg`): SIGKILL the open app
-   and every closing child from it, grid, toast "Apps card removed". When the SD card had a running app, its
-   mount cannot go (the kernel refused while the app held it, and meego may run `/bin/mount` but not
-   `/bin/umount`): the toast is "Card removed. Restart the car to use it." (docs/37 H2).
+   and every closing child from it, grid, toast "Apps card removed". A card pulled while an app
+   runs from it leaves a dead `/navi` mount (udev's own `umount` finds it busy); since launcher 1.9.3 the launcher
+   removes it (spec 70 §3). Only if that fails 3 times: "Card removed. Restart the car to use it." (docs/37 H2).
    When an app's process is reaped, its process group is SIGKILLed too: a helper it forked must not keep the
    medium busy (docs/37 H5). Shell `ev 801` / `ev 3211` (power off): settings saved, the app closed
    (quit, SIGTERM after 1 s, SIGKILL after 2 s), so the medium goes back to read-only (docs/37 M8).

@@ -74,6 +74,13 @@ The builder re-arms a card on the Mac when the launcher needs an update.
 * **A pulled card can stay mounted** (emulator 2026-11-30): `sd eject` with Durak open left `/navi` in
   `/proc/mounts` (rw), because the app's cwd and its open `stderr.log` keep the mount busy. The launcher therefore
   also treats a medium as gone when its block device leaves `/sys/class/block` (`mmcblk0p1`, `sdb1`, …).
+* **The launcher removes such a dead mount** (launcher 1.9.3, 2026-12-22): `sudo -n /bin/umount -n -l <device>`, at
+  once after it killed the card's apps, up to 3 tries at least 2 s apart. Left alone it keeps the old block device
+  alive until the next start: the next card is then `mmcblk1`, which the factory udev rule (`mmcblk0p1` only) does not
+  mount, the automounter mounts it later, and UISM sometimes misses the card's update (docs/37 H2). Rules: only the SD
+  card's folder, only a card that had `g80apps/` or a running app, only when the device is gone. Always by device,
+  never by folder: when a new card is already mounted over the dead mount, `umount` refuses (measured, util-linux
+  2.20.1) instead of removing the new card; the dead one then goes when that card is pulled.
 
 ## 4. Installer (`AppUpgrade` on the armed card)
 
@@ -111,6 +118,10 @@ limit the probe itself is killed (`pkill -f '<exe> --version'`), not only its `s
   1. `.lge.upgrade.xml` ← stash (OEM: the installed version, "same"),
   2. `.ver` ← stash,
   3. `AppUpgrade` ← stash **last**.
+  **The card stays writable (installer v8, 2026-12-22):** the installer keeps its report open for writing until its
+  end, so the kernel refuses a remount to read-only meanwhile. Before, the launcher could take the card away under a
+  run that started while an app's service had it writable for a moment (§5); the run then lost its report and
+  result, and changed nothing, or could stop inside the disarm. The launcher just tries again every 5 s.
   **Copy first (installer v7, 2026-12-20):** each step copies the stash file to `._g80w_<name>` beside its
   place, checks it against `STATE`, renames it over ours, checks it again, and only then deletes the stash
   copy. Nothing of the card's own is moved: a cross-folder rename on FAT is not atomic (a cut can leave two
@@ -191,7 +202,7 @@ limit the probe itself is killed (`pkill -f '<exe> --version'`), not only its `s
 * **The launcher's own writes stay on the DIS and are bounded**: `launcher.log` (1 MB rotate, as the shell's),
   `state/launcher.json` (< 4 KB). These must work with no card.
 * **Card pulled**: when the medium leaves `/proc/mounts`, SIGKILL every app started from it (including the stopped
-  background ones), drop the rw refcount, back to the grid, toast "Apps card removed". An app killed by SIGBUS
+  background ones), drop the rw refcount, back to the grid, toast "Apps card removed", and remove a dead mount (§3). An app killed by SIGBUS
   first is reaped as a crash (today's path).
 * `save/` under the app folder (`host.c:156`) is removed; the SDK's `g80_save_path()` returns
   `G80_DATA_DIR/<file>`.
