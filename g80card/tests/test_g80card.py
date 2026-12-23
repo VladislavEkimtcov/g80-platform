@@ -15,12 +15,14 @@ import unittest
 import zipfile
 import zlib
 from pathlib import Path
+from unittest import mock
 
 G80CARD_PARENT = Path(__file__).resolve().parents[1]
 REPO_ROOT = G80CARD_PARENT.parent
 if str(G80CARD_PARENT) not in sys.path:
     sys.path.insert(0, str(G80CARD_PARENT))
 
+import g80card.card as card_mod
 from g80card import (
     CardError,
     CorePackError,
@@ -888,6 +890,22 @@ class TestCoreAndCardInstall(unittest.TestCase):
         self.assertEqual(snapshot_tree(card / "g80apps"), before)
         self.assertFalse((card / "g80apps.old").exists())
         self.assertEqual(card_state(card)["state"], "armed")
+
+    def test_flush_is_the_cards_volume_only(self):
+        """os.sync() waits for every mounted drive, a sleeping network drive included; it is only the fallback."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        (Path(d) / "f").write_bytes(b"x" * 100000)
+        with mock.patch.object(card_mod.os, "sync", create=True) as whole:
+            if sys.platform == "darwin":
+                self.assertTrue(card_mod._sync_volume_native(Path(d)))
+                card_mod.sync_volume(d)
+                whole.assert_not_called()
+            with mock.patch.object(card_mod, "_sync_volume_native", return_value=False):
+                card_mod.sync_volume(d)
+                self.assertEqual(whole.call_count, 1, "no per-volume call: the whole system is flushed")
+                card_mod.sync_volume(Path(d) / "pulled")
+                self.assertEqual(whole.call_count, 1, "a card that is gone: nothing to flush")
 
     def test_state_format_and_cli_roundtrip(self):
         card = self.tmp / "cli_card"

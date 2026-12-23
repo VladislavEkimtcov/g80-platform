@@ -24,6 +24,7 @@ from .card import (
     card_state,
     format_state,
     install_card,
+    sync_volume,
 )
 from .ed25519 import ed25519_public, ed25519_sign, ed25519_verify
 from .minisign import (
@@ -69,6 +70,7 @@ __all__ = [
     "card_state",
     "format_state",
     "install_card",
+    "sync_volume",
     "ed25519_public",
     "ed25519_sign",
     "ed25519_verify",

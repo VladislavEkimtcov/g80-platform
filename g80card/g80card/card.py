@@ -1,5 +1,6 @@
 """Card layout, arming, and state reporting (spec 70 sections 3-4, spec 90 section 3)."""
 
+import ctypes
 import datetime
 import os
 import re
@@ -33,8 +34,32 @@ INSTALLER_KEEP_CARRY = ("stash", "STATE", "armed")
 INSTALLER_PAYLOAD_ITEMS = ("manifest", "payload", "tree", "launcher.list", "guide", "tools")
 
 
-def _sync_fs() -> None:
-    if hasattr(os, "sync"):
+def _sync_volume_native(path: Path) -> bool:
+    """Flush the one volume that holds ``path`` and wait for it. False: this system has no such call, or it failed."""
+    try:
+        if sys.platform == "darwin":
+            # SYNC_VOLUME_FULLSYNC (the device's own write cache, too) | SYNC_VOLUME_WAIT
+            return ctypes.CDLL(None).sync_volume_np(os.fsencode(str(path)), 0x01 | 0x02) == 0
+        if sys.platform.startswith("linux"):
+            fd = os.open(str(path), os.O_RDONLY)
+            try:
+                return ctypes.CDLL(None).syncfs(fd) == 0
+            finally:
+                os.close(fd)
+    except (OSError, AttributeError):
+        pass
+    return False
+
+
+def sync_volume(path: Union[str, Path]) -> None:
+    """Get everything written to the volume of ``path`` onto the device.
+
+    Only that volume: os.sync() flushes every mounted one, and a slow or sleeping network drive on the computer
+    then holds up each step of writing a card for 20 s to 2 min. os.sync() is left for a system or a file system
+    without the per-volume call."""
+    if not os.path.exists(path):
+        return    # pulled out: nothing left to flush
+    if not _sync_volume_native(Path(path)) and hasattr(os, "sync"):
         os.sync()
 
 
@@ -624,7 +649,7 @@ def install_card(
             if src_item.exists():
                 _copy_tree_plain(src_item, i_new / item)
 
-    _sync_fs()
+    sync_volume(root)
     # Copy first: the new folder is complete and read back (every file) before it takes the place of the old
     # one, and the old one is deleted only when the folder now in place is that new one, file for file;
     # otherwise the old one goes back.
@@ -632,7 +657,7 @@ def install_card(
     if g_dir.exists():
         os.replace(g_dir, g_old)
     os.replace(g_new, g_dir)
-    _sync_fs()
+    sync_volume(root)
     diff = _tree_diff(_tree_hashes(g_dir), built)
     if diff is not None:
         if g_old.is_dir():
@@ -641,7 +666,7 @@ def install_card(
         raise ReadBackError(g_dir, f"is not what was written ({diff}); the earlier g80apps/ is back")
     if g_old.exists():
         shutil.rmtree(g_old)
-    _sync_fs()
+    sync_volume(root)
 
     apps_label = " " + " ".join(app_ids) if app_ids else " (no apps)"
     print(f"g80apps/ on the card:{apps_label}")
@@ -673,7 +698,7 @@ def install_card(
                 if after != before:
                     raise ReadBackError(dst_p, f"is not the card's own {fname}")
                 stash_records.append((fname, after))
-            _sync_fs()
+            sync_volume(root)
             stashed_str = " ".join(f for f, _ in stash_records)
             print(f"first arm: stashed {stashed_str}".rstrip())
         else:
@@ -727,14 +752,14 @@ def install_card(
         if arm == "stock":
             _write_file_plain(root / "g80cp_off", G80CP_OFF_TEXT.encode("utf-8"), mode=0o644)
 
-        _sync_fs()
+        sync_volume(root)
         print(f"armed for {arm}: Update offers {new_v}")
 
     if arm in ("install", "restore") and os.path.lexists(root / "g80cp_off"):
         os.unlink(root / "g80cp_off")
         print("removed g80cp_off (Apps no longer forced off by this card)")
 
-    _sync_fs()
+    sync_volume(root)
     if template_tmp:
         shutil.rmtree(template_tmp, ignore_errors=True)
     return card_state(root)
