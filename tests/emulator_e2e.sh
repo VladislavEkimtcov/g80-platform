@@ -46,6 +46,8 @@
 #   --keep     leave the VM running at the end
 #   --rebuild  build every package again. Without it a package is reused when nothing it is made of has changed
 #              (tests/build_pkgs.sh: by file content, so uncommitted edits count)
+#   G80_E2E_PKGS=D (environment)  use the .g80pkg files in folder D as they are (one g80.core-*, one per app), for
+#              example the files a release serves, instead of building them
 #   --revert T revert overlay gopro to snapshot T before booting (default: snapshot "pre-apps")
 #   --card-dir D  the install card is folder D (for example a card the desktop installer prepared: the
 #              installer dry run, T3.4) instead of the one g80card arms here; D is copied, never changed.
@@ -275,7 +277,13 @@ OEMSHA=$(cd "$oem" && shasum -a 256 AppUpgrade .lge.upgrade.xml "$VER")
 APPS=${G80_E2E_APPS:-"carplay durak q20 broadsheet"}
 G80CARD() { PYTHONPATH="$repo/g80card" python3 -m g80card "$@"; }
 pk=$work/pkgs; mkdir -p "$pk"
-"$here/build_pkgs.sh" $REBUILD "$pk" "$EV" $APPS > "$EV/sources.txt" || { cat "$EV/sources.txt"; echo "packages failed"; exit 1; }
+if [ -n "${G80_E2E_PKGS:-}" ]; then             # ready-made files (what a release or g80-source serves), not built here
+    cp "$G80_E2E_PKGS"/g80.core-*.g80pkg "$pk/core.g80pkg" || { echo "need exactly one g80.core-*.g80pkg in $G80_E2E_PKGS"; exit 1; }
+    for a in $APPS; do cp "$G80_E2E_PKGS/$a-"*.g80pkg "$pk/" || exit 1; done
+    (cd "$G80_E2E_PKGS" && shasum -a 256 ./*.g80pkg) | sed 's/^/  ready-made /' > "$EV/sources.txt"
+else
+    "$here/build_pkgs.sh" $REBUILD "$pk" "$EV" $APPS > "$EV/sources.txt" || { cat "$EV/sources.txt"; echo "packages failed"; exit 1; }
+fi
 cat "$EV/sources.txt"
 APKG=""
 for a in $APPS; do APKG="$APKG $(ls "$pk/$a-"*.g80pkg)" || exit 1; done
