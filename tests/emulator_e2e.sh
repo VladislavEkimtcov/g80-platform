@@ -43,7 +43,7 @@
 #       selftest_failed; the card stays armed in both
 #
 #   --fast     G80CP_TIME_SCALE=0.25 for the guide (E3 always runs at real time)
-#   --keep     leave the VM running at the end
+#   --keep     leave the VM running at the end, with the card in its slot (build/e2e/kept_card.img)
 #   --rebuild  build every package again. Without it a package is reused when nothing it is made of has changed
 #              (tests/build_pkgs.sh: by file content, so uncommitted edits count)
 #   G80_E2E_PKGS=D (environment)  use the .g80pkg files in folder D as they are (one g80.core-*, one per app), for
@@ -897,6 +897,11 @@ if [ -n "$PENDING" ]; then echo "== reboot for the pending checks ($PENDING)"; p
 case " $SCEN " in *" E3 "*)
     [ "$(img_sha "$CARD")" = "$OEMSHA" ] && ok "Mac reads the main card image: OEM package files at its root, byte for byte" || bad "card image root on the Mac" "$(img_sha "$CARD")" ;;
 esac
+if [ "$KEEP" = 1 ]; then    # what comes after us (g80-app-carplay service_emulator_e2e.sh) wants the card in the slot
+    kept=$repo/build/e2e/kept_card.img
+    mv -f "$CARD" "$kept" && sleep 3 && "$emu" sd insert "$kept" >/dev/null 2>&1 && until_guest 20 "grep -q ' /navi ' /proc/mounts" \
+        && echo "  kept card in the slot: $kept" || echo "  the kept card did not go in: $kept"
+fi
 
 echo
 echo "performance ($PERF):"; sed 's/^/  /' "$PERF"
