@@ -7,6 +7,7 @@
  *   host.c        spawning, the g80app/1 conversation, closing, reaping
  *   appop.c       wipe an app's data / uninstall it, and the facts of its info page (spec 30 §5.4)
  *   svc.c         services: an app's companion process started at boot, g80svc/1 (spec 30 §10)
+ *   audio.c       which app may use the car's sound: music, speech, a talk (spec 30 §11)
  *   ui.c          drawing and input on the launcher's own screens
  *   popup.c       the car's own pop-ups, drawn over whatever is open (spec 30 §5.3)
  *   launcher.c    main, the poll loop, timers, modes, the headless script
@@ -22,7 +23,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.10.0"
+#define L_VERSION      "1.11.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -218,6 +219,14 @@ void host_menu_item(int slot);
 /* The car's pop-up (popup.c) opens / closes over the open app: hide it as under the app menu, bring it back. */
 void host_pop_hide(void);
 void host_pop_show(void);
+/* The side (spec 30 §5.5, launcher 1.11.0): a parked resident app goes on running there while another app is
+ * open (G.side), and is the parked app again when that one closes. host_on_side: 1 = it is that app. */
+int  host_on_side(const char *id, const char *root);
+/* 1 if the open app may be covered by one that was not asked for on the screen (a plug-in): its service plays on. */
+int  host_coverable(void);
+/* Close an app wherever it is (open, parked, on the side); host_close_all: both of them. */
+void host_close_app(const char *id, const char *root, const char *why);
+void host_close_all(const char *why, unsigned term_ms, unsigned kill_ms);
 /* Forward a key to the open app (BACK starts the 150 ms answer wait). */
 void host_key(const keyev *k);
 /* Lifecycle from the shell. */
@@ -225,7 +234,7 @@ void host_bg(void);
 void host_fg(void);
 void host_lang(const char *lang);
 void host_parked(int parked);
-/* Poll support: fill fds of the open app; handle readiness. */
+/* Poll support: fill fds of the open app and the one on the side (max >= 2); handle readiness. */
 int  host_pollfds(struct pollfd *p, int max);
 void host_io(struct pollfd *p, int n);
 /* Reap children after SIGCHLD (waitpid(-1, WNOHANG) loop). */
@@ -339,6 +348,22 @@ void svc_release(const char *id, const char *root);
 /* 1 while a process of that app's service is alive. */
 int  svc_alive(const char *id, const char *root);
 
+/* For audio.c: slots are indexes of the service table. svc_kill: SIGKILL, restarted as after a crash. */
+const char *svc_id(int slot);
+void svc_say(int slot, const char *line);
+void svc_kill(int slot, const char *why);
+
+/* ---------------------------------------------------------------- the car's sound (audio.c, spec 30 §11) */
+/* "audio <rest>" from a service; -1 if it is no line of ours. */
+int  audio_line(int slot, const char *rest);
+/* 1 while that service has the music or speaks. */
+int  audio_holds(int slot);
+/* The service's process is gone. */
+void audio_gone(int slot);
+uint64_t audio_timers(uint64_t now);
+/* Headless state: "music" -> "surround:held", "voice" -> "carplay:talk". */
+void audio_state(const char *key, char *out, size_t n);
+
 /* ---------------------------------------------------------------- UI (ui.c) */
 enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU, SCR_INFO };
 
@@ -402,6 +427,7 @@ typedef struct lstate {
     int ptr_target, ptr_down;        /* touch target at DOWN (ui.c) */
 
     hosted app;
+    hosted side;                     /* a parked resident app beside the open one (spec 30 §5.5) */
     closing cl[L_MAX_CLOSING];
 
     char toast[160];

@@ -1,7 +1,8 @@
 /* host.c — hosting apps (spec 30 §5, spec 70 §5): memory guard, child window, fork/exec with fd 3, the
  * g80app/1 conversation, BACK arbitration, bg/fg (SIGSTOP/SIGCONT), pings, closing (quit -> TERM -> KILL)
  * and reaping. Never waits for a child synchronously: reaping is waitpid(-1, WNOHANG) after SIGCHLD.
- * A resident app may "park" (spec 30 §5.1): hidden behind the grid, still running, back on its tile.
+ * A resident app may "park" (spec 30 §5.1): hidden behind the grid, still running, back on its tile. When
+ * another app is opened then, it goes to the side (G.side, §5.5) and runs on there.
  * Apps run from their medium (<root>/g80apps/<id>) and write to it (<root>/Documents/<id>): data, log,
  * HOME, TMPDIR and stderr all land on the card, never on the DIS. */
 #include <errno.h>
@@ -28,6 +29,7 @@ extern char **environ;
 #define T_BACK_MS     150
 #define T_STOP_MS     100
 #define T_PING_MS     10000
+#define SIDE_SPARE_MB 100            /* free beyond the new app's min_free_mb, or the parked app is ended as before 1.11.0 */
 #define MAX_ENV       256
 #define ERR_CAP       (1024 * 1024)
 
@@ -99,15 +101,21 @@ void host_kill_all(void)
 {
     int i;
     if (G.app.active && G.app.pid > 0) kill(-G.app.pid, SIGKILL);
+    if (G.side.active && G.side.pid > 0) kill(-G.side.pid, SIGKILL);
     for (i = 0; i < L_MAX_CLOSING; i++)
         if (G.cl[i].used && G.cl[i].pid > 0) kill(-G.cl[i].pid, SIGKILL);
     svc_kill_all();
 }
 
+static int is_app(const hosted *a, const char *id, const char *root)
+{
+    return a->active && !strcmp(a->m.id, id) && !strcmp(a->m.root, root);
+}
+
 int host_app_alive(const char *id, const char *root)
 {
     int i;
-    if (G.app.active && !strcmp(G.app.m.id, id) && !strcmp(G.app.m.root, root)) return 1;
+    if (is_app(&G.app, id, root) || is_app(&G.side, id, root)) return 1;
     for (i = 0; i < L_MAX_CLOSING; i++)
         if (G.cl[i].used && !strcmp(G.cl[i].id, id) && !strcmp(G.cl[i].root, root)) return 1;
     return 0;
@@ -116,17 +124,93 @@ int host_app_alive(const char *id, const char *root)
 int host_idle(void)
 {
     int i;
-    if (G.app.active) return 0;
+    if (G.app.active || G.side.active) return 0;
     for (i = 0; i < L_MAX_CLOSING; i++) if (G.cl[i].used) return 0;
     return 1;
 }
 
 /* app_send: one L->A line (traced); no-op for protocol none / closed channel. */
-static void app_send(const char *line)
+static void send_to(hosted *a, const char *line)
 {
-    if (G.app.ch.fd < 0) return;
-    trace("A> %s %s", G.app.m.id, line);
-    if (chan_send(&G.app.ch, line) != 0) g80_log("app %s: send failed: %.40s", G.app.m.id, line);
+    if (a->ch.fd < 0) return;
+    trace("A> %s %s", a->m.id, line);
+    if (chan_send(&a->ch, line) != 0) g80_log("app %s: send failed: %.40s", a->m.id, line);
+}
+static void app_send(const char *line) { send_to(&G.app, line); }
+
+static void close_one(hosted *a, const char *why, int kill_now, unsigned term_ms, unsigned kill_ms, int toast_on_crash);
+
+/* ---- the side (spec 30 §5.5). The record moves by copying; nothing keeps a pointer into it, and it never moves
+ * while its channel is being read (reading; the side app's want-fg waits in side_want). */
+static int reading, side_want;
+
+int host_on_side(const char *id, const char *root) { return is_app(&G.side, id, root); }
+
+/* log_load: what two apps at a time cost, for the log. */
+static void log_load(const char *what, const char *id)
+{
+    char load[64] = "?";
+    int fd = open("/proc/loadavg", O_RDONLY | O_NONBLOCK);
+    if (fd >= 0) {
+        ssize_t r = read(fd, load, sizeof load - 1);
+        load[r > 0 ? r : 0] = 0;
+        load[strcspn(load, "\n")] = 0;
+        close(fd);
+    }
+    g80_log("side: %s %s (%ld MB free, load %s)", id, what, host_free_mb(), load);
+}
+
+static void side_put(void)
+{
+    if (G.side.active) close_one(&G.side, "another app goes to the side", 0, 2000, 4000, 0);
+    G.side = G.app;
+    memset(&G.app, 0, sizeof G.app);
+    G.app.ch.fd = -1;
+    side_want = 0;
+    log_load("runs on beside the next app", G.side.m.id);
+    trace("side-put %s", G.side.m.id);
+}
+
+/* side_back: no other app is open (or about to be) any more: the side app is the parked app again. */
+static void side_back(void)
+{
+    if (!G.side.active || G.app.active || reading || media_pending()) return;
+    G.app = G.side;
+    memset(&G.side, 0, sizeof G.side);
+    G.side.ch.fd = -1;
+    side_want = 0;
+    log_load("is the parked app again", G.app.m.id);
+    trace("side-back %s", G.app.m.id);
+    request_redraw();
+}
+
+/* host_coverable: closing the open app's screen loses nothing the driver hears: it is no resident app and its own
+ * service runs on (a music player). A game is not covered. */
+int host_coverable(void)
+{
+    const hosted *a = &G.app;
+    return a->active && !a->parked && !a->menu && !a->m.resident && svc_alive(a->m.id, a->m.root);
+}
+
+/* side_front: the side app comes to the front; the open one closes, or takes the side if it can be kept. */
+static int side_front(const char *why)
+{
+    hosted t;
+    if (!G.side.active || media_pending()) return -1;
+    if (G.app.active && G.app.m.resident) {
+        host_park("another app comes");
+        t = G.app;
+        G.app = G.side;
+        G.side = t;
+        log_load("runs on beside the next app", G.side.m.id);
+        trace("side-swap %s %s", G.app.m.id, G.side.m.id);
+    } else {
+        if (G.app.active) host_close("another app opened", 0, 2000, 4000);
+        side_back();
+    }
+    side_want = 0;
+    host_unpark(why);
+    return 0;
 }
 
 int host_open(int idx)
@@ -137,16 +221,22 @@ int host_open(int idx)
 
     if (media_pending() || idx < 0 || idx >= G.napps) return -1;
     m = &G.apps[idx];
+    freemb = host_free_mb();
+    if (is_app(&G.side, m->id, m->root)) return side_front("tile");
     if (G.app.active && G.app.parked) {
         if (!strcmp(G.app.m.id, m->id)) { host_unpark("tile"); return 0; }
-        /* one app at a time (spec 30 §5): opening another app ends the parked one */
-        snprintf(buf, sizeof buf, "%s closed", G.app.m.name);
-        host_close("another app opened", 0, 2000, 4000);
-        ui_toast(buf, 3000);
+        if (freemb < 0 || freemb >= m->min_free_mb + SIDE_SPARE_MB) {
+            side_put();     /* it runs on beside the new one (spec 30 §5.5) */
+        } else {            /* not enough memory for both: opening another app ends the parked one */
+            g80_log("side: %ld MB free, %s needs %d + %d: %s is closed", freemb, m->id, m->min_free_mb, SIDE_SPARE_MB, G.app.m.id);
+            snprintf(buf, sizeof buf, "%s closed", G.app.m.name);
+            host_close("another app opened", 0, 2000, 4000);
+            ui_toast(buf, 3000);
+            freemb = host_free_mb();
+        }
     }
     if (G.app.active) return -1;
 
-    freemb = host_free_mb();
     if (freemb >= 0 && freemb < m->min_free_mb) {
         snprintf(buf, sizeof buf, "Not enough memory for %s", m->name);
         ui_toast(buf, 3000);
@@ -231,7 +321,7 @@ int host_spawn(const manifest *m)
     snprintf(e_home, sizeof e_home, "HOME=%s", datadir);
     snprintf(e_tmp, sizeof e_tmp, "TMPDIR=%s", datadir);
     envp[ne++] = e_id; envp[ne++] = e_dir; envp[ne++] = e_data; envp[ne++] = e_lang; envp[ne++] = e_log;
-    envp[ne++] = e_home; envp[ne++] = e_tmp;
+    envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_AUDIO=1";      /* spec 30 §11 */
     if (G.font_dir[0]) { snprintf(e_font, sizeof e_font, "G80_FONT_DIR=%s", G.font_dir); envp[ne++] = e_font; }
     for (i = 0; i < m->nenv; i++) {
         char *kv;
@@ -337,10 +427,10 @@ static closing *closing_add(void)
     return NULL;
 }
 
-/* host_close_impl: common close; toast_on_crash for an app that dropped fd 3 by itself. */
-static void host_close_impl(const char *why, int kill_now, unsigned term_ms, unsigned kill_ms, int toast_on_crash)
+/* close_one: common close of the open app or the one on the side; toast_on_crash for an app that dropped fd 3
+ * by itself. */
+static void close_one(hosted *a, const char *why, int kill_now, unsigned term_ms, unsigned kill_ms, int toast_on_crash)
 {
-    hosted *a = &G.app;
     uint64_t now = now_ms();
     closing *c;
     if (!a->active) return;
@@ -355,7 +445,7 @@ static void host_close_impl(const char *why, int kill_now, unsigned term_ms, uns
     }
     if (a->pid > 0) {
         if (a->stopped) { sig_group(a->pid, SIGCONT, a->m.id); a->stopped = 0; }
-        if (!kill_now && a->ch.fd >= 0) { app_send("quit"); chan_flush(&a->ch); }
+        if (!kill_now && a->ch.fd >= 0) { send_to(a, "quit"); chan_flush(&a->ch); }
         c = closing_add();
         if (!c || kill_now) {
             sig_group(a->pid, SIGKILL, a->m.id);
@@ -377,7 +467,7 @@ static void host_close_impl(const char *why, int kill_now, unsigned term_ms, uns
     a->pid = 0;
     a->back_wait = 0;
     a->t_stop = 0;
-    if (G.screen == SCR_APP || G.screen == SCR_MENU) ui_set_screen(SCR_GRID);   /* a parked app closes behind the grid/settings */
+    if (a == &G.app && (G.screen == SCR_APP || G.screen == SCR_MENU)) ui_set_screen(SCR_GRID);   /* a parked app closes behind the grid/settings */
     a->parked = 0;
     a->menu = 0;
     a->pop = 0;
@@ -386,7 +476,19 @@ static void host_close_impl(const char *why, int kill_now, unsigned term_ms, uns
 
 void host_close(const char *why, int kill_now, unsigned term_ms, unsigned kill_ms)
 {
-    host_close_impl(why, kill_now, term_ms, kill_ms, 0);
+    close_one(&G.app, why, kill_now, term_ms, kill_ms, 0);
+}
+
+void host_close_app(const char *id, const char *root, const char *why)
+{
+    if (is_app(&G.app, id, root)) close_one(&G.app, why, 0, 2000, 4000, 0);
+    if (is_app(&G.side, id, root)) close_one(&G.side, why, 0, 2000, 4000, 0);
+}
+
+void host_close_all(const char *why, unsigned term_ms, unsigned kill_ms)
+{
+    close_one(&G.side, why, 0, term_ms, kill_ms, 0);
+    close_one(&G.app, why, 0, term_ms, kill_ms, 0);
 }
 
 /* map_app: map the app window (on ready or after 3 s). */
@@ -554,26 +656,10 @@ void host_menu_close(void)
     host_close("menu", 0, 2000, 4000);
 }
 
-/* on_app_line: one validated A->L line. */
-static void on_app_line(void *ud, const char *line)
+/* common_line: title, menu-label, log: the same wherever the app is. 1 = it was one of them. */
+static int common_line(hosted *a, const char *line)
 {
-    hosted *a = &G.app;
-    (void)ud;
-    if (!a->active) return;
-    trace("A< %s %s", a->m.id, line);
-    if (!strcmp(line, "ready")) {
-        if (!a->ready) g80_log("ready %s after %llu ms", a->m.id, (unsigned long long)(now_ms() - a->t_open));
-        a->ready = 1;
-        map_app();
-        request_redraw();
-    } else if (!strcmp(line, "back-handled")) {
-        a->back_wait = 0;
-    } else if (!strcmp(line, "park")) {
-        host_park("app asked");
-    } else if (!strcmp(line, "back-unhandled")) {
-        a->back_wait = 0;
-        host_close("back-unhandled", 0, 2000, 4000);
-    } else if (!strncmp(line, "title ", 6) || !strcmp(line, "title")) {
+    if (!strncmp(line, "title ", 6) || !strcmp(line, "title")) {
         const char *t = line[5] ? line + 6 : "";
         char tt[61];
         size_t n = strlen(t);
@@ -604,6 +690,45 @@ static void on_app_line(void *ud, const char *line)
                 }
             }
         }
+    } else if (!strncmp(line, "log ", 4)) {
+        g80_log("app %s: %.400s", a->m.id, line + 4);
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+/* on_side_line: an app on the side is out of sight: what it says about itself is kept, and it may ask for the
+ * front; everything else (a late back-handled, park, ready, notice) means nothing now. */
+static void on_side_line(void *ud, const char *line)
+{
+    hosted *a = &G.side;
+    (void)ud;
+    if (!a->active) return;
+    trace("A< %s %s", a->m.id, line);
+    if (!common_line(a, line) && !strcmp(line, "want-fg")) side_want = 1;
+}
+
+/* on_app_line: one validated A->L line. */
+static void on_app_line(void *ud, const char *line)
+{
+    hosted *a = &G.app;
+    (void)ud;
+    if (!a->active) return;
+    trace("A< %s %s", a->m.id, line);
+    if (common_line(a, line)) return;
+    if (!strcmp(line, "ready")) {
+        if (!a->ready) g80_log("ready %s after %llu ms", a->m.id, (unsigned long long)(now_ms() - a->t_open));
+        a->ready = 1;
+        map_app();
+        request_redraw();
+    } else if (!strcmp(line, "back-handled")) {
+        a->back_wait = 0;
+    } else if (!strcmp(line, "park")) {
+        host_park("app asked");
+    } else if (!strcmp(line, "back-unhandled")) {
+        a->back_wait = 0;
+        host_close("back-unhandled", 0, 2000, 4000);
     } else if (!strncmp(line, "notice ", 7)) {   /* only while its owner looks at it or its menu */
         const char *t = line + 7;
         if (G.fg && !a->parked && *t && utf8_len(t) <= 200 && line_valid(t)) popup_notice(a->m.name, t);
@@ -611,8 +736,6 @@ static void on_app_line(void *ud, const char *line)
     } else if (!strcmp(line, "want-fg")) {
         if (a->parked) host_unpark("want-fg");   /* under the menu it stays there: the owner is choosing */
         if (!G.fg) shell_send("want-fg");   /* in front already: nothing to do */
-    } else if (!strncmp(line, "log ", 4)) {
-        g80_log("app %s: %.400s", a->m.id, line + 4);
     } else if (!strncmp(line, "pong ", 5)) {
         unsigned long n;
         if (!parse_ulong(line + 5, &n) && n == a->ping_n) { a->ping_out = 0; a->missed = 0; }
@@ -670,6 +793,7 @@ void host_lang(const char *lang)
     char line[32];
     snprintf(line, sizeof line, "lang %s", lang);
     if (G.app.active) app_send(line);
+    if (G.side.active) send_to(&G.side, line);
 }
 
 void host_parked(int parked)
@@ -677,35 +801,56 @@ void host_parked(int parked)
     char line[24];
     snprintf(line, sizeof line, "parked %s", parked == 1 ? "1" : parked == 0 ? "0" : "?");
     if (G.app.active) app_send(line);
+    if (G.side.active) send_to(&G.side, line);
 }
 
 int host_pollfds(struct pollfd *p, int max)
 {
-    if (max < 1 || !G.app.active || G.app.ch.fd < 0) return 0;
-    p[0].fd = G.app.ch.fd;
-    p[0].events = POLLIN | (chan_pending(&G.app.ch) ? POLLOUT : 0);
-    p[0].revents = 0;
-    return 1;
+    hosted *h[2] = { &G.app, &G.side };
+    int i, n = 0;
+    for (i = 0; i < 2 && n < max; i++) {
+        if (!h[i]->active || h[i]->ch.fd < 0) continue;
+        p[n].fd = h[i]->ch.fd;
+        p[n].events = POLLIN | (chan_pending(&h[i]->ch) ? POLLOUT : 0);
+        p[n].revents = 0;
+        n++;
+    }
+    return n;
 }
 
 void host_io(struct pollfd *p, int n)
 {
-    hosted *a = &G.app;
-    if (n < 1 || !a->active || p[0].fd != a->ch.fd || a->ch.fd < 0) return;
-    if (p[0].revents & POLLOUT) chan_flush(&a->ch);
-    if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-        if (chan_read(&a->ch, on_app_line, NULL) != 0 && a->active && a->ch.eof) {
+    int i;
+    for (i = 0; i < n; i++) {
+        hosted *a = p[i].fd == G.app.ch.fd ? &G.app : &G.side;
+        if (!p[i].revents || !a->active || a->ch.fd < 0 || p[i].fd != a->ch.fd) continue;
+        if (p[i].revents & POLLOUT) chan_flush(&a->ch);
+        if (p[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+            int r;
+            reading = 1;
+            r = chan_read(&a->ch, a == &G.app ? on_app_line : on_side_line, NULL);
+            reading = 0;
             /* fd 3 closed by the app (exit, crash or a broken app): back to the grid */
-            host_close_impl("app closed its socket", 0, 2000, 4000, 1);
+            if (r != 0 && a->active && a->ch.eof) close_one(a, "app closed its socket", 0, 2000, 4000, 1);
         }
     }
+    if (side_want && G.side.active) {
+        int may = !G.app.active || G.app.parked || host_coverable();
+        g80_log("app %s: want-fg from the side%s", G.side.m.id, may ? "" : ": not now, another app is open");
+        if (may && side_front("want-fg") == 0 && !G.fg) shell_send("want-fg");
+    }
+    side_want = 0;
 }
 
 int host_kill_root(const char *root)
 {
     int i, any = 0;
     if (G.app.active && !strcmp(G.app.m.root, root)) {
-        host_close_impl("card removed", 1, 0, 0, 0);
+        close_one(&G.app, "card removed", 1, 0, 0, 0);
+        any = 1;
+    }
+    if (G.side.active && !strcmp(G.side.m.root, root)) {
+        close_one(&G.side, "card removed", 1, 0, 0, 0);
         any = 1;
     }
     for (i = 0; i < L_MAX_CLOSING; i++) {
@@ -717,16 +862,18 @@ int host_kill_root(const char *root)
     return any;
 }
 
-void host_cap_stderr(void)
+static void cap_stderr(const hosted *a)
 {
     struct stat st;
-    if (!G.app.active || !G.app.errpath[0]) return;
-    if (stat(G.app.errpath, &st) != 0 || st.st_size <= ERR_CAP) return;
-    if (truncate(G.app.errpath, 0) == 0) {
-        g80_log("app %s: stderr over 1 MB, truncated", G.app.m.id);
-        trace("stderr-cap %s", G.app.m.id);
+    if (!a->active || !a->errpath[0]) return;
+    if (stat(a->errpath, &st) != 0 || st.st_size <= ERR_CAP) return;
+    if (truncate(a->errpath, 0) == 0) {
+        g80_log("app %s: stderr over 1 MB, truncated", a->m.id);
+        trace("stderr-cap %s", a->m.id);
     }
 }
+
+void host_cap_stderr(void) { cap_stderr(&G.app); cap_stderr(&G.side); }
 
 /* describe: "exit=N" / "signal=N" for logs and traces. */
 static void describe(int st, char *out, size_t n)
@@ -741,19 +888,21 @@ void host_reap(void)
     int st, i;
     pid_t p;
     char d[32], buf[128];
+    hosted *a;
     while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
         describe(st, d, sizeof d);
-        if (G.app.active && p == G.app.pid) {
+        a = G.app.active && p == G.app.pid ? &G.app : G.side.active && p == G.side.pid ? &G.side : NULL;
+        if (a) {
             int crash = !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
-            g80_log("app %s exited by itself (%s)", G.app.m.id, d);
-            trace("reap %s %s", G.app.m.id, d);
-            G.app.pid = 0;   /* reaped: never signal this pid again */
+            g80_log("app %s exited by itself (%s)", a->m.id, d);
+            trace("reap %s %s", a->m.id, d);
+            a->pid = 0;   /* reaped: never signal this pid again */
             /* a helper the app forked lives on in its group with cwd/stderr.log on the medium, and would
              * keep it from going read-only (docs/37 H5): the group goes with its leader */
-            if (kill(-p, SIGKILL) == 0) g80_log("app %s: killed processes it left behind", G.app.m.id);
-            media_unref(G.app.m.root);
-            snprintf(buf, sizeof buf, "%s stopped", G.app.m.name);
-            host_close("exited", 0, 0, 0);
+            if (kill(-p, SIGKILL) == 0) g80_log("app %s: killed processes it left behind", a->m.id);
+            media_unref(a->m.root);
+            snprintf(buf, sizeof buf, "%s stopped", a->m.name);
+            close_one(a, "exited", 0, 0, 0, 0);
             if (crash) ui_toast(buf, 3000);
             continue;
         }
@@ -783,6 +932,7 @@ uint64_t host_timers(uint64_t now)
     hosted *a = &G.app;
     uint64_t next = UINT64_MAX;
     int i;
+    side_back();     /* the app beside it closed (or did not start): the side app is the parked app again */
     if (a->active) {
         if (!a->mapped && !a->parked) {
             if (now >= a->t_open + T_MAP_MS) map_app();

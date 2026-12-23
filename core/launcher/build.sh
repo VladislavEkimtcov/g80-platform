@@ -9,7 +9,7 @@ REPO="$(cd "$L/../.." && pwd)"
 # shellcheck source=../../tools/toolchain.sh
 source "$REPO/tools/toolchain.sh"
 SDK="$REPO/sdk/c"
-SRCS=(launcher shellproto manifest media host appop svc ui popup win_x11 win_headless)
+SRCS=(launcher shellproto manifest media host appop svc audio ui popup win_x11 win_headless)
 what="${1:-target}"
 
 build_target() {

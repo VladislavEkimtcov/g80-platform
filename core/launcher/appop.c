@@ -96,6 +96,9 @@ static void clear_trash(int dfd)
     for (i = 0; i < n; i++) rm_at(dfd, names[i], 0);
 }
 
+/* The tests run on a computer: there it would wait for every other drive, for as long as somebody writes to one. */
+static void flush(void) { if (!G.headless) sync(); }
+
 static int helper(const char *root, const char *sub, const char *id)
 {
     static const char *subs[] = { "g80apps", "Documents" };
@@ -111,9 +114,9 @@ static int helper(const char *root, const char *sub, const char *id)
     dfd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (dfd < 0) return 2;
     if (renameat(dfd, id, dfd, trash) != 0) return 2;     /* nothing was changed */
-    sync();
+    flush();
     i = rm_at(dfd, trash, 0);
-    sync();
+    flush();
     return i == 0 ? 0 : 3;                                /* gone from use, but space is still taken */
 }
 
@@ -173,8 +176,7 @@ int appop_start(const manifest *m, int kind)
     media_ref(m->root);           /* no return to read-only until end() */
     g80_log("%s %s asked", kind == OP_WIPE ? "wipe" : "uninstall", m->id);
     trace("appop %s %s", kind == OP_WIPE ? "wipe" : "uninstall", m->id);
-    if (G.app.active && !strcmp(G.app.m.id, m->id) && !strcmp(G.app.m.root, m->root))
-        host_close("its files are being deleted", 0, 2000, 4000);     /* it was parked */
+    host_close_app(m->id, m->root, "its files are being deleted");     /* it was parked */
     svc_hold(m->id, m->root);
     snprintf(msg, sizeof msg, kind == OP_WIPE ? "Wiping the data of %s\xe2\x80\xa6" : "Removing %s\xe2\x80\xa6", m->name);
     ui_toast(msg, T_STOP_LIMIT_MS + T_DELETE_MS);

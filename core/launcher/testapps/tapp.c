@@ -12,7 +12,7 @@
  *   spew        write 64 KB to stderr every 20 ms (stderr cap test)
  *   forkchild   fork a helper at start that outlives the app (it ignores SIGTERM; pid in child.pid)
  * $TAPP_TITLE: sent as "title <text>" after ready.
- * Reports into $G80_HEADLESS: env.txt (cwd + the spec 70 variables at start), recv.txt (every line received), beat (a counter rewritten every 20 ms of
+ * Reports into $G80_HEADLESS: pid.txt, env.txt (cwd + the spec 70 variables at start), recv.txt (every line received), beat (a counter rewritten every 20 ms of
  * real time: it stops moving while the process is SIGSTOPped). */
 #include <errno.h>
 #include <fcntl.h>
@@ -136,6 +136,9 @@ int main(void)
             for (i = 0; vars[i]; i++) fprintf(f, "%s=%s\n", vars[i], getenv(vars[i]) ? getenv(vars[i]) : "(unset)");
             fclose(f);
         }
+        snprintf(path, sizeof path, "%s/pid.txt", dir);
+        f = fopen(path, "w");
+        if (f) { fprintf(f, "%d\n", (int)getpid()); fclose(f); }
     }
     for (;;) {
         struct pollfd p = { 3, POLLIN, 0 };

@@ -267,7 +267,7 @@ static void start_helper(medium *m, int rw)
     pid = fork();
     if (pid == 0) {
         media_helper_child();
-        if (!rw) sync();
+        if (!rw && !G.headless) sync();     /* tests run on a computer: it would wait for every other drive */
         if (cmd && *cmd) execl(cmd, cmd, mode, mp, (char *)NULL);
         else execl("/usr/bin/sudo", "sudo", "-n", "/bin/mount", "-n", "-o", mode, mp, (char *)NULL);
         _exit(127);

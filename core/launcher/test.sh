@@ -931,6 +931,133 @@ expect-state screen=app
 expect-state mapped=1
 expect-trace A> aa fg"
 
+# ------------------------------------------------------------------ the side (spec 30 §5.5, launcher 1.11.0)
+# the parked resident app runs on beside the one opened then, and is the parked app again when that one closes
+printf 'MemTotal: 2000000 kB\nMemFree: 900000 kB\nBuffers: 10240 kB\nCached: 20480 kB\n' > "$W/mem_big"
+PARKED='key push press
+await ready
+key back press
+await app park
+expect-state parked=1'
+ASIDE="$PARKED
+key jog press 1
+key push press
+expect-trace side-put aa
+expect-trace spawn bb
+await ready
+expect-state open=bb
+expect-state side=aa"
+export MEMINFO="$W/mem_big"
+ROOT="$W/rside"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"env":{"TAPP_MODE":"park","TAPP_TITLE":"On the way"}'; mkapp "$ROOT" bb Beta 2 ',"env":{"TAPP_MODE":"unhandled"}'
+run_case side_keep 0 "$ASIDE
+expect-not close aa
+expect-state toast=
+$(echo "check $BEAT_MOVING")
+wait 60000
+expect-not signal aa
+expect-not A> aa ping
+shell lang fr
+expect-trace A> aa lang fr
+shell parked 1
+expect-trace A> aa parked 1
+shell bg
+shell fg
+expect-state open=bb
+expect-not A> aa fg
+key back press
+expect-trace close bb back-unhandled
+expect-trace side-back aa
+expect-state open=aa
+expect-state parked=1
+expect-state side=none
+expect-state screen=grid
+expect-state title:aa=On the way
+key jog press -1
+key push press
+expect-trace unpark aa tile
+expect-state screen=app
+expect-state mapped=1"
+check_ok side_keep "the cost of two apps is logged" grep -q "side: aa runs on beside the next app (908 MB free" "$ROOT/log/launcher.log"
+rm -rf "$ROOT/state"; run_case side_quit 0 "$ASIDE
+shell quit"
+check_ok side_quit "both get quit and the launcher exits 0" sh -c "grep -q 'A> aa quit' $W/side_quit/trace.txt && grep -q 'A> bb quit' $W/side_quit/trace.txt && grep -q 'reap aa' $W/side_quit/trace.txt"
+rm -rf "$ROOT/state"; run_case side_poweroff 0 "$ASIDE
+shell ev 801
+expect-trace A> aa quit
+expect-trace A> bb quit
+expect-state side=none
+await exit
+expect-state open=none"
+rm -rf "$ROOT/state"; run_case side_pull 0 "$ASIDE
+expect-state refs:sd=2
+check sh -c 'grep -v \" $ROOT/sd \" $ROOT/mounts > $ROOT/mounts.new; cp $ROOT/mounts $ROOT/mounts.was; mv $ROOT/mounts.new $ROOT/mounts'
+poll-mounts
+expect-trace signal bb KILL
+expect-trace signal aa KILL
+expect-state open=none
+expect-state side=none
+await exit
+expect-state idle=1"
+[ -f "$ROOT/mounts.was" ] && mv "$ROOT/mounts.was" "$ROOT/mounts"
+rm -rf "$ROOT/state"; run_case side_crash 0 "$ASIDE
+check sh -c 'kill -9 \$(cat app-aa/pid.txt)'
+await trace reap aa signal=9
+expect-state side=none
+expect-state open=bb
+expect-state screen=app
+expect-state toast=Alpha stopped"
+rm -rf "$ROOT/state"; MEMINFO="$W/mem_ok" run_case side_low_memory 0 "$PARKED
+key jog press 1
+key push press
+expect-trace close aa another app opened
+expect-state toast=Alpha closed
+expect-trace spawn bb
+expect-state side=none"
+ROOT="$W/rside2"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"env":{"TAPP_MODE":"park"}'; mkapp "$ROOT" bb Beta 2 ',"resident":true,"env":{"TAPP_MODE":"park"}'; mkapp "$ROOT" cc Gamma 3 ',"resident":true,"env":{"TAPP_MODE":"park"}'
+run_case side_swap 0 "$ASIDE
+key back press
+await app park
+expect-state parked=1
+key jog press -1
+key push press
+expect-trace side-swap aa bb
+expect-trace unpark aa tile
+expect-state open=aa
+expect-state side=bb
+expect-state mapped=1
+key back press
+await app park
+key jog press 2
+key push press
+expect-trace close bb another app goes to the side
+expect-trace side-put aa
+expect-trace spawn cc
+await ready
+expect-state side=aa"
+ROOT="$W/rsideop"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"env":{"TAPP_MODE":"park"}'; mkapp "$ROOT" bb Beta 2 ',"resident":true,"env":{"TAPP_MODE":"park"}'
+run_case side_uninstall 0 "$ASIDE
+key back press
+await app park
+key jog press -1
+key menu press
+key jog press 3
+key push press
+key jog press -1
+key push press
+expect-trace close aa its files are being deleted
+await trace appop-end aa ok
+expect-state side=none
+expect-state open=bb
+expect-state parked=1"
+ROOT="$W/rside3"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"env":{"TAPP_MODE":"park,wantfgmenu"}'; mkapp "$ROOT" bb Beta 2
+run_case side_want_fg_game 0 "$ASIDE
+shell lang ru
+await trace A< aa want-fg
+expect-state open=bb
+expect-state side=aa
+expect-not close bb"
+unset MEMINFO
+
 # ------------------------------------------------------------------ fullscreen apps + the app menu (spec 30 §5.2, launcher 1.4.0)
 # app.json "fullscreen": the app window covers the header (1280x720 at 0,0); MENU opens the launcher's menu
 # over it: Back to <name> / Minimize (resident) / <close_label> or Close <name>.
@@ -1792,6 +1919,66 @@ expect-state open=bb
 expect-state screen=app"
 check_ok svc_open_busy "the dropped open is logged" grep -q "service cp: open dropped: app bb" "$ROOT/log/launcher.log"
 
+# launcher 1.11.0: an app whose own service runs on (a music player) only loses its screen; "open driver" gets past a game
+ROOT="$W/rsvcover"; mksvc "$ROOT" cp CarPlay 1 ',"resident":true,"env":{"TAPP_MODE":"park","TSVC_SEND":"open"}'; mksvc "$ROOT" mm Music 2 ''
+run_case svc_open_over_service 0 "key jog press 1
+key push press
+await ready
+expect-state open=mm
+wait 1000
+await trace spawn cp
+expect-trace V> cp ok opened
+await ready
+expect-state open=cp
+expect-state screen=app
+expect-state toast=
+expect-state svc:mm=run"
+check_ok svc_open_over_service "the music's screen closed, said in the log" grep -q "close mm: another app opened, its service runs on" "$ROOT/log/launcher.log"
+ROOT="$W/rsvcdrv"; mksvc "$ROOT" cp CarPlay 1 ',"env":{"TSVC_SEND":"open%driver"}'; mkapp "$ROOT" bb Bravo 2
+run_case svc_open_driver 0 "key jog press 1
+key push press
+await ready
+expect-state open=bb
+shell bg
+wait 1000
+await trace V> cp ok opened
+expect-sent want-fg
+expect-state open=cp"
+# the app on the side: a plug-in brings it back over a music app, not over a game
+ROOT="$W/rsvcside"; mksvc "$ROOT" cp CarPlay 1 ',"resident":true,"env":{"TAPP_MODE":"park","TSVC_WAIT":"go","TSVC_SEND":"open"}'; mksvc "$ROOT" mm Music 2 ''; mkapp "$ROOT" nn Nice 3
+MEMINFO="$W/mem_big" run_case svc_open_side 0 "key push press
+await ready
+key back press
+await app park
+key jog press 1
+key push press
+await trace spawn mm
+await ready
+expect-state side=cp
+wait 1000
+await trace svc-spawn cp
+check touch svc-cp/go
+await trace V> cp ok unparked
+expect-state open=cp
+expect-state side=none
+expect-state parked=0
+expect-state mapped=1"
+rm -rf "$ROOT/state"; MEMINFO="$W/mem_big" run_case svc_open_side_game 0 "key push press
+await ready
+key back press
+await app park
+key jog press 2
+key push press
+await trace spawn nn
+await ready
+expect-state side=cp
+wait 1000
+await trace svc-spawn cp
+check touch svc-cp/go
+await trace V> cp busy app nn
+expect-state open=nn
+expect-state side=cp"
+
 ROOT="$W/rsvcset"; mksvc "$ROOT" cp CarPlay 1 ',"env":{"TSVC_SEND":"open"}'
 run_case svc_open_settings 0 "key jog press 1
 key push press
@@ -1918,6 +2105,380 @@ wait 60000
 expect-not svc-spawn
 expect-state svc:aa=none
 expect-state apps=0"
+
+# ------------------------------------------------------------------ the car's sound (spec 30 §11, launcher 1.11.0)
+# aa and bb play, cc speaks; say.sh <id> <line> makes a service say a line (testapps/tsvc_say.py)
+cat > "$W/say.sh" <<'EOW'
+d="svc-$1"; n=1; while [ -e "$d/c$n" ] || [ -e "$d/d$n" ]; do n=$((n + 1)); done; echo "$2" > "$d/t"; mv "$d/t" "$d/c$n"
+EOW
+SAY="sh $W/say.sh"
+mksay() { mksvc "$ROOT" "$1" "$2" "$3"; cp "$L/testapps/tsvc_say.py" "$ROOT/sd/g80apps/$1/bin/svc"; }
+if command -v python3 >/dev/null; then
+ROOT="$W/raudio"; mksay aa Alpha 1; mksay bb Bravo 2; mksay cc Charlie 3
+run_case audio_free 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+expect-state music=aa:on
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY aa 'audio done music end'
+await trace V< aa audio done music end
+expect-state music=-:free
+check $SAY bb 'audio want music auto'
+await trace V< bb audio want music auto
+await trace V> bb audio yes music
+expect-state music=bb:on
+check grep -qx 1 svc-aa/env.txt"
+run_case audio_driver_takes 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music auto'
+await trace V< aa audio want music auto
+await trace V> aa audio yes music
+check $SAY bb 'audio want music driver'
+await trace V< bb audio want music driver
+await trace V> aa audio stop music bb
+expect-state music=aa:stopping
+expect-not V> bb audio yes
+check $SAY aa 'audio done music'
+await trace V< aa audio done music
+await trace V> bb audio yes music
+expect-state music=bb:on"
+run_case audio_auto_refused 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY bb 'audio want music auto'
+await trace V< bb audio want music auto
+await trace V> bb audio no music busy
+expect-not V> aa audio stop
+expect-state music=aa:on
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> aa audio hold
+check $SAY bb 'audio want music auto'
+await trace V< bb audio want music auto
+await trace V> bb audio no music busy"
+run_case audio_newest_waits 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY bb 'audio want music driver'
+await trace V< bb audio want music driver
+await trace V> aa audio stop music bb
+check $SAY cc 'audio want music driver'
+await trace V< cc audio want music driver
+await trace V> bb audio no music taken
+check $SAY bb 'audio want music auto'
+await trace V< bb audio want music auto
+await trace V> bb audio no music busy
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> cc audio no music taken
+check $SAY aa 'audio done music'
+await trace V< aa audio done music
+await trace V> aa audio yes music
+expect-state music=aa:on"
+run_case audio_withdrawn 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY bb 'audio want music driver'
+await trace V< bb audio want music driver
+await trace V> aa audio stop music bb
+check $SAY bb 'audio done music'
+await trace V< bb audio done music
+check $SAY aa 'audio done music'
+await trace V< aa audio done music
+expect-state music=-:free
+expect-not audio yes music"
+run_case audio_speech 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> aa audio hold
+expect-state music=aa:holding
+expect-state voice=cc:wait
+expect-not V> cc audio yes
+check $SAY aa 'audio held'
+await trace V< aa audio held
+await trace V> cc audio yes speech other
+expect-state music=aa:held
+expect-state voice=cc:speech
+check $SAY bb 'audio want speech'
+await trace V< bb audio want speech
+await trace V> bb audio no speech busy
+check $SAY bb 'audio want talk'
+await trace V< bb audio want talk
+await trace V> bb audio no talk busy
+wait 5000
+check $SAY cc 'audio done voice'
+await trace V< cc audio done voice
+await trace V> aa audio go
+expect-state music=aa:on
+expect-state voice=-:free
+check $SAY aa 'audio held'
+await trace V< aa audio held
+expect-state music=aa:on"
+run_case audio_speech_own 0 "wait 1000
+await trace svc-spawn cc
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> cc audio yes speech own
+check $SAY cc 'audio want talk'
+await trace V< cc audio want talk
+await trace V> cc audio yes talk own
+wait 200000
+expect-state voice=cc:talk
+check $SAY cc 'audio done voice car'
+await trace V< cc audio done voice car
+expect-state voice=-:free"
+run_case audio_same_app_talk 0 "wait 1000
+await trace svc-spawn cc
+check $SAY cc 'audio want music driver'
+await trace V< cc audio want music driver
+await trace V> cc audio yes music
+check $SAY cc 'audio want talk'
+await trace V< cc audio want talk
+await trace V> cc audio yes talk own
+expect-not V> cc audio hold
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio no music voice
+expect-state music=cc:on
+check $SAY cc 'audio done voice'
+await trace V< cc audio done voice
+expect-state music=cc:on
+expect-not V> cc audio go"
+run_case audio_no_music_in_voice 0 "wait 1000
+await trace svc-spawn cc
+check $SAY cc 'audio want talk'
+await trace V< cc audio want talk
+await trace V> cc audio yes talk own
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio no music voice
+check $SAY bb 'audio want music auto'
+await trace V< bb audio want music auto
+await trace V> bb audio no music voice
+check $SAY cc 'audio done voice'
+await trace V< cc audio done voice
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music"
+run_case audio_held_timeout 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> aa audio hold
+wait 999
+expect-not V> cc audio yes
+wait 1
+await trace V> cc audio yes speech other
+expect-state music=aa:held"
+run_case audio_voice_over_quickly 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> aa audio hold
+check $SAY cc 'audio done voice'
+await trace V< cc audio done voice
+await trace V> aa audio go
+check $SAY aa 'audio held'
+await trace V< aa audio held
+expect-state music=aa:on
+expect-not V> cc audio yes"
+run_case audio_stop_kill 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY bb 'audio want music driver'
+await trace V< bb audio want music driver
+await trace V> aa audio stop music bb
+wait 2999
+expect-not svc-signal
+wait 1
+expect-trace svc-signal aa KILL
+await trace svc-reap aa signal=9
+expect-not V> bb audio yes
+wait 1000
+await trace V> bb audio yes music
+expect-state music=bb:on
+wait 2000
+expect-trace svc-spawn aa 2"
+run_case audio_crash_music 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> aa audio hold
+check $SAY aa 'audio held'
+await trace V< aa audio held
+await trace V> cc audio yes speech other
+check sh -c 'kill -9 \$(cat svc-aa/pid.txt)'
+await trace V> cc audio yes speech own
+await trace svc-reap aa signal=9
+expect-state music=-:free
+check $SAY cc 'audio done voice'
+await trace V< cc audio done voice
+check $SAY bb 'audio want music driver'
+await trace V< bb audio want music driver
+expect-not V> bb audio yes
+wait 1000
+await trace V> bb audio yes music"
+run_case audio_crash_voice 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY cc 'audio want talk'
+await trace V< cc audio want talk
+await trace V> aa audio hold
+check $SAY aa 'audio held'
+await trace V< aa audio held
+await trace V> cc audio yes talk other
+check sh -c 'kill -9 \$(cat svc-cc/pid.txt)'
+await trace svc-reap cc signal=9
+wait 999
+expect-not V> aa audio go
+wait 1
+await trace V> aa audio go
+expect-state music=aa:on"
+run_case audio_music_ends_in_voice 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> aa audio hold
+check $SAY aa 'audio done music car'
+await trace V< aa audio done music car
+await trace V> cc audio yes speech own
+check $SAY cc 'audio done voice'
+await trace V< cc audio done voice
+expect-not V> aa audio go
+expect-state music=-:free"
+run_case audio_voice_during_handover 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY bb 'audio want music driver'
+await trace V< bb audio want music driver
+await trace V> aa audio stop music bb
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+expect-not V> cc audio yes
+check $SAY aa 'audio done music'
+await trace V< aa audio done music
+await trace V> cc audio yes speech own
+await trace V> bb audio no music voice"
+run_case audio_lines_cross 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio held'
+await trace V< aa audio held
+check $SAY aa 'audio done music'
+await trace V< aa audio done music
+check $SAY aa 'audio done voice'
+await trace V< aa audio done voice
+expect-state music=-:free
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY bb 'audio done music'
+await trace V< bb audio done music
+check $SAY bb 'audio done voice'
+await trace V< bb audio done voice
+check $SAY bb 'audio held'
+await trace V< bb audio held
+expect-state music=aa:on
+expect-state voice=-:free"
+run_case audio_eof_holding 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY aa EOF
+await trace svc-eof aa
+expect-not svc-signal
+wait 1000
+expect-trace svc-signal aa KILL
+await trace svc-reap aa signal=9
+expect-state music=-:free
+check $SAY bb EOF
+await trace svc-eof bb
+wait 5000
+expect-not svc-signal bb"
+run_case audio_speech_90s 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> aa audio hold
+check $SAY aa 'audio held'
+await trace V< aa audio held
+await trace V> cc audio yes speech other
+wait 89000
+expect-state voice=cc:speech
+wait 1000
+await trace V> aa audio go
+expect-state voice=-:free"
+run_case audio_unknown 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want everything'
+await trace V< aa audio want everything
+expect-state music=-:free
+expect-state voice=-:free"
+check_ok audio_unknown "said in the log" grep -q "service aa: unknown line: audio want everything" "$ROOT/log/launcher.log"
+run_case audio_pull 0 "wait 1000
+await trace svc-spawn cc
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+await trace V> aa audio yes music
+check $SAY cc 'audio want speech'
+await trace V< cc audio want speech
+await trace V> aa audio hold
+check $SAY aa 'audio held'
+await trace V< aa audio held
+await trace V> cc audio yes speech other
+check grep -v ' $ROOT/sd ' $ROOT/mounts > $ROOT/m2; cp $ROOT/mounts $ROOT/m1; cp $ROOT/m2 $ROOT/mounts
+poll-mounts
+sleep 500
+expect-state svc:aa=none
+expect-state svc:cc=none
+expect-state music=-:free
+expect-state voice=-:free
+check cp $ROOT/m1 $ROOT/mounts
+poll-mounts
+await trace svc-spawn cc 1
+check $SAY aa 'audio want music driver'
+await trace V< aa audio want music driver
+expect-not V> aa audio yes
+wait 1000
+await trace V> aa audio yes music"
+else
+    echo "skip audio (no python3)"
+fi
 
 # the real CarPlay folder (build/carplay, if built): its app.json passes with the service, and the
 # service (cp_service.py, both options 0 by default) exits 0 at once and is not restarted

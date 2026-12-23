@@ -22,6 +22,7 @@
 # wrong result, tool missing, Python 2.7, nothing of it left in /tmp).
 # G80_CARTRIDGE=<card armed by make_cartridge.sh --arm install> adds T21 (check with the real card).
 set -u
+sync() { :; }; export -f sync      # this computer's sync waits for every drive it has, also a slow SD card another program is writing
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 FW=${G80_FW_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked}/rootfs

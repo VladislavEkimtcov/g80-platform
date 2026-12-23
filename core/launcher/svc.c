@@ -5,9 +5,10 @@
  * A service runs as the apps do (same user, same environment, its own process group, SIGKILLed when the
  * launcher dies) but holds nothing on its medium while it only runs: cwd "/", stderr in RAM
  * (/tmp/g80svc-<id>.err, 256 KB cap), so a pulled card can always be unmounted, and the medium is not made
- * writable for it. It talks g80svc/1 on fd 3 and may ask for exactly two things:
- *   open        open its own app (never interrupts another app or the owner's screen in Apps)
+ * writable for it. It talks g80svc/1 on fd 3 and may ask for exactly three things:
+ *   open        open its own app (never interrupts a game or the owner's screen in Apps; "open driver" may)
  *   rw / ro     its medium writable for a short write (granted at most 10 s), then read-only again
+ *   audio ...   the car's sound (audio.c)
  * Exit 0 = done (not restarted). Any other end = restarted after 2, 4, 8, 16, 32 s; after 5 restarts in one
  * launcher run (one boot) it is left off, logged, and shown on Settings. Nothing here blocks or waits. */
 #include <errno.h>
@@ -38,6 +39,7 @@ extern char **environ;
 #define T_RW_WAIT_MS   4000           /* an rw request is answered within this (the helper's 3 s + slack) */
 #define T_RW_HOLD_MS   10000          /* a granted rw is taken back after this */
 #define T_OPEN_GAP_MS  2000           /* open requests closer than this: "busy too-soon" */
+#define T_EOF_MS       1000           /* a service without its line that has the sound: this long to end by itself */
 #define T_CAP_MS       2000           /* stderr cap check */
 #define MAX_LOG_LINES  200            /* lines a service may put into launcher.log per run */
 #define ERR_CAP        (256 * 1024)
@@ -61,6 +63,7 @@ typedef struct service {
     int rw_tried;
     uint64_t t_rw;                    /* asked: answer deadline; granted: hold deadline */
     uint64_t t_open_next;
+    uint64_t t_eof;                   /* it closed its line with the sound in its hands: killed at this time */
     int nlog;
     char errpath[600];
 } service;
@@ -224,6 +227,7 @@ static void spawn(service *s)
     snprintf(e_run, sizeof e_run, "G80_SERVICE_RUN=%d", s->runs + 1);
     envp[ne++] = e_id; envp[ne++] = e_dir; envp[ne++] = e_data; envp[ne++] = e_lang; envp[ne++] = e_log;
     envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_SERVICE=1"; envp[ne++] = e_run;
+    envp[ne++] = "G80_AUDIO=1";      /* it may ask for the car's sound (spec 30 §11) */
     if (G.font_dir[0]) { snprintf(e_font, sizeof e_font, "G80_FONT_DIR=%s", G.font_dir); envp[ne++] = e_font; }
     for (i = 0; i < m->nenv; i++) {
         char *kv;
@@ -352,21 +356,25 @@ static void open_busy(service *s, const char *why)
     reply(s, line);
 }
 
-/* req_open: "open" = open the service's own app. The owner is never interrupted: another app open (in
- * front, parked or under its menu), Settings / a dialog on the screen, or an open already starting = busy,
- * dropped (the service may ask again later). Apps in the background: the app opens there and Apps asks the
- * shell for the front (want-fg). */
-static void req_open(service *s)
+/* req_open: "open" = open the service's own app. The owner is not interrupted: an app in front that would lose
+ * something (a game, CarPlay), its menu, Settings / a dialog on the screen, or an open already starting = busy,
+ * dropped (the service may ask again later). An app whose own service runs on (a music player) only loses its
+ * screen, a parked one goes to the side (spec 30 §5.5). driver ("open driver"): the driver tapped something of
+ * this app elsewhere in the car, so whatever is open makes room. Apps in the background: the app opens there
+ * and Apps asks the shell for the front (want-fg). */
+static void req_open(service *s, int driver)
 {
     uint64_t now = now_ms();
     hosted *a = &G.app;
     int own = a->active && !strcmp(a->m.id, s->m.id) && !strcmp(a->m.root, s->m.root), k;
+    int side = host_on_side(s->m.id, s->m.root), other = a->active && !own;
+    long mb;
     char why[64];
 
     if (now < s->t_open_next) { open_busy(s, "too-soon"); return; }
     s->t_open_next = now + T_OPEN_GAP_MS;
     if (G.quitting || G.screen == SCR_OFF) { open_busy(s, "off"); return; }
-    if (a->active && !own) { snprintf(why, sizeof why, "app %s", a->m.id); open_busy(s, why); return; }
+    if (other && !a->parked && !driver && !host_coverable()) { snprintf(why, sizeof why, "app %s", a->m.id); open_busy(s, why); return; }
     if (own && a->menu) { open_busy(s, "menu"); return; }
     if (own && !a->parked) {
         if (!G.fg) shell_send("want-fg");
@@ -374,8 +382,18 @@ static void req_open(service *s)
         reply(s, "ok already");
         return;
     }
-    if (G.fg && (G.screen != SCR_GRID || G.confirm || G.app_menu)) { open_busy(s, "screen"); return; }
+    if (G.fg && !(other && !a->parked) && (G.screen != SCR_GRID || G.confirm || G.app_menu)) { open_busy(s, "screen"); return; }
     if (!own && media_pending()) { open_busy(s, "starting"); return; }
+    for (k = 0; k < G.napps; k++)
+        if (!strcmp(G.apps[k].id, s->m.id) && !strcmp(G.apps[k].root, s->m.root)) break;
+    if (!own && k == G.napps) { svc_log(s, "open refused: app not listed"); reply(s, "refused gone"); return; }
+    if (other && !a->parked) {
+        mb = host_free_mb();
+        if (!side && mb >= 0 && mb < G.apps[k].min_free_mb) { svc_log(s, "open refused (memory)"); reply(s, "refused"); return; }
+        svc_log(s, "open: %s makes room", a->m.id);
+        if (a->m.resident) host_park("another app comes");
+        else host_close(driver ? "another app opened" : "another app opened, its service runs on", 0, 2000, 4000);
+    }
     if (!G.fg && G.screen != SCR_GRID) { G.confirm = 0; ui_set_screen(SCR_GRID); }
     G.app_menu = 0;
     G.confirm = 0;
@@ -386,24 +404,36 @@ static void req_open(service *s)
         reply(s, "ok unparked");
         return;
     }
-    for (k = 0; k < G.napps; k++)
-        if (!strcmp(G.apps[k].id, s->m.id) && !strcmp(G.apps[k].root, s->m.root)) break;
-    if (k == G.napps) { svc_log(s, "open refused: app not listed"); reply(s, "refused gone"); return; }
     if (host_open(k) != 0) { svc_log(s, "open refused (memory or card)"); reply(s, "refused"); return; }
     if (!G.fg) shell_send("want-fg");
-    svc_log(s, "open: %s opened%s", s->m.id, G.fg ? "" : " in the background (asked the shell for the front)");
-    reply(s, "ok opened");
+    svc_log(s, "open: %s %s%s", s->m.id, side ? "back from the side" : "opened", G.fg ? "" : " in the background (asked the shell for the front)");
+    reply(s, side ? "ok unparked" : "ok opened");
 }
 
 static void on_line(void *ud, const char *line)
 {
     service *s = ud;
     trace("V< %s %s", s->m.id, line);
-    if (!strcmp(line, "open")) req_open(s);
+    if (!strcmp(line, "open")) req_open(s, 0);
+    else if (!strcmp(line, "open driver")) req_open(s, 1);
     else if (!strcmp(line, "rw")) req_rw(s);
     else if (!strcmp(line, "ro")) { if (s->rw) { svc_log(s, "ro"); rw_drop(s); } reply(s, "ro-ok"); }
+    else if (!strncmp(line, "audio ", 6)) { if (audio_line((int)(s - S), line + 6) != 0) svc_log(s, "unknown line: %.60s", line); }
     else if (!strncmp(line, "log ", 4)) svc_log(s, "%.400s", line + 4);
     else svc_log(s, "unknown line: %.60s", line);
+}
+
+/* ---------------------------------------------------------------- for audio.c */
+
+const char *svc_id(int slot) { return slot >= 0 && slot < L_MAX_SVC && S[slot].used ? S[slot].m.id : "-"; }
+void svc_say(int slot, const char *line) { if (slot >= 0 && slot < L_MAX_SVC && S[slot].used) reply(&S[slot], line); }
+
+void svc_kill(int slot, const char *why)
+{
+    service *s = &S[slot];
+    if (slot < 0 || slot >= L_MAX_SVC || !s->used || s->pid <= 0) return;
+    g80_log("service %s: killed: %s", s->m.id, why);
+    sig_svc(s, SIGKILL, "KILL");       /* reaped as a crash: started again after a while */
 }
 
 /* ---------------------------------------------------------------- lifecycle */
@@ -527,6 +557,8 @@ int svc_reaped(pid_t p, int st)
         if (!s->used || s->pid != p) continue;
         describe(st, d, sizeof d);
         s->pid = 0;
+        s->t_eof = 0;
+        audio_gone(i);
         if (kill(-p, SIGKILL) == 0) g80_log("service %s: killed processes it left behind", s->m.id);
         chan_close(&s->ch);
         if (s->rw) rw_drop(s);
@@ -580,6 +612,10 @@ uint64_t svc_timers(uint64_t now)
         }
         if (s->pid <= 0) continue;
         running = 1;
+        if (s->t_eof) {
+            if (now >= s->t_eof) { s->t_eof = 0; svc_kill(i, "it closed its line and kept the sound"); }
+            else NEXT(s->t_eof);
+        }
         if (s->stopping) {
             if (!s->termed) {
                 if (now >= s->t_term) { sig_svc(s, SIGTERM, "TERM"); s->termed = 1; }
@@ -644,6 +680,7 @@ void svc_io(struct pollfd *p, int n)
             if ((p[j].revents & (POLLIN | POLLHUP | POLLERR)) && chan_read(&s->ch, on_line, s) != 0 && s->ch.eof) {
                 trace("svc-eof %s", s->m.id);   /* it may run on without the channel; reaped as usual */
                 chan_close(&s->ch);
+                if (audio_holds(i)) s->t_eof = now_ms() + T_EOF_MS;     /* but not with the sound: nobody could ask for it back */
             }
             break;
         }

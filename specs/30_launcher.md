@@ -15,6 +15,7 @@ apps/launcher/media.c        media roots, rw while apps run, card pulled (spec 7
 apps/launcher/host.c         hosting apps: spawn, fd-3 protocol g80app/1 (§5), lifecycle, reaping
 apps/launcher/appop.c        wipe an app's data, uninstall it, its info page (§5.4)
 apps/launcher/svc.c          services: start at boot, restart cap, card pull, fd-3 protocol g80svc/1 (§10)
+apps/launcher/audio.c        which app may use the car's sound (§11)
 apps/launcher/ui.c           header, grid, settings screen, confirm dialog, toasts (cairo)
 apps/launcher/win.h + win_x11.c + win_headless.c   window/surface backend (X target, image host)
 apps/launcher/build.sh       target -> apps/build/launcher/g80launcher
@@ -123,7 +124,8 @@ Close: unmap + destroy the window at once (the screen shows the grid immediately
 process group after 2 s, SIGKILL after 4 s. Reap with `waitpid(-1, WNOHANG)` on SIGCHLD only; **never** a
 blocking wait. An app that exits by itself, crashes or closes fd 3: grid + toast "<name> stopped" (crash only).
 Shell `bg`: send `bg` to the open app; 100 ms later SIGSTOP its process group unless `resident`. Shell `fg`:
-SIGCONT first, then `fg`. Only one app is open at a time; opening is only possible from the grid.
+SIGCONT first, then `fg`. Only one app is open at a time, and one parked app may run on beside it (§5.5); opening is only
+possible from the grid or by an app's own service (§10).
 `want-fg` from an app while Apps is in the background: send `want-fg` to the shell.
 Ping each open app every 10 s; 3 missed pongs → close it (SIGKILL) + toast.
 
@@ -147,8 +149,8 @@ sends it `bg` (no SIGSTOP: resident), shows the grid and keeps it running ("park
 While parked: keys go to the grid, not to the app; shell `fg`/`bg` are not passed on (it stays in the
 background); no pings (as for any app in the background); its tile's state line is its last `title`. Its tile
 (tap or push) **unparks** it: map, `fg` (when Apps is in front), app screen. `want-fg` from a parked app
-unparks it too (and asks the shell for the front when Apps is in the background). Opening another app ends
-the parked one first (one app at a time: `quit` → TERM → KILL as a close) with the toast "<name> closed".
+unparks it too (and asks the shell for the front when Apps is in the background). Opening another app puts the
+parked one on the side (§5.5, launcher 1.11.0; before that it was ended, toast "<name> closed").
 Card pulled: killed like an open app. A non-resident app that sends `park` is closed (as `back-unhandled`).
 An older launcher logs `park` as an unknown line and leaves the app open (BACK then does nothing; HOME works).
 
@@ -246,6 +248,26 @@ the poll loop, `pending=1` meanwhile (nothing opens):
 Card pulled meanwhile: the helper is killed, nothing more is done. Launcher quit: the same, and the medium goes back to
 read-only. Host tests: `test.sh ops` and `svc_ops`.
 
+### 5.5 The side: a parked app runs on beside another one (launcher 1.11.0, 2026-12-23; for CarPlay's route)
+
+Opening an app while a `resident` app is parked no longer ends that one: its record moves from `G.app` to `G.side`
+(`expect-state side=<id>`). There it runs on as it does when parked: no window on the screen, no `fg`/`bg`, no keys, no
+pings; `lang` and `parked` are passed on; `title`, `menu-label` and `log` from it work, everything else is ignored but `want-fg`.
+
+| When | Then |
+|---|---|
+| the open app closes | the side app is the parked app again (within one round of the poll loop, not while an open is pending) |
+| its tile is tapped, or its service sends `open` | it comes to the front; the open app closes, or takes the side if it is resident |
+| it sends `want-fg` | the same, but only over the grid, a parked app, or an app whose own service runs on (a music player); over a game it is logged and dropped |
+| a third resident app needs the side | the one that is there is closed |
+| card pulled, launcher quit, power off, uninstall, wipe, its crash | as for the open app |
+
+**Memory:** both must fit: less than the new app's `min_free_mb` + 100 MB free = the parked app is ended as before 1.11.0, with the
+toast. The car has 2 GB and had 815 to 1448 MB free when an app was opened; the emulator has 1 GB. Each move writes the free memory and
+the load average into `launcher.log` (`side: carplay runs on beside the next app (900 MB free, load ...)`).
+
+The Apps icon still opens what was in front last. Tests: `test.sh side`.
+
 ## 6. Settings state
 
 `/usr_data/g80/state/launcher.json` (atomic write): last focused tile id. Read at start; missing/corrupt =
@@ -332,19 +354,23 @@ time; every request is answered.
 | L→S | `hello g80svc/1 <run>` | first line after the start |
 | L→S | `quit` | stop now (TERM / KILL follow) |
 | S→L | `open` | open **my own app** (a service cannot open another app) |
+| S→L | `open driver` | the same, because the driver tapped something of this app elsewhere in the car (launcher 1.11.0; only with `G80_AUDIO=1`, older ones do not answer it): whatever app is open makes room |
 | L→S | `ok opened` / `ok unparked` / `ok already` | done; `already` = the app was open (Apps in the background: the launcher sends `want-fg` to the shell) |
-| L→S | `busy <why>` | not now, dropped and logged: `app <id>` (another app open or parked), `menu` (its app's menu is up), `screen` (Apps is in front on Settings or a dialog), `starting` (an open is under way), `too-soon` (< 2 s since its last `open`), `off` |
+| L→S | `busy <why>` | not now, dropped and logged: `app <id>` (another app is open and would lose something, see below), `menu` (its app's menu is up), `screen` (Apps is in front on Settings or a dialog), `starting` (an open is under way), `too-soon` (< 2 s since its last `open`), `off` |
 | L→S | `refused [gone]` | memory guard (§5 step 1) or the app is not listed any more |
 | S→L | `rw` | make my medium writable for a short write |
 | L→S | `rw-ok` / `rw-fail <why>` | within 4 s (`timeout`, `read-only`, `gone`); `rw-ok` holds the medium rw (a refcount, §5 step 1a) |
 | S→L | `ro` | done writing; answered `ro-ok`; the medium returns to ro when nothing else needs it |
 | L→S | `rw-revoked` | the rw window is over: 10 s after `rw-ok` without `ro` (not renewed by a second `rw`) |
+| both | `audio …` | the car's sound, §11 (launcher 1.11.0) |
 | S→L | `log <text>` | a line into `launcher.log` (with any unknown line: ≤ 200 per run, then dropped) |
 
 **`open` and the one-app rule (§5: one app at a time, the owner's screen first).** The launcher never
-interrupts what the owner is doing: when another app is open (in front, parked or under its menu), when Apps is
+interrupts what the owner is doing: when another app is open in front or under its menu, when Apps is
 in front on Settings or a dialog, or while another open is starting, the request is answered `busy …`, logged
 and **dropped** (it does not wait: a service that still wants it asks again later, e.g. at the next plug-in).
+Since launcher 1.11.0 two kinds of open apps do not stand in the way: an app that is not resident and whose **own service runs
+on** (a music player: it loses only its screen, no toast), and a parked one (it goes to the side, §5.5).
 Otherwise: no app open → the app opens as after a tap (memory guard, medium made rw for it, window, `hello`); its
 own app parked → unparked; its own app open → `ok already`. When Apps is in the **background** (the owner is in a
 factory screen), the app is opened there (an open screen behind Apps is reset to the grid), it gets `bg` right
@@ -366,3 +392,57 @@ back → started again (`svc_pull`); `open` from the grid, with another app open
 `rw`/`ro` (remount rw then ro), the 10 s hold (`rw-revoked`), a failed remount (`rw-fail`); a service that
 ignores `quit` and SIGTERM is KILLed and the launcher exits 0 (`svc_quit_stubborn`); invalid `service` values
 (`svc_invalid`); the real built CarPlay folder (`svc_carplay`, spec 80 §10).
+
+## 11. The car's sound (launcher 1.11.0, 2026-12-23; `audio.c`)
+
+Several apps can play through the car's main source for themselves (CarPlay's relay, Surround), speak, or listen. The launcher decides who may;
+**it opens no device and sends nothing to the car.** The apps do that with their own helper processes, which run in a session of their own and
+give the car's source back when the app dies, also when the launcher dies. An app asks through its service (§10).
+
+The launcher sets **`G80_AUDIO=1`** for every service and app. Without it (an older launcher) an app sends no `audio` line and does as before: old
+launchers do not answer unknown lines.
+
+**The rules.** What the driver chose last is heard. Music nobody asked for (`auto`) never takes the sound from an app. Speech and talks make the music
+wait, they do not end it. The car itself comes first: an app sees in the car's log that a source was chosen or that the car speaks, and lets go.
+
+| S→L | Meaning |
+|---|---|
+| `audio want music driver` / `auto` | play for myself: the driver asked for it / it began by itself (a phone after the plug-in, going on after the start) |
+| `audio want speech` | a direction or a message: seconds |
+| `audio want talk` | Siri, a call, a voice app: speech output **and** microphone, one grant |
+| `audio held` | answer to `hold`: only silence leaves me now |
+| `audio done music [why]` | I let go of the music, or do not want it any more. Not before it is true |
+| `audio done voice [why]` | my channel and microphone are closed. `why`: one word for the log (`car`, `end`, `phone-gone`, `device`) |
+
+| L→S | Meaning |
+|---|---|
+| `audio yes music` | yours: take the source and play |
+| `audio yes speech own` / `other`, `audio yes talk own` / `other` | open the channel. `own`: after closing it **you** send the main source again (the car's, or your own): MICOM does not bring it back by itself. `other`: the app that waits does. May come again with the other word when the music app goes away meanwhile |
+| `audio no music busy` / `taken` / `voice` | another app has it / a newer request replaced yours / somebody speaks: ask again in a second if you still want it |
+| `audio no speech busy`, `audio no talk busy` | another app speaks |
+| `audio hold` | be silent, keep your place and the source, answer `held` |
+| `audio go` | the voice is over: send your source again and play on |
+| `audio stop music <app>` | the driver chose that app: let go, answer `done music` |
+
+**Promises.** Every `want` gets one `yes` or `no` within 5 s (a request that was withdrawn with `done`: none). `yes music` comes only after the last app's
+`done music`, or 1 s after its death; `yes speech|talk` only after `held` or `done music`, or 1 s without an answer; `go` only after `done voice`, or 1 s after the
+speaker's death. Nobody is told to start music while a voice is on. **Duties of an app:** hold nothing without a `yes`; ignore `hold`, `go` and `stop` when it
+holds nothing (lines can cross); keep reading fd 3 while it waits.
+
+**Limits.** `hold` unanswered for 1 s: taken as held, logged. `stop` unanswered for 3 s: the service is SIGKILLed and restarted as after a crash (§10). A
+service that closes its line with the sound in its hands: killed after 1 s. `speech` ends after 90 s, a talk has no limit. After the death of an app that held
+something nothing is granted for 1 s, in which its helper cleans up.
+
+| Music slot | FREE | ON | HOLDING (`hold` sent) | HELD | STOPPING (`stop` sent) |
+|---|---|---|---|---|---|
+| `want music driver`, another app | `yes`; during a voice `no music voice` | `stop` to the holder → STOPPING; the holder speaks just now: `no music voice` | `no music voice` | `no music voice` | waits; the one that waited: `no music taken` |
+| `want music auto`, another app | the same | `no music busy` | `no music busy` | `no music busy` | `no music busy` |
+| `want music`, the holder | – | `yes` | – (`go` comes) | – (`go` comes) | waits like another app |
+| `done music` | – | → FREE | → FREE, voice `yes … own` | → FREE, voice `yes … own` | → FREE; a waiting voice first, then the waiting app |
+| another app wants a voice | `yes … own` | `hold` → HOLDING | – | – | waits for `done music` |
+| the holder itself wants a voice | – | `yes … own`, stays ON | – | – | waits for `done music` |
+| the voice is over | – | – | `go` → ON | `go` → ON | – |
+
+**Log** (`launcher.log`, at most 1000 lines a run): `audio: music surround`, `audio: speech carplay over surround, silent after 430 ms`, `audio: go surround
+after 5210 ms`, `audio: surround did not let go in 3 s: killed`. State keys: `music` (`surround:held`), `voice` (`carplay:talk`). Tests: `test.sh audio` (services that say
+what the test tells them, `testapps/tsvc_say.py`).

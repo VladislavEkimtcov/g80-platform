@@ -206,7 +206,7 @@ static void begin_quit(const char *why)
     media_cancel_pending();
     appop_cancel();
     settings_save();
-    if (G.app.active) host_close("launcher quit", 0, 1000, 1500);
+    host_close_all("launcher quit", 1000, 1500);
     svc_stop_all(1000, 1500);
     G.t_exit = now_ms() + 1800;   /* exit within 2 s whatever the apps do */
 }
@@ -267,7 +267,7 @@ static void on_shell_line(void *ud, const char *line)
         if (m.ev == EVT_POWER_NORMAL_OFF || m.ev == EVT_POWER_LOGIC_OFF) {
             g80_log("power off (event %ld): closing the app", m.ev);
             settings_save();
-            host_close("power off", 0, 1000, 2000);
+            host_close_all("power off", 1000, 2000);
         }
         break;
     case SH_POPUP: if (!G.quitting) popup_begin((unsigned)m.n, (int)m.words); break;
@@ -346,16 +346,16 @@ static void try_window(void)
  * Returns 1 if anything happened. */
 static int pump(int timeout_ms)
 {
-    struct pollfd p[4 + L_MAX_SVC];
-    int n = 0, i_sig = -1, i_sh = -1, i_x = -1, i_app = -1, i_svc = -1, n_svc = 0, r, act = 0;
+    struct pollfd p[5 + L_MAX_SVC];
+    int n = 0, i_sig = -1, i_sh = -1, i_x = -1, i_app, n_app, i_svc = -1, n_svc = 0, r, act = 0;
     if (sigpipe_fd[0] >= 0) { p[n].fd = sigpipe_fd[0]; p[n].events = POLLIN; i_sig = n++; }
     if (G.shell.fd >= 0) {
         p[n].fd = G.shell.fd; p[n].events = POLLIN | (chan_pending(&G.shell) ? POLLOUT : 0); i_sh = n++;
     }
     if (G.w && G.w->ops->fd(G.w) >= 0) { p[n].fd = G.w->ops->fd(G.w); p[n].events = POLLIN; i_x = n++; }
     i_app = n;
-    n += host_pollfds(&p[n], 1);
-    if (i_app == n) i_app = -1;
+    n_app = host_pollfds(&p[n], 2);
+    n += n_app;
     i_svc = n;
     n_svc = svc_pollfds(&p[n], L_MAX_SVC);
     n += n_svc;
@@ -406,7 +406,10 @@ static int pump(int timeout_ms)
             begin_quit("shell gone");
         }
     }
-    if (i_app >= 0 && p[i_app].revents) { act = 1; host_io(&p[i_app], 1); }
+    if (n_app > 0) {
+        for (r = 0; r < n_app; r++) if (p[i_app + r].revents) act = 1;
+        host_io(&p[i_app], n_app);
+    }
     if (n_svc > 0) {
         for (r = 0; r < n_svc; r++) if (p[i_svc + r].revents) act = 1;
         svc_io(&p[i_svc], n_svc);
@@ -422,6 +425,8 @@ static uint64_t timers(uint64_t now)
     t = popup_timers(now);
     if (t < next) next = t;
     t = svc_timers(now);
+    if (t < next) next = t;
+    t = audio_timers(now);
     if (t < next) next = t;
     if (!G.quitting) {
         t = appop_timers(now); if (t < next) next = t;
@@ -528,6 +533,7 @@ static void state_value(const char *k, char *out, size_t n)
     else if (!strcmp(k, "mapped")) snprintf(out, n, "%d", G.app.active && G.app.mapped);
     else if (!strcmp(k, "stopped")) snprintf(out, n, "%d", G.app.active && G.app.stopped);
     else if (!strcmp(k, "parked")) snprintf(out, n, "%d", G.app.active && G.app.parked);
+    else if (!strcmp(k, "side")) snprintf(out, n, "%s", G.side.active ? G.side.m.id : "none");
     else if (!strcmp(k, "appmenu")) snprintf(out, n, "%d", G.app.active && G.app.menu);
     else if (!strcmp(k, "popup")) snprintf(out, n, "%d", G.popup);
     else if (!strcmp(k, "menutop")) snprintf(out, n, "%d", G.app_menu_top);
@@ -547,6 +553,7 @@ static void state_value(const char *k, char *out, size_t n)
     else if (!strncmp(k, "svc:", 4)) snprintf(out, n, "%s", svc_state(k + 4));
     else if (!strncmp(k, "svcruns:", 8)) snprintf(out, n, "%d", svc_runs(k + 8));
     else if (!strncmp(k, "svcrw:", 6)) snprintf(out, n, "%d", svc_rw(k + 6));
+    else if (!strcmp(k, "music") || !strcmp(k, "voice")) audio_state(k, out, n);
     else if (!strcmp(k, "toast")) snprintf(out, n, "%s", G.toast[0] && now_ms() < G.toast_until ? G.toast : "");
     else if (!strcmp(k, "idle")) snprintf(out, n, "%d", host_idle());
     else if (!strcmp(k, "pending")) snprintf(out, n, "%d", media_pending());
@@ -736,6 +743,7 @@ int main(int argc, char **argv)
     G.parked = -1;
     G.shell.fd = -1;
     G.app.ch.fd = -1;
+    G.side.ch.fd = -1;
     path_setup();
     g80_log_open(G.log_dir, "launcher", 1024 * 1024);
     snprintf(G.lang, sizeof G.lang, "%s", lang && !lang_valid(lang) ? lang : "en");
