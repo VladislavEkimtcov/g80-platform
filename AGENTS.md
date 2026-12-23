@@ -59,6 +59,21 @@ Multiple agents and emulator instances run concurrently.
   Do not run an eject flag inside a tool (for example `--eject`) that skips
   step 2; the verification must happen first.
 
+## Check in on long runs
+
+(Owner, 2026-12-23.) Never start a long run (emulator test, build, CI, download) and only wait for it to end: a run that
+hangs never tells you.
+
+- **Know the normal time first** (the script's own `perf` lines, the last run, `gh run list`) and write the output to a file.
+- **Look in at about 5, 10 and 15 minutes, then every 15**; sooner for a run that normally takes less than 5 minutes (at
+  its normal time, then again at twice that). Use a timed watch or wakeup that reports by itself; it must also report when the
+  process is gone, not only when it succeeded.
+- **At each look compare with the last one:** new lines or checks since then? Process alive? For the emulator: does
+  `g80emu exec uptime` answer?
+- **No progress between two looks, or twice the normal time = stuck.** Find out why (last lines, screenshot, processes), stop
+  only your own run, fix the cause, start again. Do not just wait longer.
+- Tell the owner in one line when a run takes much longer than normal, and always answer "is it running?" from a fresh look.
+
 ## Safety mandate (head unit)
 
 **We cannot brick a $17,000 vehicle.**
