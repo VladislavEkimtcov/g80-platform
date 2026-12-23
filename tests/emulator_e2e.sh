@@ -233,6 +233,15 @@ popup_ok() {   # a card without maps makes the car say "Navigation is currently 
     gx "grep -a ' popup [0-9]' /usr_data/g80/log/launcher.log | tail -1" | grep -q 'popup 26 shown' || return 1
     local l0; l0=$(llog_lines); key_in ccp_push; llog_wait "$l0" 'popup 26 closed' 5
 }
+# app_action <app id> <rows down> <result pattern>: MENU on its tile, that row, and for a dialog its left button
+app_action() {
+    local idx l0; idx=$(tile_index "$1"); [ -n "$idx" ] || return 1
+    focus_tile "$idx" && key_in ccp_menu && jog "$2" && key_in ccp_push || return 1
+    [ -n "${3:-}" ] || return 0
+    shot "${S}_$1_dialog"
+    l0=$(llog_lines); jog -1 && key_in ccp_push || return 1
+    llog_wait "$l0" "$3" 30; llog_since "$l0" | grep -q "$3"
+}
 focus_tile() { jog "-${2:-12}" && { [ "$1" -eq 0 ] || jog "$1"; }; }   # <tile index> [steps back first]: from the first tile
 open_tile() {
     local id idx l0 n
@@ -761,13 +770,23 @@ for S in $SCEN; do
         gx 'pidof durak' | grep -q '[0-9]' && ok "Durak opens again from the re-inserted card" || bad "Durak did not open" "$(llog_since "$l0")"
         gx 'ls /navi/Documents/durak/' | grep -q 'game.txt\|save.txt' && ok "its save is still on the card" || bad "save gone"
         shot E4_resumed
-        for i in 1 2 3; do key ccp_back; gone durak 4 && break; done ;;   # to the grid, not past it
+        for i in 1 2 3; do key ccp_back; gone durak 4 && break; done    # to the grid, not past it
+        # launcher 1.10.0 (spec 30 section 5.4): App info and Wipe data, on CarPlay because it has a service
+        gx '[ -e /navi/Documents/carplay/config.txt ] && echo Y' | grep -q Y || bad "CarPlay has no data to wipe"
+        app_action carplay 1; sleep 1; shot E4_info; key_in ccp_back
+        l0=$(llog_lines)
+        app_action carplay 2 'wipe carplay: ok' && ok "Wipe data: CarPlay's data wiped (its service stopped first)" || bad "Wipe data" "$(llog_since "$l0" | tail -12)"
+        until_guest 15 "grep -q ' /navi [^ ]* ro' /proc/mounts"
+        gx '[ ! -e /navi/Documents/carplay/config.txt ] && [ -s /navi/g80apps/carplay/app.json ] && ls /navi/Documents/durak && echo Y' | grep -q '^Y' \
+            && ok "only CarPlay's data went: the app and Durak's save are there" || bad "after the wipe" "$(gx 'ls -laR /navi/Documents | head -40')"
+        gx 'ls -a /navi/Documents /navi/g80apps' | grep -q trash && bad "trash left on the card" || ok "no trash left"
+        [ "$(navi_opts | cut -d, -f1)" = ro ] && ok "/navi read-only again after the wipe" || bad "/navi options $(navi_opts)" "$(llog_since "$l0" | tail -8)" ;;
     E5)
         # start from the grid: a resumed Durak game answers BACK with its menu (and BACK again resumes play),
         # so end whatever app is still open; the launcher reaps it and shows the grid
         for i in 1 2 3; do gone durak 0 && break; gx 'pkill -x durak' >/dev/null; gone durak 4; done
-        l0=$(llog_lines)
-        "$emu" usb plug "$work/usb.img" >/dev/null 2>&1; llog_wait "$l0" 'scan:.*durakusb' 25
+        l0=$(llog_lines); cp "$work/usb.img" "$work/usb_e5.img"    # its own copy: the app is uninstalled from it, E11 needs it
+        "$emu" usb plug "$work/usb_e5.img" >/dev/null 2>&1; llog_wait "$l0" 'scan:.*durakusb' 25
         gx 'cat /proc/mounts' > "$EV/E5_mounts_usb.txt"
         um=$(gx "awk '\$2 ~ /^\\/rw_data\\/media\\// {print \$2, \$4}' /proc/mounts | tail -1")
         echo "       USB stick mounted: ${um:-?} (spec 70 section 3)"
@@ -780,6 +799,12 @@ for S in $SCEN; do
         gx "ls -d ${um%% *}/Documents/durakusb 2>/dev/null" | grep -q durakusb && ok "its Documents/ is on the stick" || bad "no Documents on the stick"
         shot E5_usb_app
         for i in 1 2 3; do key ccp_back; gone durak 4 && break; done    # to the grid
+        l0=$(llog_lines); um=${um%% *}
+        app_action durakusb 3 'uninstall durakusb: ok' && ok "Uninstall removes the stick's app" || bad "Uninstall" "$(llog_since "$l0" | tail -12)"
+        gx "[ ! -e $um/g80apps/durakusb ] && [ -d $um/Documents/durakusb ] && [ -s /navi/g80apps/durak/app.json ] && echo Y" | grep -q Y \
+            && ok "its data stays on the stick, the card's Durak is untouched" || bad "after the uninstall" "$(gx "ls -la $um/g80apps $um/Documents")"
+        [ -z "$(tile_index durakusb)" ] && ok "its tile is gone" || bad "durakusb still listed"
+        shot E5_uninstalled
         l0=$(llog_lines); "$emu" usb unplug >/dev/null 2>&1; llog_wait "$l0" 'medium /rw_data/media/.* is gone' ;;
     E11)
         # pop_in: the armed card goes in; wait for the "update?" pop-up (41) on the launcher's screen, not in log.log.

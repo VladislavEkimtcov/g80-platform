@@ -5,6 +5,7 @@
  *   manifest.c    app.json loading and validation
  *   media.c       the media roots (SD card, USB sticks), rw while apps run, card pulled (spec 70)
  *   host.c        spawning, the g80app/1 conversation, closing, reaping
+ *   appop.c       wipe an app's data / uninstall it, and the facts of its info page (spec 30 §5.4)
  *   svc.c         services: an app's companion process started at boot, g80svc/1 (spec 30 §10)
  *   ui.c          drawing and input on the launcher's own screens
  *   popup.c       the car's own pop-ups, drawn over whatever is open (spec 30 §5.3)
@@ -21,7 +22,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.9.3"
+#define L_VERSION      "1.10.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -231,6 +232,8 @@ void host_io(struct pollfd *p, int n);
 void host_reap(void);
 /* Deadlines: run what is due at now; return the next deadline (UINT64_MAX = none). */
 uint64_t host_timers(uint64_t now);
+/* 1 while a process of this app is alive (open, parked or closing). */
+int  host_app_alive(const char *id, const char *root);
 /* 1 if no app is open and no closing child is left. */
 int  host_idle(void);
 /* SIGKILL every process group we started (exit / X IO error path). Async-signal-safe. */
@@ -286,6 +289,27 @@ int  media_scan_apps(manifest *out, int max, problems *p);
 void media_cancel_pending(void);
 /* Start a remount,rw helper for m (a service asked to write; svc.c). No-op while a helper runs. */
 void media_start_rw(medium *m);
+/* For other forked helpers (appop.c): what the child does first; a killed child that host_reap must still know. */
+void media_helper_child(void);
+void media_orphan(pid_t pid);
+
+/* ---------------------------------------------------------------- app actions (appop.c, spec 30 §5.4) */
+enum { OP_WIPE = 1, OP_UNINSTALL };
+/* Start one: stop the app and its service, make the medium writable, delete in a helper, report by toast.
+ * 0, or -1 if refused (another one, or an open, is under way; the card is gone). Nothing here waits. */
+int  appop_start(const manifest *m, int kind);
+int  appop_active(void);
+int  appop_helper_busy(void);
+/* The card left / the launcher quits: the helper is killed, nothing more is done. */
+void appop_kill_root(const char *root);
+void appop_cancel(void);
+/* host_reap hands over pids it does not know; 1 if it was the delete helper. */
+int  appop_reaped(pid_t pid, int status);
+uint64_t appop_timers(uint64_t now);
+/* 1 if the app has a data folder on its medium. */
+int  appop_has_data(const manifest *m);
+/* The info page's rows; returns the count. */
+int  appop_info_rows(const manifest *m, char out[][L_PROBLEM_LEN + 8], int max);
 
 /* ---------------------------------------------------------------- services (svc.c, spec 30 §10) */
 /* After every scan: start entries for new services, stop the ones whose app is gone. */
@@ -309,9 +333,16 @@ int  svc_rows(char out[][L_PROBLEM_LEN + 8], int *warn, int max);
 const char *svc_state(const char *id);
 int  svc_runs(const char *id);
 int  svc_rw(const char *id);
+/* Stop an app's service and keep it stopped (its files are about to be deleted) / let it start again. */
+void svc_hold(const char *id, const char *root);
+void svc_release(const char *id, const char *root);
+/* 1 while a process of that app's service is alive. */
+int  svc_alive(const char *id, const char *root);
 
 /* ---------------------------------------------------------------- UI (ui.c) */
-enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU };
+enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU, SCR_INFO };
+
+enum { CONFIRM_OFF = 1, CONFIRM_WIPE, CONFIRM_UNINSTALL };   /* G.confirm; the last two on the grid, for app_menu_id */
 
 void ui_draw(cairo_t *cr);
 void ui_key(const keyev *k);                 /* a key while no app is open (grid/settings/dialog) */
@@ -362,7 +393,7 @@ typedef struct lstate {
     int key_swallow;                 /* a pop-up was up: drop key releases until the next press */
     int screen, focus;               /* focus = tile index on the grid */
     int set_focus, set_scroll;
-    int confirm, confirm_focus;      /* turn-off dialog; focus 0 = Turn off, 1 = Cancel */
+    int confirm, confirm_focus;      /* dialog: CONFIRM_*, 0 = none; focus 0 = do it, 1 = Cancel */
     int app_menu, app_menu_focus;    /* app action menu on SCR_GRID */
     int app_menu_top;                /* first row shown of a menu longer than MENU_VIS (ui.c) */
     char app_menu_id[33];

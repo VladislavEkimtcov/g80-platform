@@ -13,6 +13,7 @@ apps/launcher/shellproto.c   g80shell/1 client (spec 10 §7)
 apps/launcher/manifest.c     app.json loading + validation (§4)
 apps/launcher/media.c        media roots, rw while apps run, card pulled (spec 70 §3, §5)
 apps/launcher/host.c         hosting apps: spawn, fd-3 protocol g80app/1 (§5), lifecycle, reaping
+apps/launcher/appop.c        wipe an app's data, uninstall it, its info page (§5.4)
 apps/launcher/svc.c          services: start at boot, restart cap, card pull, fd-3 protocol g80svc/1 (§10)
 apps/launcher/ui.c           header, grid, settings screen, confirm dialog, toasts (cairo)
 apps/launcher/win.h + win_x11.c + win_headless.c   window/surface backend (X target, image host)
@@ -211,6 +212,32 @@ box 1062 px wide in the middle, text left, up to 4 buttons on the right (two but
 
 Not as in the factory: a long list does not scroll (it gets smaller, then ends with "…"), and the picture of type 11
 is not shown (its text and buttons are).
+
+### 5.4 The grid's app menu: Pin, App info, Wipe data, Uninstall (launcher 1.10.0, 2026-12-23)
+
+MENU on a focused app tile opens its menu (`expect-state menu=1`; not on the Settings tile, not while an open or
+another action is under way). BACK, MENU or a tap beside the box closes it.
+
+| Item | Does |
+|---|---|
+| Pin / Unpin (focused; launcher 1.3.0) | writes `pinned` into the app's `app.json`; pinned apps sort first |
+| App info | a read-only page (`screen=info`; jog scrolls, BACK returns): id, `app.json` version (not the package's: the card does not record that), medium and folder, size of app and data (counting stops after 150 ms: "more than …"), memory needed and free, `resident`, service state, size and last 8 lines of `stderr.log` (bytes that are not plain ASCII shown as `?`) |
+| Wipe data | deletes `<root>/Documents/<id>/`, the app stays. No such folder: toast "<name> has no data" |
+| Uninstall | deletes `<root>/g80apps/<id>/`. **The data stays**, as when the desktop installer leaves an app out (spec 70 §6), and is there again if the app is put back |
+
+Wipe and Uninstall ask first (Cancel focused; `confirm=2` / `3`). Then (`appop.c`), one action at a time, moved on by
+the poll loop, `pending=1` meanwhile (nothing opens):
+
+1. The app, if parked, is closed (quit → TERM 2 s → KILL 4 s) and its service stopped the same way and held. Nothing
+   is deleted before both are reaped; not gone after 8 s = failed, nothing changed.
+2. The medium is made writable as for an app (spec 70 §5). Read-only card = failed, nothing changed.
+3. A forked helper (at most 60 s) first **renames** the folder to `.trash-<id>` beside it, then deletes that. So an app
+   or its data is there whole or not at all, also when the card is pulled or the power goes in between: the scan skips
+   dot folders, and the next Wipe or Uninstall on that medium clears a leftover. The helper follows no symlink.
+4. Rescan, medium back to read-only, toast. After a wipe the service starts again, on its shipped settings.
+
+Card pulled meanwhile: the helper is killed, nothing more is done. Launcher quit: the same, and the medium goes back to
+read-only. Host tests: `test.sh ops` and `svc_ops`.
 
 ## 6. Settings state
 

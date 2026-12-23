@@ -204,6 +204,7 @@ static void begin_quit(const char *why)
     trace("quit %s", why);
     G.quitting = 1;
     media_cancel_pending();
+    appop_cancel();
     settings_save();
     if (G.app.active) host_close("launcher quit", 0, 1000, 1500);
     svc_stop_all(1000, 1500);
@@ -422,7 +423,10 @@ static uint64_t timers(uint64_t now)
     if (t < next) next = t;
     t = svc_timers(now);
     if (t < next) next = t;
-    if (!G.quitting) { t = media_timers(now); if (t < next) next = t; }
+    if (!G.quitting) {
+        t = appop_timers(now); if (t < next) next = t;
+        t = media_timers(now); if (t < next) next = t;
+    }
     if (G.quitting) {
         if ((host_idle() && svc_idle()) || now >= G.t_exit) finish(0);
         if (G.t_exit < next) next = G.t_exit;
@@ -514,7 +518,7 @@ static int trace_contains_from(size_t from, const char *text, size_t *at)
 /* state_value: the value of a state key for expect-state. */
 static void state_value(const char *k, char *out, size_t n)
 {
-    static const char *scr[] = { "grid", "app", "settings", "off", "menu" };
+    static const char *scr[] = { "grid", "app", "settings", "off", "menu", "info" };
     out[0] = 0;
     if (!strcmp(k, "screen")) snprintf(out, n, "%s", scr[G.screen]);
     else if (!strcmp(k, "focus")) snprintf(out, n, "%s", ui_focused_id());

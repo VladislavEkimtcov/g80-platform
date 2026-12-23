@@ -37,7 +37,7 @@
 #define T_MENU_DISMISS 2999
 #define T_MENU_ITEM    3000     /* + app menu action index */
 
-enum { MENU_ACT_PIN = 0, MENU_ACT_RESUME, MENU_ACT_MINIMIZE, MENU_ACT_CLOSE, MENU_ACT_APP = 100 };
+enum { MENU_ACT_PIN = 0, MENU_ACT_INFO, MENU_ACT_WIPE, MENU_ACT_UNINSTALL, MENU_ACT_RESUME, MENU_ACT_MINIMIZE, MENU_ACT_CLOSE, MENU_ACT_APP = 100 };
 #define MENU_MAX       (3 + M_MAX_MENU)
 #define MENU_W         760
 #define MENU_X         ((L_W - MENU_W) / 2)
@@ -74,22 +74,26 @@ void ui_focus_id(const char *id)
         if (!strcmp(G.apps[i].id, id)) { G.focus = i; return; }
 }
 
-static int app_menu_index(void)
+/* menu_app: the app the grid's menu, its dialogs and the info page are about; -1 = it is gone. */
+static int menu_app(void)
 {
     int i;
-    if (!G.app_menu) return -1;
     for (i = 0; i < G.napps; i++)
         if (!strcmp(G.apps[i].id, G.app_menu_id)) return i;
     return -1;
 }
 
+static int app_menu_index(void) { return G.app_menu ? menu_app() : -1; }
+
 static int app_menu_items(const manifest *m, const char **labels, int *acts, int max)
 {
     int n = 0;
-    if (!m || max < 1) return 0;
+    if (!m || max < 4) return 0;
     labels[n] = m->pinned ? "Unpin" : "Pin";
-    acts[n] = MENU_ACT_PIN;
-    n++;
+    acts[n++] = MENU_ACT_PIN;
+    labels[n] = "App info"; acts[n++] = MENU_ACT_INFO;
+    labels[n] = "Wipe data"; acts[n++] = MENU_ACT_WIPE;
+    labels[n] = "Uninstall"; acts[n++] = MENU_ACT_UNINSTALL;
     return n;
 }
 
@@ -179,6 +183,8 @@ void ui_after_scan(void)
     if (G.focus >= ui_tile_count()) G.focus = ui_tile_count() - 1;
     if (G.focus < 0) G.focus = 0;
     if (G.app_menu && app_menu_index() < 0) G.app_menu = 0;
+    if (G.confirm > CONFIRM_OFF && menu_app() < 0) G.confirm = 0;
+    if (G.screen == SCR_INFO && menu_app() < 0) ui_set_screen(SCR_GRID);
 }
 
 void ui_icons_free(void)
@@ -254,14 +260,28 @@ static void build_rows(void)
     snprintf(rows[nrows].text, sizeof rows[0].text, "Turn Apps off"); rows[nrows++].kind = R_ACTION;
 }
 
+static void build_info(void)
+{
+    char ir[24][L_PROBLEM_LEN + 8];
+    int i = menu_app(), n;
+    nrows = 0;
+    if (i < 0) return;
+    n = appop_info_rows(&G.apps[i], ir, 24);
+    for (i = 0; i < n && nrows < MAX_ROWS; i++) {
+        snprintf(rows[nrows].text, sizeof rows[0].text, "%s", ir[i]);
+        rows[nrows++].kind = R_INFO;
+    }
+}
+
 void ui_set_screen(int scr)
 {
-    static const char *names[] = { "grid", "app", "settings", "off", "menu" };
-    if (scr == SCR_SETTINGS) {
-        build_rows();
+    static const char *names[] = { "grid", "app", "settings", "off", "menu", "info" };
+    if (scr != SCR_GRID) G.confirm = 0;
+    if (scr == SCR_SETTINGS || scr == SCR_INFO) {
+        if (scr == SCR_INFO) build_info();
+        else build_rows();
         G.set_focus = 0;
         G.set_scroll = 0;
-        G.confirm = 0;
     }
     if (scr != SCR_GRID) G.app_menu = 0;
     if (scr == SCR_MENU && G.screen != SCR_MENU) G.app_menu_focus = G.app_menu_top = 0;
@@ -434,6 +454,7 @@ static void draw_header(cairo_t *cr)
     char clk[16];
     double w;
     if (G.screen == SCR_SETTINGS) title = "Settings";
+    else if (G.screen == SCR_INFO && menu_app() >= 0) title = G.apps[menu_app()].name;
     else if ((G.screen == SCR_APP || G.screen == SCR_MENU) && G.app.active) title = G.app.m.name;
     /* BACK button: rounded panel + a chevron drawn with lines */
     g80_round_rect(cr, 8, 8, 96, 77, 14);
@@ -482,7 +503,8 @@ static void draw_settings(cairo_t *cr)
 static void dlg_buttons(g80_button *b)
 {
     memset(b, 0, 2 * sizeof *b);
-    b[0].x = 300; b[0].y = 500; b[0].w = 320; b[0].h = 96; b[0].label = "Turn off";
+    b[0].x = 300; b[0].y = 500; b[0].w = 320; b[0].h = 96; 
+    b[0].label = G.confirm == CONFIRM_WIPE ? "Wipe data" : G.confirm == CONFIRM_UNINSTALL ? "Uninstall" : "Turn off";
     b[1].x = 660; b[1].y = 500; b[1].w = 320; b[1].h = 96; b[1].label = "Cancel";
     b[0].focused = G.confirm_focus == 0;
     b[1].focused = G.confirm_focus == 1;
@@ -493,6 +515,19 @@ static void dlg_buttons(g80_button *b)
 static void draw_confirm(cairo_t *cr)
 {
     g80_button b[2];
+    char title[80] = "Turn Apps off?";
+    const char *text = "SiriusXM Data comes back after a restart.";
+    if (G.confirm > CONFIRM_OFF) {
+        int i = menu_app();
+        const char *name = i >= 0 ? G.apps[i].name : "";
+        if (G.confirm == CONFIRM_WIPE) {
+            snprintf(title, sizeof title, "Wipe data of %s?", name);
+            text = "Its saves, settings and logs are erased. This cannot be undone.";
+        } else {
+            snprintf(title, sizeof title, "Uninstall %s?", name);
+            text = "The app is removed from the card. Its data stays: to erase it too, use Wipe data first.";
+        }
+    }
     cairo_rectangle(cr, 0, L_HDR_H, L_W, L_H - L_HDR_H);
     cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
     cairo_fill(cr);
@@ -502,9 +537,9 @@ static void draw_confirm(cairo_t *cr)
     g80_set_color(cr, 0x2b4a68ffu);
     cairo_set_line_width(cr, 2);
     cairo_stroke(cr);
-    fit_line(cr, G80_FONT_BOLD, 42, 30, L_W / 2.0, 270, 720, 1, G80_COL_TEXT, "Turn Apps off?");
+    fit_line(cr, G80_FONT_BOLD, 42, 30, L_W / 2.0, 270, 720, 1, G80_COL_TEXT, title);
     g80_text_box(cr, G80_FONT_REGULAR, 30, 24, 280, 300, 720, 150, G80_ALIGN_CENTER, G80_COL_TEXT2,
-                 "SiriusXM Data comes back after a restart.");
+                 text);
     dlg_buttons(b);
     g80_button_draw(cr, &b[0], 30);
     g80_button_draw(cr, &b[1], 30);
@@ -600,8 +635,9 @@ void ui_draw(cairo_t *cr)
     g80_fill_background(cr, L_W, L_H);
     draw_header(cr);
     switch (G.screen) {
-    case SCR_GRID: draw_grid(cr); if (G.app_menu) draw_app_menu(cr); break;
+    case SCR_GRID: draw_grid(cr); if (G.app_menu) draw_app_menu(cr); if (G.confirm) draw_confirm(cr); break;
     case SCR_SETTINGS: draw_settings(cr); if (G.confirm) draw_confirm(cr); break;
+    case SCR_INFO: draw_settings(cr); break;
     case SCR_MENU: draw_open_menu(cr); break;
     case SCR_APP:
         if (G.app.active && !G.app.ready && now_ms() < G.app.t_open + 5000) {
@@ -676,8 +712,8 @@ static void grid_back(void)
 static void settings_move(int d)
 {
     int f = G.set_focus + d;
-    if (f < 0) f = 0;
     if (f > nrows - 1) f = nrows - 1;
+    if (f < 0) f = 0;
     G.set_focus = f;
     if (G.set_focus < G.set_scroll) G.set_scroll = G.set_focus;
     if (G.set_focus >= G.set_scroll + ROWS_VIS) G.set_scroll = G.set_focus - ROWS_VIS + 1;
@@ -686,8 +722,14 @@ static void settings_move(int d)
 
 static void confirm_choose(int which)
 {
+    int kind = G.confirm, i = menu_app();
     G.confirm = 0;
-    if (which == 0) {
+    if (which == 0 && kind > CONFIRM_OFF) {
+        if (i >= 0) {
+            manifest m = G.apps[i];   /* a copy: a rescan may move the list */
+            appop_start(&m, kind == CONFIRM_WIPE ? OP_WIPE : OP_UNINSTALL);
+        }
+    } else if (which == 0) {
         trace("turn-off");
         if (turn_off() == 0) ui_set_screen(SCR_OFF);
         else ui_toast("Could not turn Apps off", 3000);
@@ -717,6 +759,16 @@ static void app_menu_activate(int item)
     if (acts[item] == MENU_ACT_PIN) {
         manifest m = G.apps[idx];
         media_set_pinned(&m, !m.pinned);
+    } else if (acts[item] == MENU_ACT_INFO) {
+        ui_set_screen(SCR_INFO);
+    } else if (acts[item] == MENU_ACT_WIPE && !appop_has_data(&G.apps[idx])) {
+        char msg[80];
+        snprintf(msg, sizeof msg, "%s has no data", G.apps[idx].name);
+        ui_toast(msg, 3000);
+    } else {
+        G.confirm = acts[item] == MENU_ACT_WIPE ? CONFIRM_WIPE : CONFIRM_UNINSTALL;
+        G.confirm_focus = 1;
+        trace("confirm %s", G.confirm == CONFIRM_WIPE ? "wipe" : "uninstall");
     }
     request_redraw();
 }
@@ -761,7 +813,7 @@ void ui_key(const keyev *k)
         }
         return;
     }
-    if (G.screen == SCR_SETTINGS && G.confirm) {
+    if ((G.screen == SCR_SETTINGS || G.screen == SCR_GRID) && G.confirm) {
         switch (k->key) {
         case G80_KEY_JOG: if (k->n) G.confirm_focus = k->n > 0; request_redraw(); break;
         case G80_KEY_LEFT: G.confirm_focus = 0; request_redraw(); break;
@@ -772,13 +824,13 @@ void ui_key(const keyev *k)
         }
         return;
     }
-    if (G.screen == SCR_SETTINGS) {
+    if (G.screen == SCR_SETTINGS || G.screen == SCR_INFO) {
         switch (k->key) {
         case G80_KEY_JOG: settings_move(k->n); break;
         case G80_KEY_UP: settings_move(-1); break;
         case G80_KEY_DOWN: settings_move(1); break;
         case G80_KEY_PUSH:
-            if (rows[G.set_focus].kind == R_ACTION) { G.confirm = 1; G.confirm_focus = 1; trace("confirm"); request_redraw(); }
+            if (G.set_focus < nrows && rows[G.set_focus].kind == R_ACTION) { G.confirm = CONFIRM_OFF; G.confirm_focus = 1; trace("confirm"); request_redraw(); }
             break;
         case G80_KEY_BACK: ui_set_screen(SCR_GRID); break;
         default: break;
@@ -861,6 +913,11 @@ static int hit(int x, int y)
         if (x >= bx && x < bx + bw && y >= by && y < by + bh) return -1000;
         if (y >= L_HDR_H) return T_MENU_DISMISS;
         return -1000;
+    } else if ((G.screen == SCR_SETTINGS || G.screen == SCR_GRID) && G.confirm) {
+        g80_button b[2];
+        dlg_buttons(b);
+        if (g80_button_hit(&b[0], x, y)) return T_DLG_OFF;
+        if (g80_button_hit(&b[1], x, y)) return T_DLG_CAN;
     } else if (G.screen == SCR_GRID) {
         n = ui_tile_count();
         page = G.focus / PER_PAGE;
@@ -869,12 +926,7 @@ static int hit(int x, int y)
             tile_rect(i, &tx, &ty);
             if (x >= tx && x < tx + TILE_W && y >= ty && y < ty + TILE_H) return T_TILE + i;
         }
-    } else if (G.screen == SCR_SETTINGS && G.confirm) {
-        g80_button b[2];
-        dlg_buttons(b);
-        if (g80_button_hit(&b[0], x, y)) return T_DLG_OFF;
-        if (g80_button_hit(&b[1], x, y)) return T_DLG_CAN;
-    } else if (G.screen == SCR_SETTINGS) {
+    } else if (G.screen == SCR_SETTINGS || G.screen == SCR_INFO) {
         for (i = G.set_scroll; i < nrows && i < G.set_scroll + ROWS_VIS; i++) {
             int ry = ROWS_Y + (i - G.set_scroll) * ROW_P;
             if (x >= ROW_X && x < ROW_X + ROW_W && y >= ry && y < ry + ROW_H) return T_ROW + i;
@@ -907,7 +959,7 @@ static void activate(int t)
         confirm_choose(t == T_DLG_OFF ? 0 : 1);
     } else if (t >= T_ROW) {
         G.set_focus = t - T_ROW;
-        if (rows[G.set_focus].kind == R_ACTION) { G.confirm = 1; G.confirm_focus = 1; trace("confirm"); }
+        if (rows[G.set_focus].kind == R_ACTION) { G.confirm = CONFIRM_OFF; G.confirm_focus = 1; trace("confirm"); }
         request_redraw();
     } else if (t >= T_TILE && G.screen == SCR_GRID) {
         move_focus(t - T_TILE);

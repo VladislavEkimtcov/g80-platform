@@ -49,7 +49,8 @@ itself was deleted; this note is what an agent needs from it. Fixes: commit `113
 
 ## Open — real gaps, not done
 
-* **F5 power-off broadcasts.** `shell_on_event` drops every `APP_ALL` broadcast except `EVT_LANGUAGE_CHANGED`.
+* **F5 power-off broadcasts: DONE since** (801 and 3211 reach the launcher, which closes the open app: docs/37 M8,
+  spec 10). As written on 2026-12-02: `shell_on_event` drops every `APP_ALL` broadcast except `EVT_LANGUAGE_CHANGED`.
   If UISM broadcasts `EVT_POWER_STATE_LOGIC_OFF` 3211 / `NORMAL_OFF` 801 / `REQUEST_SAVE_UNSAVED_DATA` 3100,
   forwarding them to the launcher (close apps, return media to ro) would avoid a dirty FAT on ignition off
   while an app runs. First capture what UISM actually sends at ACC off (shell log `log_broadcast` lines on

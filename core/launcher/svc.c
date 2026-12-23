@@ -53,6 +53,7 @@ typedef struct service {
     chan ch;
     uint64_t t_start;                 /* SV_WAIT: not before */
     int stopping, termed, killed;     /* quit sent; TERM / KILL done */
+    int held;                         /* appop.c deletes its files: not started until released */
     int removed;                      /* its app or card is gone: the slot is freed on reap */
     uint64_t t_term, t_kill;
     int runs;                         /* starts of this entry (G80_SERVICE_RUN) */
@@ -377,6 +378,7 @@ static void req_open(service *s)
     if (!own && media_pending()) { open_busy(s, "starting"); return; }
     if (!G.fg && G.screen != SCR_GRID) { G.confirm = 0; ui_set_screen(SCR_GRID); }
     G.app_menu = 0;
+    G.confirm = 0;
     if (own) {
         host_unpark("service");
         if (!G.fg) shell_send("want-fg");
@@ -439,6 +441,38 @@ void svc_sync(void)
         g80_log("service %s found on %s (%s)", m->id, m->root, m->svc_exec);
         trace("svc-new %s", m->id);
     }
+}
+
+static service *of_app(const char *id, const char *root)
+{
+    int i;
+    for (i = 0; i < L_MAX_SVC; i++)
+        if (S[i].used && !S[i].removed && !strcmp(S[i].m.id, id) && !strcmp(S[i].m.root, root)) return &S[i];
+    return NULL;
+}
+
+void svc_hold(const char *id, const char *root)
+{
+    service *s = of_app(id, root);
+    if (!s) return;
+    s->held = 1;
+    stop(s, "its files are being deleted", 2000, 4000);
+}
+
+void svc_release(const char *id, const char *root)
+{
+    service *s = of_app(id, root);
+    if (!s || !s->held) return;
+    s->held = 0;
+    if (s->state == SV_DONE && s->pid <= 0 && !all_stopped) { s->state = SV_WAIT; s->t_start = 0; }
+}
+
+int svc_alive(const char *id, const char *root)
+{
+    int i;
+    for (i = 0; i < L_MAX_SVC; i++)
+        if (S[i].used && S[i].pid > 0 && !strcmp(S[i].m.id, id) && !strcmp(S[i].m.root, root)) return 1;
+    return 0;
 }
 
 void svc_kill_root(const char *root)
@@ -538,7 +572,7 @@ uint64_t svc_timers(uint64_t now)
     for (i = 0; i < L_MAX_SVC; i++) {
         service *s = &S[i];
         if (!s->used) continue;
-        if (s->state == SV_WAIT && s->pid <= 0 && t_first && !all_stopped && !G.quitting) {
+        if (s->state == SV_WAIT && s->pid <= 0 && !s->held && t_first && !all_stopped && !G.quitting) {
             uint64_t at = s->t_start > t_first ? s->t_start : t_first;
             if (now >= at) spawn(s);
             else NEXT(at);

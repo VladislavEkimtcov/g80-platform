@@ -104,6 +104,15 @@ void host_kill_all(void)
     svc_kill_all();
 }
 
+int host_app_alive(const char *id, const char *root)
+{
+    int i;
+    if (G.app.active && !strcmp(G.app.m.id, id) && !strcmp(G.app.m.root, root)) return 1;
+    for (i = 0; i < L_MAX_CLOSING; i++)
+        if (G.cl[i].used && !strcmp(G.cl[i].id, id) && !strcmp(G.cl[i].root, root)) return 1;
+    return 0;
+}
+
 int host_idle(void)
 {
     int i;
@@ -758,7 +767,7 @@ void host_reap(void)
             c->used = 0;
             break;
         }
-        if (i == L_MAX_CLOSING && !svc_reaped(p, st) && !media_reaped(p, st))
+        if (i == L_MAX_CLOSING && !svc_reaped(p, st) && !media_reaped(p, st) && !appop_reaped(p, st))
             g80_log("reaped unknown pid %d (%s)", (int)p, d);
     }
 }

@@ -229,7 +229,7 @@ medium *media_find(const char *root)
 
 /* ---------------------------------------------------------------- helpers (remount) */
 
-static void orphan_add(pid_t pid)
+void media_orphan(pid_t pid)
 {
     int i;
     for (i = 0; i < MAX_ORPHANS; i++) if (!orphans[i]) { orphans[i] = pid; return; }
@@ -237,8 +237,8 @@ static void orphan_add(pid_t pid)
 
 static const char *label_of(const medium *m) { return m->usb ? "USB stick" : "SD card"; }
 
-/* helper_child: what every forked helper does before its exec: default signals, no stdio, no fds of ours. */
-static void helper_child(void)
+/* media_helper_child: what every forked helper does before its exec: default signals, no stdio, no fds of ours. */
+void media_helper_child(void)
 {
     struct sigaction sa;
     sigset_t none;
@@ -266,7 +266,7 @@ static void start_helper(medium *m, int rw)
     snprintf(mp, sizeof mp, "%s", m->mp);
     pid = fork();
     if (pid == 0) {
-        helper_child();
+        media_helper_child();
         if (!rw) sync();
         if (cmd && *cmd) execl(cmd, cmd, mode, mp, (char *)NULL);
         else execl("/usr/bin/sudo", "sudo", "-n", "/bin/mount", "-n", "-o", mode, mp, (char *)NULL);
@@ -308,7 +308,7 @@ static void dead_step(void)
     D.tries++;
     D.pid = fork();
     if (D.pid == 0) {
-        helper_child();
+        media_helper_child();
         if (cmd && *cmd) execl(cmd, cmd, "umount", D.dev, (char *)NULL);
         else execl("/usr/bin/sudo", "sudo", "-n", "/bin/umount", "-n", "-l", D.dev, (char *)NULL);
         _exit(127);
@@ -396,13 +396,13 @@ static void media_step(void)
     }
 }
 
-int media_pending(void) { return P.active || Pin.active; }
+int media_pending(void) { return P.active || Pin.active || appop_active(); }
 
 /* media_helpers_busy: a remount or umount helper is still running (the test script's settle waits for it) */
 int media_helpers_busy(void)
 {
     int i;
-    if (D.pid) return 1;
+    if (D.pid || appop_helper_busy()) return 1;
     for (i = 0; i < G.nmedia; i++) if (G.media[i].helper) return 1;
     return 0;
 }
@@ -526,7 +526,8 @@ void media_poll(int force_scan)
         changed = 1;
         g80_log("medium %s is gone (%d app process(es) from it)", o->mp, o->refs);
         trace("medium-gone %s", o->mp);
-        if (o->helper) { kill(o->helper, SIGKILL); orphan_add(o->helper); }
+        if (o->helper) { kill(o->helper, SIGKILL); media_orphan(o->helper); }
+        appop_kill_root(o->mp);
         svc_kill_root(o->mp);   /* services hold no ref while they only run: they go without a toast */
         if (host_kill_root(o->mp) || o->napps > 0 || o->refs > 0) pulled_apps = 1;
         /* udev's own umount came while an app still used the card, and nobody else tries again (docs/37 H2). Only
@@ -585,7 +586,7 @@ static void check_rw_deadline(const char *root, const char *msg, uint64_t now, u
         if (m && m->helper) {
             g80_log("remount rw of %s takes too long: %s", m->mp, msg);
             kill(m->helper, SIGKILL);
-            orphan_add(m->helper);
+            media_orphan(m->helper);
             m->helper = 0;
         }
         *tried = 1;
@@ -609,7 +610,7 @@ uint64_t media_timers(uint64_t now)
             g80_log("umount %s did not finish: killed", D.dev);
             trace("umount-timeout %s", D.dev);
             kill(D.pid, SIGKILL);
-            orphan_add(D.pid);
+            media_orphan(D.pid);
             D.pid = 0;
             D.t = now + T_POLL_MS;
         } else if (D.t < next) {
@@ -623,7 +624,7 @@ uint64_t media_timers(uint64_t now)
                 g80_log("mount helper for %s did not finish: killed", m->mp);
                 trace("mount-timeout %s", m->mp);
                 kill(m->helper, SIGKILL);
-                orphan_add(m->helper);
+                media_orphan(m->helper);
                 m->helper = 0;
                 if (!m->helper_rw) m->t_retry = now + T_RETRY_MS;
             } else if (m->t_helper < next) {

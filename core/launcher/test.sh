@@ -1466,6 +1466,168 @@ expect-state pinned:aa=0
 expect-state toast=Could not pin Alpha"
 check_ok pin_ro_card "app.json untouched" sh -c "! grep -q pinned '$ROOT/sd/g80apps/aa/app.json'"
 
+# ------------------------------------------------------------------ app menu: info, wipe, uninstall (launcher 1.10.0)
+# mkdata <root> <id>: a data folder with a sub-folder, a read-only file and a symlink that leads out of it
+mkdata() {
+    local d="$1/sd/Documents/$2"
+    mkdir -p "$d/sub/deep"; echo save > "$d/save.json"; echo x > "$d/sub/deep/x"; echo r > "$d/ro"; chmod 444 "$d/ro"
+    for i in $(seq 1 120); do echo "$i" > "$d/sub/f$i"; done
+    printf 'first line\nbad \001\377 bytes\nlast line\n' > "$d/stderr.log"
+    ln -s "$1/outside" "$d/link"
+}
+mkops() { ROOT="$1"; mkapp "$ROOT" aa Alpha 1 "${2:-}"; mkapp "$ROOT" bb Bravo 2; mkdir -p "$ROOT/outside"; echo keep > "$ROOT/outside/keep"; mkdata "$ROOT" aa; mkdata "$ROOT" bb; }
+
+mkops "$W/rinfo"
+run_case ops_info 0 "key menu press
+shot menu
+key jog press 1
+key push press
+expect-state screen=info
+shot info
+key jog press 20
+shot info_end
+key push press
+expect-state screen=info
+key back press
+expect-state screen=grid
+key menu press
+tap 640 386
+expect-state screen=info
+tap 50 50
+expect-state screen=grid"
+check_ok ops_info "the page is drawn and scrolls" differ "$W/ops_info/info.png" "$W/ops_info/info_end.png"
+check_ok ops_info "looking changes nothing" test ! -e "$ROOT/mount.log"
+
+run_case ops_cancel 0 "key menu press
+key jog press 2
+key push press
+expect-state confirm=2
+shot wipe
+key push press
+expect-state confirm=0
+key menu press
+key jog press 3
+key push press
+expect-state confirm=3
+shot uninstall
+key back press
+expect-state confirm=0
+key menu press
+key jog press 3
+key push press
+tap 820 548
+expect-state confirm=0
+expect-state screen=grid
+expect-not appop"
+check_ok ops_cancel "Cancel (the focused button) changes nothing" test -e "$ROOT/sd/Documents/aa/save.json" -a -e "$ROOT/sd/g80apps/aa/app.json" -a ! -e "$ROOT/mount.log"
+check_ok ops_cancel "the two dialogs differ" differ "$W/ops_cancel/wipe.png" "$W/ops_cancel/uninstall.png"
+
+run_case ops_wipe 0 "key menu press
+key jog press 2
+key push press
+key jog press -1
+key push press
+await trace appop-end aa ok
+expect-state toast=Data of Alpha wiped
+expect-state apps=2
+wait 6000
+expect-state rw:sd=0
+expect-state refs:sd=0
+key menu press
+key jog press 2
+key push press
+expect-state confirm=0
+expect-state toast=Alpha has no data
+key push press
+await ready
+expect-state open=aa"
+check_ok ops_wipe "only Alpha's data went, the app stays" sh -c "test ! -e '$ROOT/sd/Documents/aa/save.json' -a -e '$ROOT/sd/g80apps/aa/app.json' -a -e '$ROOT/sd/Documents/bb/sub/deep/x'"
+check_ok ops_wipe "a symlink is not followed, no trash left" sh -c "test -e '$ROOT/outside/keep' && ! ls -a '$ROOT/sd/Documents' '$ROOT/sd/g80apps' | grep -q trash"
+
+mkops "$W/runin"; mkdir -p "$ROOT/sd/g80apps/.trash-old/x"; touch "$ROOT/sd/g80apps/.trash-old/x/y"
+mkdir -p "$ROOT/sd/g80apps/.installer"; touch "$ROOT/sd/g80apps/.installer/STATE"
+run_case ops_uninstall 0 "expect-state apps=2
+key menu press
+key jog press 3
+key push press
+tap 460 548
+await trace appop-end aa ok
+expect-state toast=Alpha uninstalled
+expect-state apps=1
+expect-state problems=0
+expect-state focus=bb
+wait 6000
+expect-state rw:sd=0"
+check_ok ops_uninstall "the app went, its data and the installer's folder stay" sh -c "test ! -e '$ROOT/sd/g80apps/aa' -a -e '$ROOT/sd/Documents/aa/save.json' -a -e '$ROOT/sd/g80apps/.installer/STATE'"
+check_ok ops_uninstall "an earlier run's leftover is cleared too" sh -c "! ls -a '$ROOT/sd/g80apps' | grep -q trash"
+
+# a parked app is closed first; one that ignores quit and TERM is killed, and nothing is deleted before it is gone
+mkops "$W/rparkop" ',"resident":true,"env":{"TAPP_MODE":"park,ignorequit"}'
+run_case ops_parked 0 "key push press
+await ready
+key back press
+await trace park aa
+key menu press
+key jog press 3
+key push press
+key jog press -1
+key push press
+expect-trace close aa its files are being deleted
+expect-not appop-delete
+key push press
+expect-state open=none
+wait 3900
+expect-not appop-delete
+wait 200
+await trace reap aa
+await trace appop-delete g80apps/aa
+await trace appop-end aa ok
+expect-state apps=1"
+
+ROOT="$W/ropsro"; mkops "$ROOT"; touch "$ROOT/sd.fail_rw"
+run_case ops_ro_card 0 "key menu press
+key jog press 3
+key push press
+key jog press -1
+key push press
+wait 1000
+expect-trace appop-end aa the card is read-only
+expect-state toast=Could not uninstall Alpha
+expect-state apps=2
+expect-state refs:sd=0"
+
+mkops "$W/ropsfail"; chmod 555 "$ROOT/sd/g80apps"
+run_case ops_fail 0 "key menu press
+key jog press 3
+key push press
+key jog press -1
+key push press
+await trace appop-end aa the helper failed
+expect-state toast=Could not uninstall Alpha
+expect-state apps=2"
+chmod 755 "$ROOT/sd/g80apps"
+
+# the card is pulled while the app is still closing: nothing is deleted, and the card put back is whole
+mkops "$W/ropspull" ',"resident":true,"env":{"TAPP_MODE":"park,ignorequit"}'
+run_case ops_pull 0 "key push press
+await ready
+key back press
+await trace park aa
+key menu press
+key jog press 3
+key push press
+key jog press -1
+key push press
+check grep -v ' $ROOT/sd ' $ROOT/mounts > $ROOT/m2; cp $ROOT/mounts $ROOT/m1; cp $ROOT/m2 $ROOT/mounts
+poll-mounts
+expect-trace appop-gone aa
+expect-state pending=0
+expect-state apps=0
+check cp $ROOT/m1 $ROOT/mounts
+poll-mounts
+expect-state apps=2
+expect-not appop-delete"
+
 # ------------------------------------------------------------------ services (spec 30 §10, launcher 1.6.0)
 # mksvc <root> <id> <name> <order> [extra json] [medium]: a tapp app whose app.json declares
 # "service": {"exec": "bin/svc"} (testapps/tsvc.sh)
@@ -1698,6 +1860,34 @@ expect-state svc:s6=none
 wait 1000
 expect-trace svc-spawn good 1
 expect-not svc-spawn s"
+
+# wipe and uninstall stop the service first; after a wipe it starts again, after an uninstall it does not
+ROOT="$W/rsvcops"; mksvc "$ROOT" aa Alpha 1; mkdir -p "$ROOT/sd/Documents/aa"; echo c > "$ROOT/sd/Documents/aa/config.txt"
+run_case svc_ops 0 "wait 1000
+expect-trace svc-spawn aa 1
+key menu press
+key jog press 2
+key push press
+key jog press -1
+key push press
+expect-trace svc-stop aa its files are being deleted
+await trace svc-reap aa
+await trace appop-delete Documents/aa
+await trace appop-end aa ok
+wait 100
+expect-trace svc-spawn aa 2
+key menu press
+key jog press 3
+key push press
+key jog press -1
+key push press
+await trace svc-reap aa
+await trace appop-delete g80apps/aa
+await trace appop-end aa ok
+wait 60000
+expect-not svc-spawn
+expect-state svc:aa=none
+expect-state apps=0"
 
 # the real CarPlay folder (build/carplay, if built): its app.json passes with the service, and the
 # service (cp_service.py, both options 0 by default) exits 0 at once and is not restarted
