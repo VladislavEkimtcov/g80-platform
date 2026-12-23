@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -143,8 +144,9 @@ def _check_firmware(
         if got != expected_sha:
             raise CorePackError(f"FACTORY {path_str}: {kv_path} says {expected_sha}, rootfs has {got}")
 
-    tmp_patched = stage_dir / "patched.tmp"
-    for path_str, (expected_sha, _ver, msg_id, text) in patched_rows.items():
+    def check_patched(row: int, path_str: str) -> None:
+        expected_sha, _ver, msg_id, text = patched_rows[path_str]
+        tmp_patched = stage_dir / f"patched.{row}.tmp"
         target = rootfs / path_str.lstrip("/")
         if not target.is_file():
             raise CorePackError(f"missing firmware file {target}")
@@ -159,6 +161,11 @@ def _check_firmware(
             raise CorePackError(
                 f"PATCHED {path_str}: {kv_path} says {expected_sha}, qm_patch.py makes {got}"
             )
+
+    # each patch takes ~15 s of pure Python in its own process: side by side
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for job in [pool.submit(check_patched, i, p) for i, p in enumerate(patched_rows)]:
+            job.result()
 
 
 def _build_manifest(

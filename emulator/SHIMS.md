@@ -130,12 +130,13 @@ No unsolicited MICOM events are sent by default: no ACC/IGN changes, gear, day/n
 
 It only drives the virtual hardware in H6/H7 and the sim's control port. It makes no guest changes. Its key table (`KEYS`) is recovered from UISM and is the reference for which X keysym each car key produces.
 
-### 5.3 `g80emu wait` / `g80emu logfix`: syslogd repair · pending
+### 5.3 `g80emu wait` / `g80emu logfix`: syslogd repair and priority · pending
 
 After the serial shell answers, `g80emu wait` waits for `DHAVN_logrotate` to appear and, if syslogd is dead (a defunct child, or no process), runs `killall -9 syslogd; rm -f /var/run/syslogd.pid; (umask 000; /sbin/syslogd -m 0)` in the guest. Nothing is written to disk.
 
 * Why: factory race between `rc.sysinit`'s `nice -n 20 /sbin/syslogd` and `DHAVN_logrotate`'s start-up `kill -HUP` (see docs/10 §8). TCG starves the nice-19 logger at boot, so it loses the race on many boots.
-* Differences from the car: the restarted syslogd runs at nice 0, not 19; messages logged between the death and the restart are lost; on the car the race outcome is unknown.
+* Since 2026-12-22 it also sets a living syslogd to nice 0 (`renice`, that boot only). At nice 19 a busy guest starves it, and an app's `syslog()` call blocks until syslogd has read a line. Measured with 4 busy loops and 3 programs logging: up to 0.93 s per call and about 20 lines per program in 6 s at nice 19; 0.03 s and about 3,500 lines at nice 0. During a boot, `log.log` ran 45 to 70 s behind and the home screen took 1 s per line it logged.
+* Differences from the car: syslogd runs at nice 0, not 19, so timing under load is kinder to apps that log a lot than on the car; messages logged between the death and the restart are lost; on the car the race outcome is unknown.
 
 ### 5.4 `tools/gpscard/emu_feed.py`: GPS owner stand-in · pending
 
@@ -245,3 +246,4 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 | 2026-12-09 | pending | 5.7 `gps_sim.py --route spin`, `--ctl`; 5.11 `emulator/navi_probe/` (stand-in MOSTManager `/navigation` for `onSearchRoute`, AppNavi start position, state reader; `rgopt.py` engine option dump for docs/43 §4.1f), docs/43 §4.1e; overlay `navi_probe` on inst 9 |
 | 2026-12-09 | pending | 5.11: `apps/carplay/hud_yield_e2e.sh` uses the `navi_probe` tools to test the HUD relay's yield to the real AppNavi (docs/43 §4.1h); route end = AppNavi restart without its saved route |
 | 2026-12-09 | pending | 5.12: `tools/excursion20/emulator_e2e.sh`, the Excursion 20 card (docs/48) with host-injected `0x56E` motion and the 5.11 route tools |
+| 2026-12-22 | pending | 5.3: `g80emu wait` / `logfix` set the guest's syslogd to nice 0 (a starved syslogd froze the car's apps under load) |

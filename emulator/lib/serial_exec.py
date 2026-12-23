@@ -31,8 +31,16 @@ class Shell:
         # Ctrl-C first: discards any half-typed line left by an earlier,
         # interrupted session (e.g. input garbled while agetty was starting).
         self.send("\x03")
-        time.sleep(0.2)
-        self.send("set +H; stty -echo 2>/dev/null\n")
+        # What follows the Ctrl-C too closely may be flushed with it: repeat the
+        # line until the shell answers it (at once, normally) instead of pausing.
+        tag = uuid.uuid4().hex[:10]
+        for _ in range(8):
+            self.send(f"set +H; stty -echo 2>/dev/null; printf '%s%s\\n' '@@R' '{tag}@@'\n")
+            try:
+                self.read_until(f"@@R{tag}@@", 0.25)
+                break
+            except TimeoutError:
+                continue
 
     def send(self, text):
         self.sock.sendall(text.encode())

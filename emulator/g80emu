@@ -717,12 +717,15 @@ cmd_status() {
 
 ser() { $PY "$LIB/serial_exec.py" "$SERIAL_PORT" "$@"; }
 
-cmd_logfix() {  # restart the guest's syslogd if the boot-time race killed it (SHIMS.md 5.3)
+cmd_logfix() {  # syslogd at nice 0, and restarted if the boot-time race killed it (SHIMS.md 5.3)
+  # Nice 0: at the factory's nice 19 a busy guest starves it, and then every syslog() call of every app blocks
+  # until it has read a line (up to 0.9 s each): screens freeze, log.log runs a minute behind.
   # Factory race: rc.sysinit starts syslogd at nice 19; DHAVN_logrotate (S99) sends it SIGHUP as
   # soon as it starts. sysklogd installs its SIGHUP handler only at the end of init(), so an
   # early HUP kills the child; the parent then sleeps 300 s and exits, and nothing restarts it.
   # Under TCG the starved nice-19 child loses this race on most boots; log.log then stays empty.
-  ser exec 'n=0; while ! pidof DHAVN_logrotate >/dev/null && [ $n -lt 40 ]; do sleep 1; n=$((n+1)); done; sleep 2
+  ser exec 'p=$(pidof syslogd) && renice 0 -p $p >/dev/null
+    n=0; while ! pidof DHAVN_logrotate >/dev/null && [ $n -lt 40 ]; do sleep 1; n=$((n+1)); done; sleep 2
     if ps ax | grep -q "[s]yslogd.*defunct" || ! pidof syslogd >/dev/null; then
       killall -9 syslogd 2>/dev/null; rm -f /var/run/syslogd.pid; (umask 000; /sbin/syslogd -m 0)
       echo "==> guest syslogd was dead (boot race with DHAVN_logrotate); restarted"
