@@ -1410,6 +1410,36 @@ $(pop 8 5 41 'text=Old firmware' btn=0: words=2404)
 wait 500
 tap 640 700
 expect-state popup=1"
+# an app's own notice ("notice <text>", launcher 1.10.0): the same box over its menu, answered to nobody
+ROOT="$W/rnotice"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"menu_items":[{"id":"ride-out","label":"Bad cable guard: On","stay":true}],"env":{"TAPP_MODE":"menutoggle,notice"}'
+run_case popup_notice 0 "key push press
+await ready
+key menu press
+expect-state screen=menu
+key jog press 2
+key push press
+expect-trace appmenu-label aa ride-out Bad cable guard: Off
+expect-trace notice Restart the car to apply this fully.
+expect-state popup=1
+shot notice
+shell popup-hide
+wait 500
+expect-state popup=1
+key push press
+expect-trace popup-pick OK
+expect-trace popup-closed picked
+expect-not popup-answer
+expect-state popup=0
+expect-state screen=menu
+mark
+key push press
+expect-trace notice Restart
+$P41
+expect-trace popup 41
+shell popup-hide
+expect-trace popup-closed the car
+expect-state popup=0
+expect-state screen=menu"
 
 # ------------------------------------------------------------------ app menu: pin / unpin (launcher 1.3.0)
 # MENU on a tile opens the app's menu; Pin writes "pinned":true into its app.json (making the read-only

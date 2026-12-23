@@ -185,6 +185,13 @@ is buffered and a SIGSTOPped app reads it after Back's SIGCONT). While the app i
 declared item's label live with `menu-label <id> <label>` (1-30 characters, valid line). A bad `menu_item`,
 `menu_items` or `menu_more` is a manifest problem (the app is not listed). Older launchers ignore unknown keys.
 
+**An app's notice (launcher 1.10.0):** `notice <text>` (1-200 characters, one line) from the open app shows a box in the
+style of §5.3: the app's name, the text, one button, OK. For what the driver must know after a choice, e.g. "Restart
+the car to apply this change fully." Taken only while Apps is in front and the app is on the screen or under its
+menu (which is still there after it). Push, a tap on OK or beside the box, or BACK closes it, or 20 s. Nobody is told
+that it closed. The car's own pop-ups go first: one replaces a notice, and a notice does not show over one.
+Older launchers log the line and show nothing.
+
 Jog / tilts up-down move the focus, push activates. While the menu shows, shell `bg`/`fg` are not passed on
 (the app already has `bg`; `fg` comes with Back) and `want-fg` from the app does not leave the menu. The app
 exiting or the card being pulled closes it as usual (grid). A launcher older than 1.4.0 ignores both keys: the

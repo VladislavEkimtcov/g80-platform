@@ -604,6 +604,10 @@ static void on_app_line(void *ud, const char *line)
                 }
             }
         }
+    } else if (!strncmp(line, "notice ", 7)) {   /* only while its owner looks at it or its menu */
+        const char *t = line + 7;
+        if (G.fg && !a->parked && *t && utf8_len(t) <= 200 && line_valid(t)) popup_notice(a->m.name, t);
+        else g80_log("app %s: notice not shown: %.60s", a->m.id, t);
     } else if (!strcmp(line, "want-fg")) {
         if (a->parked) host_unpark("want-fg");   /* under the menu it stays there: the owner is choosing */
         if (!G.fg) shell_send("want-fg");   /* in front already: nothing to do */

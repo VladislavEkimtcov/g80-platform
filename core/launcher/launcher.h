@@ -364,6 +364,8 @@ void popup_begin(unsigned seq, int words);
 void popup_data(unsigned seq, const char *words);
 void popup_show(unsigned seq);
 void popup_hide(const char *why);
+void popup_car_hide(void);                           /* "popup-hide": not an app's notice */
+void popup_notice(const char *title, const char *text);   /* an app's "notice": text + OK */
 /* While G.popup is set all input goes here and it is drawn over the screen. */
 void popup_draw(cairo_t *cr);
 void popup_key(const keyev *k);

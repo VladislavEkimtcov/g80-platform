@@ -88,6 +88,7 @@ static void on_line(const char *line)
         tog = !tog;
         snprintf(buf, sizeof buf, "menu-label %s Bad cable guard: %s", line + 5, tog ? "Off" : "On");
         say(buf);
+        if (has("notice")) say("notice Restart the car to apply this fully.");
     } else if (!strncmp(line, "lang ", 5) && has("wantfgmenu")) {
         say("want-fg");
     } else if (!strcmp(line, "bg")) {

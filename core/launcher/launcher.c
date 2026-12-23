@@ -273,7 +273,7 @@ static void on_shell_line(void *ud, const char *line)
     case SH_POPUP: if (!G.quitting) popup_begin((unsigned)m.n, (int)m.words); break;
     case SH_POPUP_DATA: popup_data((unsigned)m.n, m.data); break;
     case SH_POPUP_SHOW: if (!G.quitting) popup_show((unsigned)m.n); break;
-    case SH_POPUP_HIDE: popup_hide("the car"); break;
+    case SH_POPUP_HIDE: popup_car_hide(); break;
     case SH_PING:
         snprintf(out, sizeof out, "pong %lu", m.n);
         shell_send(out);

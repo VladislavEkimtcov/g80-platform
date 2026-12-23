@@ -4,7 +4,9 @@
  * it where the factory draws it (text left, buttons on the right), and sends the choice back.
  *
  * The open app is hidden meanwhile exactly as under its app menu (host_pop_hide / host_pop_show), so no
- * video overlay stays in front, and the screen below is the one from before: nothing else changes. */
+ * video overlay stays in front, and the screen below is the one from before: nothing else changes.
+ *
+ * An app's "notice <text>" (launcher 1.10.0) uses the same box: its name, the text, OK. Nobody is answered. */
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +18,7 @@
 #define POP_BTNS    4
 #define POP_TEXT    8300             /* 2051 characters of up to 4 bytes */
 #define T_TOAST_MS  3000             /* a message without buttons leaves by itself, as in the factory apps */
+#define T_NOTICE_MS 20000            /* an app's notice nobody closes */
 #define T_GUARD_MS  400              /* a press that was already on its way does not pick anything */
 
 /* word offsets: the union starts at word 1 */
@@ -36,6 +39,7 @@ static struct {
     /* on the screen */
     unsigned seq;
     int type, poptype;
+    int notice;                      /* an app's own, not the car's: no answer */
     int keep;                        /* ignoreautoclose: stays after an answer, never times out */
     int outside;                     /* a touch beside it closes it */
     int check, checked;              /* it has a checkbox; its state */
@@ -151,6 +155,7 @@ static int read_popup(void)
 static void answer(int btn)
 {
     char line[64];
+    if (P.notice) return;
     snprintf(line, sizeof line, "popup-answer %u %d %d", P.seq, btn, P.check && P.checked);
     g80_log("popup %d: answer %d", P.poptype, btn);
     shell_send(line);
@@ -163,10 +168,22 @@ static void focus_first(void)
     P.focus = i < P.nbtn ? i : P.check ? HIT_CHECK : 0;
 }
 
+static void open_box(void)
+{
+    if (!G.popup) {
+        G.popup = 1;
+        G.key_swallow = 1;
+        ui_pointer_drop();
+        host_pop_hide();
+    }
+    request_redraw();
+}
+
 static void show(void)
 {
-    int was_type = G.popup ? P.poptype : -1, was_focus = P.focus, was_n = P.nbtn;
+    int was_type = G.popup && !P.notice ? P.poptype : -1, was_focus = P.focus, was_n = P.nbtn;
     uint64_t now = now_ms();
+    P.notice = 0;                    /* the car's goes before an app's */
     P.poptype = P.w[W_POPTYPE];
     P.keep = (P.w[W_KEEP] & 0xff) != 0;
     P.outside = P.w[W_PRIORITY] == 0;
@@ -182,13 +199,34 @@ static void show(void)
     P.t_end = P.nbtn == 0 ? now + T_TOAST_MS : P.w[W_TIMEOUT] > 0 && !P.keep ? now + (uint64_t)P.w[W_TIMEOUT] : 0;
     g80_log("popup %d shown (type %d, %d buttons)", P.poptype, P.type, P.nbtn);
     trace("popup %d type=%d buttons=%d", P.poptype, P.type, P.nbtn);
-    if (!G.popup) {
-        G.popup = 1;
-        G.key_swallow = 1;
-        ui_pointer_drop();
-        host_pop_hide();
-    }
-    request_redraw();
+    open_box();
+}
+
+void popup_notice(const char *title, const char *text)
+{
+    if (G.popup && !P.notice) { g80_log("notice not shown, a pop-up of the car's is up: %s", text); return; }
+    P.notice = 1;
+    P.type = P.poptype = 0;
+    P.keep = P.check = P.checked = 0;
+    P.outside = 1;
+    snprintf(P.title, sizeof P.title, "%s", title);
+    snprintf(P.text, sizeof P.text, "%s", text);
+    snprintf(P.label[0], sizeof P.label[0], "%s", std_label(0));
+    P.nbtn = 1;
+    P.off[0] = 0;
+    P.focus = 0;
+    P.down = HIT_NONE;
+    P.t_shown = now_ms();
+    P.t_end = P.t_shown + T_NOTICE_MS;
+    g80_log("notice: %s", text);
+    trace("notice %s", text);
+    open_box();
+}
+
+void popup_car_hide(void)
+{
+    if (G.popup && P.notice) { P.rx_want = 0; return; }
+    popup_hide("the car");
 }
 
 void popup_hide(const char *why)
