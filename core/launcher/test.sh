@@ -178,7 +178,7 @@ expect-trace A> aa lang ru
 key jog press 2
 expect-trace A> aa key jog press 2
 key back press
-expect-trace A< aa back-handled
+await trace A< aa back-handled
 wait 300
 expect-state open=aa
 tap 50 40
@@ -223,14 +223,14 @@ await ready
 await app title
 expect-state title:aa=Round 3
 key back press
-expect-trace close aa back-unhandled
+await trace close aa back-unhandled
 expect-state title:aa="
 
 ROOT="$W/runh"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled"}'
 run_case back_unhandled 0 "key push press
 await ready
 key back press
-expect-trace A< aa back-unhandled
+await trace A< aa back-unhandled
 expect-trace close aa back-unhandled
 expect-trace A> aa quit
 expect-state screen=grid
@@ -245,7 +245,7 @@ await ready
 down 50 40
 up 50 40
 expect-trace A> aa key back press
-expect-trace close aa back-unhandled
+await trace close aa back-unhandled
 await exit
 expect-state screen=grid"
 
@@ -289,7 +289,7 @@ ROOT="$W/rign"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"unhandled,ignoreq
 run_case ignore_quit 0 "key push press
 await ready
 key back press
-expect-trace A> aa quit
+await trace A> aa quit
 expect-state screen=grid
 wait 1990
 expect-not signal aa TERM
