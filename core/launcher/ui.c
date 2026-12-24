@@ -34,6 +34,10 @@
 #define T_ROW          1000     /* + row index */
 #define T_DLG_OFF      2000
 #define T_DLG_CAN      2001
+#define T_ADJ_MINUS    2010     /* the adjuster (spec 30 §5.2) */
+#define T_ADJ_PLUS     2011
+#define T_ADJ_BAR      2012
+#define T_ADJ_OK       2013
 #define T_MENU_DISMISS 2999
 #define T_MENU_ITEM    3000     /* + app menu action index */
 
@@ -48,6 +52,16 @@ enum { MENU_ACT_PIN = 0, MENU_ACT_INFO, MENU_ACT_WIPE, MENU_ACT_UNINSTALL, MENU_
 #define MENU_PAD_X     40
 #define MENU_VIS       7        /* rows shown at once; a longer menu scrolls (launcher 1.9.0) */
 #define MENU_DRAG_PX   20       /* a finger that moved this far scrolls instead of picking */
+
+/* The adjuster: title, then [-] bar [+], then OK */
+#define ADJ_X          140
+#define ADJ_Y          206
+#define ADJ_W          1000
+#define ADJ_H          400
+#define ADJ_BTN        110      /* the - and + buttons are square */
+#define ADJ_ROW_Y      (ADJ_Y + 118)
+#define ADJ_BAR_X0     (ADJ_X + 40 + ADJ_BTN + 60)          /* the bar's ends = min and max */
+#define ADJ_BAR_X1     (ADJ_X + ADJ_W - 40 - ADJ_BTN - 60)
 
 #define MAX_ROWS (4 + L_MAX_MEDIA + L_MAX_SVC + L_MAX_PROBLEMS)
 enum { R_INFO, R_WARN, R_ACTION };
@@ -284,6 +298,7 @@ void ui_set_screen(int scr)
         G.set_scroll = 0;
     }
     if (scr != SCR_GRID) G.app_menu = 0;
+    G.menu_edit = 0;
     if (scr == SCR_MENU && G.screen != SCR_MENU) G.app_menu_focus = G.app_menu_top = 0;
     if (G.screen != scr) trace("screen %s", names[scr]);
     G.screen = scr;
@@ -585,6 +600,65 @@ static void draw_menu_box(cairo_t *cr, const char *title, const char **labels, i
     }
 }
 
+static void adj_buttons(g80_button *b)
+{
+    int i;
+    memset(b, 0, 3 * sizeof *b);
+    b[0].x = ADJ_X + 40; b[0].label = "\xe2\x80\x93";
+    b[1].x = ADJ_X + ADJ_W - 40 - ADJ_BTN; b[1].label = "+";
+    for (i = 0; i < 2; i++) { b[i].y = ADJ_ROW_Y; b[i].w = b[i].h = ADJ_BTN; }
+    b[2].x = (L_W - 320) / 2.0; b[2].y = ADJ_Y + ADJ_H - 36 - 96; b[2].w = 320; b[2].h = 96; b[2].label = "OK";
+    b[0].pressed = ptr_pressed == T_ADJ_MINUS;
+    b[1].pressed = ptr_pressed == T_ADJ_PLUS;
+    b[2].pressed = ptr_pressed == T_ADJ_OK;
+}
+
+static void draw_adjuster(cairo_t *cr)
+{
+    int slot = G.menu_edit - 1;
+    const int *r = host_menu_range(slot);
+    double y = ADJ_ROW_Y + ADJ_BTN / 2.0, w = ADJ_BAR_X1 - ADJ_BAR_X0, x;
+    g80_button b[3];
+    if (!r) return;
+    x = ADJ_BAR_X0 + w * (G.app.menu_val[slot] - r[0]) / (r[1] - r[0]);
+    cairo_rectangle(cr, 0, L_HDR_H, L_W, L_H - L_HDR_H);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+    cairo_fill(cr);
+    g80_round_rect(cr, ADJ_X, ADJ_Y, ADJ_W, ADJ_H, 20);
+    g80_set_color(cr, 0x0d2236ffu);
+    cairo_fill_preserve(cr);
+    g80_set_color(cr, 0x2b4a68ffu);
+    cairo_set_line_width(cr, 2);
+    cairo_stroke(cr);
+    fit_line(cr, G80_FONT_BOLD, 40, 28, L_W / 2.0, ADJ_Y + 72, ADJ_W - 80, 1, G80_COL_TEXT,
+             G.app.menu_labels[slot][0] ? G.app.menu_labels[slot] : G.app.m.menu_labels[slot]);
+    g80_round_rect(cr, ADJ_BAR_X0, y - 8, w, 16, 8);
+    g80_set_color(cr, G80_COL_PANEL);
+    cairo_fill_preserve(cr);
+    g80_set_color(cr, 0x2b4a68ffu);
+    cairo_stroke(cr);
+    if (x > ADJ_BAR_X0 + 16) {
+        g80_round_rect(cr, ADJ_BAR_X0, y - 8, x - ADJ_BAR_X0, 16, 8);
+        g80_set_color(cr, G80_COL_FOCUS);
+        cairo_fill(cr);
+    }
+    if (r[0] < 0 && r[1] > 0) {   /* where 0 is */
+        cairo_rectangle(cr, ADJ_BAR_X0 + w * -r[0] / (r[1] - r[0]) - 1.5, y + 32, 3, 14);
+        g80_set_color(cr, G80_COL_TEXT2);
+        cairo_fill(cr);
+    }
+    cairo_arc(cr, x, y, 24, 0, 2 * M_PI);
+    g80_set_color(cr, G80_COL_TEXT);
+    cairo_fill_preserve(cr);
+    g80_set_color(cr, G80_COL_FOCUS);
+    cairo_set_line_width(cr, 5);
+    cairo_stroke(cr);
+    adj_buttons(b);
+    g80_button_draw(cr, &b[0], 48);
+    g80_button_draw(cr, &b[1], 48);
+    g80_button_draw(cr, &b[2], 30);
+}
+
 /* menu_rows: the rows of the menu on the screen now, 0 = none. */
 static int menu_rows(void)
 {
@@ -638,7 +712,7 @@ void ui_draw(cairo_t *cr)
     case SCR_GRID: draw_grid(cr); if (G.app_menu) draw_app_menu(cr); if (G.confirm) draw_confirm(cr); break;
     case SCR_SETTINGS: draw_settings(cr); if (G.confirm) draw_confirm(cr); break;
     case SCR_INFO: draw_settings(cr); break;
-    case SCR_MENU: draw_open_menu(cr); break;
+    case SCR_MENU: draw_open_menu(cr); if (G.menu_edit) draw_adjuster(cr); break;
     case SCR_APP:
         if (G.app.active && !G.app.ready && now_ms() < G.app.t_open + 5000) {
             snprintf(buf, sizeof buf, "Starting %s\xe2\x80\xa6", G.app.m.name);
@@ -773,6 +847,35 @@ static void app_menu_activate(int item)
     request_redraw();
 }
 
+/* adj_step: n steps from where it stands; from between two steps to the next one that way. */
+static void adj_step(int n)
+{
+    int slot = G.menu_edit - 1, v;
+    const int *r = host_menu_range(slot);
+    if (!r || !n) return;
+    v = G.app.menu_val[slot] - r[0];
+    host_menu_set(slot, r[0] + (v / r[2] + n + (n < 0 && v % r[2] ? 1 : 0)) * r[2]);
+}
+
+/* adj_at: the finger is at x on the bar. */
+static void adj_at(int x)
+{
+    int slot = G.menu_edit - 1;
+    const int *r = host_menu_range(slot);
+    if (!r) return;
+    host_menu_set(slot, r[0] + (int)lround((double)(x - ADJ_BAR_X0) / (ADJ_BAR_X1 - ADJ_BAR_X0) * ((r[1] - r[0]) / r[2])) * r[2]);
+}
+
+static void adj_close(const char *why)
+{
+    const char *id = G.app.m.menu_ids[G.menu_edit - 1];
+    g80_log("menu %s: %s set to %d (%s)", G.app.m.id, id, G.app.menu_val[G.menu_edit - 1], why);
+    trace("appmenu-adjust %s close %s", id, why);
+    G.menu_edit = 0;
+    ptr_pressed = -1000;
+    request_redraw();
+}
+
 static void open_menu_activate(int item)
 {
     const char *labels[MENU_MAX];
@@ -780,7 +883,12 @@ static void open_menu_activate(int item)
     ptr_pressed = -1000;
     if (item < 0 || item >= n) return;
     trace("appmenu-pick %s", labels[item]);
-    if (acts[item] >= MENU_ACT_APP) {
+    if (acts[item] >= MENU_ACT_APP && host_menu_range(acts[item] - MENU_ACT_APP)) {
+        G.app_menu_focus = item;         /* a tap too: the jog goes on from here afterwards */
+        G.menu_edit = acts[item] - MENU_ACT_APP + 1;
+        g80_log("menu %s: adjust %s", G.app.m.id, G.app.m.menu_ids[G.menu_edit - 1]);
+        trace("appmenu-adjust %s open", G.app.m.menu_ids[G.menu_edit - 1]);
+    } else if (acts[item] >= MENU_ACT_APP) {
         host_menu_item(acts[item] - MENU_ACT_APP);
     } else switch (acts[item]) {
     case MENU_ACT_RESUME: host_menu_back("picked"); break;
@@ -796,6 +904,18 @@ void ui_key(const keyev *k)
     int n = ui_tile_count(), page, slot;
     if (k->status != G80_PRESS) return;
     if (G.screen == SCR_OFF) { if (k->key == G80_KEY_BACK) shell_send("back"); return; }
+    if (G.screen == SCR_MENU && G.menu_edit) {
+        switch (k->key) {
+        case G80_KEY_JOG: adj_step(k->n); break;
+        case G80_KEY_LEFT: case G80_KEY_DOWN: adj_step(-1); break;
+        case G80_KEY_RIGHT: case G80_KEY_UP: adj_step(1); break;
+        case G80_KEY_PUSH: case G80_KEY_TUNE_PUSH: adj_close("push"); break;
+        case G80_KEY_BACK: adj_close("back"); break;
+        case G80_KEY_MENU: adj_close("menu"); break;
+        default: break;
+        }
+        return;
+    }
     if (G.screen == SCR_MENU) {
         switch (k->key) {
         case G80_KEY_JOG: menu_focus_to(menu_rows(), G.app_menu_focus + k->n); break;
@@ -900,6 +1020,15 @@ static int hit(int x, int y)
 {
     int i, n, page;
     if (x >= 8 && x < 104 && y >= 8 && y < 85) return T_BACKBTN;
+    if (G.screen == SCR_MENU && G.menu_edit) {
+        g80_button b[3];
+        adj_buttons(b);
+        for (i = 0; i < 3; i++)
+            if (g80_button_hit(&b[i], x, y)) return i == 0 ? T_ADJ_MINUS : i == 1 ? T_ADJ_PLUS : T_ADJ_OK;
+        if (y >= ADJ_ROW_Y && y < ADJ_ROW_Y + ADJ_BTN && x >= ADJ_BAR_X0 - 30 && x < ADJ_BAR_X1 + 30) return T_ADJ_BAR;
+        if (x >= ADJ_X && x < ADJ_X + ADJ_W && y >= ADJ_Y && y < ADJ_Y + ADJ_H) return -1000;
+        return y >= L_HDR_H ? T_MENU_DISMISS : -1000;
+    }
     if (G.screen == SCR_MENU || (G.screen == SCR_GRID && G.app_menu)) {
         int vis = menu_vis(menu_rows());
         double bx, by, bw, bh;
@@ -949,6 +1078,11 @@ static void activate(int t)
             back.status = G80_RELEASE;
             if (G.app.active && G.screen == SCR_APP) host_key(&back);
         } else ui_key(&back);
+    } else if (G.menu_edit) {
+        if (t == T_ADJ_MINUS) adj_step(-1);
+        else if (t == T_ADJ_PLUS) adj_step(1);
+        else if (t == T_ADJ_OK) adj_close("ok");
+        else if (t == T_MENU_DISMISS) adj_close("tap outside");
     } else if (t >= T_MENU_ITEM) {
         if (G.screen == SCR_MENU) open_menu_activate(t - T_MENU_ITEM);
         else app_menu_activate(t - T_MENU_ITEM);
@@ -981,14 +1115,16 @@ void ui_pointer(int kind, int x, int y)
     t = hit(x, y);
     if (G.screen == SCR_APP && t != T_BACKBTN && kind == WEV_DOWN) { ptr_pressed = -1000; return; }
     if (kind == WEV_DOWN) {
-        drag_y = t == T_MENU_DISMISS || t == T_BACKBTN || menu_rows() <= MENU_VIS ? -1 : y;
+        drag_y = G.menu_edit || t == T_MENU_DISMISS || t == T_BACKBTN || menu_rows() <= MENU_VIS ? -1 : y;
         drag_top = G.app_menu_top;
         dragging = 0;
         G.ptr_target = t;
         G.ptr_down = 1;
         ptr_pressed = t;
+        if (t == T_ADJ_BAR) adj_at(x);
         request_redraw();
     } else if (kind == WEV_MOVE) {
+        if (G.menu_edit && G.ptr_down && G.ptr_target == T_ADJ_BAR) { adj_at(x); return; }
         if (G.ptr_down && drag_y >= 0 && menu_rows() > MENU_VIS) menu_drag(y);
         if (dragging) return;
         if (G.ptr_down && t != ptr_pressed) { ptr_pressed = t == G.ptr_target ? t : -1000; request_redraw(); }

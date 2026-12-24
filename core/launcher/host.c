@@ -656,7 +656,34 @@ void host_menu_close(void)
     host_close("menu", 0, 2000, 4000);
 }
 
-/* common_line: title, menu-label, log: the same wherever the app is. 1 = it was one of them. */
+/* host_menu_range: min, max, step of an item that opens the adjuster, or NULL (a plain item; or the app has not said
+ * where it stands; or it would be stopped meanwhile). */
+const int *host_menu_range(int slot)
+{
+    const hosted *a = &G.app;
+    if (!a->active || !a->menu || slot < 0 || slot >= a->m.menu_n) return NULL;
+    if (!a->m.resident || !a->m.menu_range[slot][2] || !a->menu_known[slot]) return NULL;
+    return a->m.menu_range[slot];
+}
+
+/* host_menu_set: the adjuster's new value to the app: "menu <id> <n>". */
+void host_menu_set(int slot, int v)
+{
+    hosted *a = &G.app;
+    char line[64];
+    const int *r = host_menu_range(slot);
+    if (!r) return;
+    if (v < r[0]) v = r[0];
+    if (v > r[1]) v = r[1];
+    if (v == a->menu_val[slot]) return;
+    a->menu_val[slot] = v;
+    trace("appmenu-set %s %s %d", a->m.id, a->m.menu_ids[slot], v);
+    snprintf(line, sizeof line, "menu %s %d", a->m.menu_ids[slot], v);
+    app_send(line);
+    request_redraw();
+}
+
+/* common_line: title, menu-label, menu-value, log: the same wherever the app is. 1 = it was one of them. */
 static int common_line(hosted *a, const char *line)
 {
     if (!strncmp(line, "title ", 6) || !strcmp(line, "title")) {
@@ -688,6 +715,20 @@ static int common_line(hosted *a, const char *line)
                         break;
                     }
                 }
+            }
+        }
+    } else if (!strncmp(line, "menu-value ", 11)) {   /* where an item with a "range" stands (launcher 1.12.0) */
+        char mid[33], extra;
+        int i, v;
+        if (sscanf(line + 11, "%32s %d %c", mid, &v, &extra) == 2) {
+            for (i = 0; i < a->m.menu_n; i++) {
+                const int *r = a->m.menu_range[i];
+                if (!r[2] || strcmp(a->m.menu_ids[i], mid)) continue;
+                a->menu_val[i] = v < r[0] ? r[0] : v > r[1] ? r[1] : v;
+                a->menu_known[i] = 1;
+                trace("appmenu-value %s %s %d", a->m.id, mid, a->menu_val[i]);
+                if (a->menu) request_redraw();
+                break;
             }
         }
     } else if (!strncmp(line, "log ", 4)) {

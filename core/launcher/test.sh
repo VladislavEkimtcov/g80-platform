@@ -1254,6 +1254,106 @@ expect-trace appmenu-pick Stop Alpha
 expect-trace close aa menu"
 check_ok fullscreen_menu_scroll "a finger that scrolled picked nothing" sh -c "test \"\$(grep -c '^menu i' '$W/fullscreen_menu_scroll/app-aa/recv.txt')\" -eq 2"
 
+# an item that sets a number (launcher 1.12.0): the adjuster, by jog, tilt, buttons and a finger on the bar
+VOL='{"id":"mute","label":"Mute: Off","stay":true},{"id":"vol","label":"Volume: 0 dB","stay":true,"range":[-12,12,2]}'
+ROOT="$W/rrange"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"menu_items":['"$VOL"'],"env":{"TAPP_MODE":"menuvalue"}'
+mkapp "$ROOT" badr1 X 1 ',"menu_items":[{"id":"a","label":"One","range":[0,10]}]'
+mkapp "$ROOT" badr2 X 1 ',"menu_items":[{"id":"a","label":"One","range":[5,5,1]}]'
+mkapp "$ROOT" badr3 X 1 ',"menu_items":[{"id":"a","label":"One","range":[0,10,3]}]'
+mkapp "$ROOT" badr4 X 1 ',"menu_more":[{"id":"a","label":"One","range":[0,1000,1]}]'
+mkapp "$ROOT" badr5 X 1 ',"menu_items":[{"id":"a","label":"One","range":[0,10,0]}]'
+run_case menu_range 0 "expect-trace problem badr1: menu_items[0] range must be
+expect-trace problem badr2: menu_items[0] range must be
+expect-trace problem badr3: menu_items[0] range must be
+expect-trace problem badr4: menu_more[0] range must be
+expect-trace problem badr5: menu_items[0] range must be
+expect-state apps=1
+key push press
+await ready
+expect-trace appmenu-value aa vol 0
+key menu press
+expect-state menuedit=none
+shot range_menu
+key jog press 3
+key push press
+expect-state menuedit=vol
+expect-state screen=menu
+shot range_zero
+key jog press 2
+expect-trace A> aa menu vol 4
+expect-trace appmenu-label aa vol Volume: 4 dB
+shot range_four
+key left press
+expect-trace A> aa menu vol 2
+key up press
+expect-trace A> aa menu vol 4
+key jog press -20
+expect-trace A> aa menu vol -12
+key push press
+expect-trace appmenu-adjust vol close push
+expect-state menuedit=none
+expect-state menufocus=3
+expect-state screen=menu
+key push press
+expect-state menuedit=vol
+key back press
+expect-state menuedit=none
+expect-state screen=menu
+key push press
+tap 1045 380
+expect-trace A> aa menu vol -10
+tap 235 380
+expect-trace A> aa menu vol -12
+down 640 380
+expect-trace A> aa menu vol 0
+move 700 650
+expect-trace A> aa menu vol 2
+move 1200 650
+expect-trace A> aa menu vol 12
+expect-trace appmenu-value aa vol 5
+up 1200 650
+expect-state menuedit=vol
+key jog press 1
+expect-trace A> aa menu vol 6
+tap 640 300
+expect-state menuedit=vol
+tap 640 520
+expect-trace appmenu-adjust vol close ok
+expect-state screen=menu
+key push press
+tap 60 400
+expect-trace appmenu-adjust vol close tap outside
+expect-state screen=menu
+key push press
+key menu press
+expect-trace appmenu-adjust vol close menu
+expect-state screen=menu
+key push press
+expect-state menuedit=vol
+check kill -9 \$(cat $W/menu_range/app-aa/pid.txt)
+wait 200
+expect-state open=none
+expect-state menuedit=none"
+check_ok menu_range "the adjuster is drawn, and follows the value" differ "$W/menu_range/range_zero.png" "$W/menu_range/range_four.png"
+# the app has not said where it stands, or it would be stopped: a plain item
+ROOT="$W/rrange2"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"menu_items":['"$VOL"']'
+run_case menu_range_unsaid 0 "key push press
+await ready
+key menu press
+key jog press 3
+key push press
+expect-trace appmenu-item aa vol
+expect-state menuedit=none
+expect-state screen=menu"
+ROOT="$W/rrange3"; mkapp "$ROOT" aa Alpha 1 ',"fullscreen":true,"menu_items":['"$VOL"'],"env":{"TAPP_MODE":"menuvalue"}'
+run_case menu_range_not_resident 0 "key push press
+await ready
+key menu press
+key jog press 2
+key push press
+expect-trace appmenu-item aa vol
+expect-state menuedit=none"
+
 ROOT="$W/rfull2"; mkapp "$ROOT" aa Alpha 1 ',"fullscreen":true'
 run_case fullscreen_not_resident 0 "key push press
 await ready

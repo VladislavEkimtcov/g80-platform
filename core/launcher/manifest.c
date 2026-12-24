@@ -99,6 +99,15 @@ static int menu_list(manifest *m, const g80j *v, const char *key, char *why, siz
             if (!strcmp(m->menu_ids[j], mid)) BAD("%s[%zu] duplicate id %s", key, k, mid);
         sv = g80j_get(it, "stay");
         if (sv && g80j_kind(sv) != G80J_BOOL) BAD("%s[%zu] stay must be true or false", key, k);
+        if ((sv = g80j_get(it, "range")) != NULL) {   /* launcher 1.12.0: [min, max, step] */
+            long r[3];
+            int ok = g80j_kind(sv) == G80J_ARR && g80j_len(sv) == 3;
+            for (j = 0; ok && j < 3; j++) ok = num_int(g80j_at(sv, (size_t)j), -1000, 1000, &r[j]);
+            if (!ok || r[0] >= r[1] || r[2] < 1 || (r[1] - r[0]) % r[2] || (r[1] - r[0]) / r[2] > 100)
+                BAD("%s[%zu] range must be [min, max, step] with 1-100 whole steps", key, k);
+            for (j = 0; j < 3; j++) m->menu_range[m->menu_n][j] = (int)r[j];
+        }
+        sv = g80j_get(it, "stay");
         strcpy(m->menu_ids[m->menu_n], mid);
         strcpy(m->menu_labels[m->menu_n], ml);
         m->menu_stay[m->menu_n] = sv ? g80j_bool(sv, 0) : 0;

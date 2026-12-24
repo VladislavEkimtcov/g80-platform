@@ -175,7 +175,7 @@ app's name (`expect-state screen=menu`, `appmenu=1`):
 
 **The app's own items (launcher 1.5.0 / 1.7.0; CarPlay's menu toggles, spec 80 §5):** `app.json`
 `"menu_item": {"id": "<id>", "label": "<label>"}` declares one item; `"menu_items": [...]` (launcher 1.7.0)
-declares 1-16 items (`{"id", "label", "stay"?}`; launchers before 1.9.0: 1-6, and they do not list an app with more).
+declares 1-16 items (`{"id", "label", "stay"?, "range"?}`; launchers before 1.9.0: 1-6, and they do not list an app with more).
 `"menu_more": [...]` (launcher 1.9.0) declares more of the same, shown after them, 16 together at most: an app that
 must also show on an older launcher keeps 6 in `menu_items` and puts the rest here (an older one ignores the key). Id as an app id (`[a-z0-9_-]{1,32}`), unique; label 1-30
 characters; optional boolean `"stay": true` keeps the menu open after picking (for toggles). When both
@@ -186,6 +186,23 @@ launchers). When more than 4 rows are shown, the box scales row height/padding/f
 is buffered and a SIGSTOPped app reads it after Back's SIGCONT). While the app is open it may update any
 declared item's label live with `menu-label <id> <label>` (1-30 characters, valid line). A bad `menu_item`,
 `menu_items` or `menu_more` is a manifest problem (the app is not listed). Older launchers ignore unknown keys.
+
+**An item that sets a number (launcher 1.12.0; CarPlay's volumes, spec 80 §11.6):** `"range": [min, max, step]` in an item of
+`menu_items` or `menu_more` (whole numbers, -1000 to 1000, min < max, 1-100 steps). The app says where it stands with
+`menu-value <id> <n>` (after `ready`). Picking the item then opens the **adjuster** over the menu (`expect-state
+menuedit=<id>`) instead of sending `menu <id>`: the item's live label, a bar with `-` and `+` beside it, OK.
+
+* Jog, or tilt right / up and left / down: one step per click. A tap on `-` or `+`: one step. A finger on the bar: there at once, and
+  it follows the finger until that is lifted. Values are min + whole steps; one between two steps goes to the next in the
+  direction turned.
+* Each new value goes to the app at once as `menu <id> <n>`, so it is heard or seen while one turns. The app answers with
+  `menu-label`, and with `menu-value` only if it took another value (an echo of every value would pull the bar back
+  while the knob turns). The app saves when it has been quiet for a moment, not at every step.
+* Push, OK, BACK, MENU or a tap beside the box: back to the menu, the item still focused. There is no undo.
+
+Only for `resident` apps (a stopped one could not follow). Without `menu-value`, or on an older launcher (which ignores the
+key), the item is a plain one: `menu <id>`, so the app keeps an answer for that and declares `"stay": true` too. A bad
+`range` is a manifest problem. Tests: `test.sh menu_range`.
 
 **An app's notice (launcher 1.10.0):** `notice <text>` (1-200 characters, one line) from the open app shows a box in the
 style of §5.3: the app's name, the text, one button, OK. For what the driver must know after a choice, e.g. "Restart

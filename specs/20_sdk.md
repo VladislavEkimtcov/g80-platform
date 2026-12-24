@@ -68,8 +68,8 @@ Monotonic clock: `clock_gettime(CLOCK_MONOTONIC)` (link `rt` on target).
 Incoming lines: `hello g80app/1 <lang> <w> <h>`, `fg`, `bg`, `key <name> <status> [<n>]`, `lang <code>`,
 `parked <0|1|?>` (launcher 1.8.0: vehicle Park state; updates `g80_is_parked()` and fires `on_parked`),
 `ping <n>` (answer `pong <n>` immediately, inside the SDK), `quit`, `menu <id>` (launcher 1.5.0, only for an
-`app.json` `menu_item`; the SDK has no callback for it yet, C apps do not declare one). Outgoing: `ready`, `back-handled`,
-`back-unhandled`, `title <text>`, `want-fg`, `log <text>`, `pong <n>`, `notice <text>` (launcher 1.10.0, spec 30 §5.2; no SDK call yet).
+`app.json` `menu_item`; the SDK has no callback for it yet, C apps do not declare one; `menu <id> <n>` from launcher 1.12.0 for an item with a `range`). Outgoing: `ready`, `back-handled`,
+`back-unhandled`, `title <text>`, `want-fg`, `log <text>`, `pong <n>`, `notice <text>` (launcher 1.10.0) and `menu-value <id> <n>` (1.12.0; both spec 30 §5.2; no SDK call yet).
 * `key back press`: call on_key; if the app called `g80_back_unhandled()` during that call send
   `back-unhandled`, else send `back-handled` (the launcher waits ≤ 150 ms for one of the two).
 * `bg`: set bg state, call on_bg, stop drawing, suspend timers without `G80_TIMER_BG`. `fg`: resume, on_fg,

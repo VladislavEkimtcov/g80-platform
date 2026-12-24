@@ -9,6 +9,7 @@
  *   wantfg      send want-fg after receiving "bg" (resident apps)
  *   park        answer BACK with back-handled + park (resident apps, spec 30 §5.1)
  *   wantfgmenu  send want-fg on "key menu press" ... and on "lang" (a parked app gets no keys)
+ *   menuvalue   "menu-value vol 0" after ready; answers "menu vol <n>" with its label
  *   spew        write 64 KB to stderr every 20 ms (stderr cap test)
  *   forkchild   fork a helper at start that outlives the app (it ignores SIGTERM; pid in child.pid)
  * $TAPP_TITLE: sent as "title <text>" after ready.
@@ -73,6 +74,7 @@ static void on_line(const char *line)
     record(line);
     if (!strncmp(line, "hello ", 6)) {
         if (!has("noready")) say("ready");
+        if (has("menuvalue")) { say("menu-value nosuch 3"); say("menu-value vol"); say("menu-value vol 0"); }
         if (getenv("TAPP_TITLE")) { snprintf(buf, sizeof buf, "title %s", getenv("TAPP_TITLE")); say(buf); }
     } else if (!strcmp(line, "key back press")) {
         if (has("noback")) return;
@@ -83,6 +85,9 @@ static void on_line(const char *line)
     } else if (!strncmp(line, "ping ", 5)) {
         if (has("noping")) return;
         snprintf(buf, sizeof buf, "pong %s", line + 5); say(buf);
+    } else if (!strncmp(line, "menu vol ", 9) && has("menuvalue")) {
+        snprintf(buf, sizeof buf, "menu-label vol Volume: %s dB", line + 9); say(buf);
+        if (!strcmp(line + 9, "12")) say("menu-value vol 5");    /* it took another value */
     } else if (!strncmp(line, "menu ", 5) && has("menutoggle")) {
         static int tog;
         tog = !tog;

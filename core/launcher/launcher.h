@@ -23,7 +23,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.11.0"
+#define L_VERSION      "1.12.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -128,6 +128,7 @@ typedef struct manifest {
     char menu_ids[M_MAX_MENU][33];
     char menu_labels[M_MAX_MENU][124];
     int menu_stay[M_MAX_MENU];       /* 1 = keep the menu open after picking (e.g. a toggle) */
+    int menu_range[M_MAX_MENU][3];   /* "range": min, max, step of an item that sets a number (step 0 = it does not) */
     char svc_exec[256];              /* app.json "service": {"exec": ...} ("" = no service; spec 30 §10) */
     int min_free_mb;
     long order;
@@ -172,6 +173,8 @@ typedef struct hosted {
     int pop;                         /* hidden under one of the car's pop-ups (spec 30 §5.3) */
     int held;                        /* key pressed in the app and not released yet (G80_KEY_NONE = none) */
     char menu_labels[M_MAX_MENU][124]; /* live labels (from m->menu_labels; updated by "menu-label") */
+    int menu_val[M_MAX_MENU];        /* where an item with a "range" stands ("menu-value") */
+    int menu_known[M_MAX_MENU];      /* 1 = the app has said it */
     uint64_t t_open;                 /* when spawned */
     uint64_t t_stop;                 /* SIGSTOP deadline after bg (0 = none) */
     int back_wait;                   /* waiting for back-handled/back-unhandled */
@@ -216,6 +219,8 @@ void host_menu_back(const char *why);
 void host_menu_minimize(void);
 void host_menu_close(void);
 void host_menu_item(int slot);
+const int *host_menu_range(int slot);        /* min, max, step if picking it opens the adjuster, or NULL */
+void host_menu_set(int slot, int v);         /* the adjuster: "menu <id> <n>" to the app */
 /* The car's pop-up (popup.c) opens / closes over the open app: hide it as under the app menu, bring it back. */
 void host_pop_hide(void);
 void host_pop_show(void);
@@ -424,6 +429,7 @@ typedef struct lstate {
     int app_menu, app_menu_focus;    /* app action menu on SCR_GRID */
     int app_menu_top;                /* first row shown of a menu longer than MENU_VIS (ui.c) */
     char app_menu_id[33];
+    int menu_edit;                   /* the adjuster over SCR_MENU: the app's item + 1, 0 = not shown (spec 30 §5.2) */
     int ptr_target, ptr_down;        /* touch target at DOWN (ui.c) */
 
     hosted app;

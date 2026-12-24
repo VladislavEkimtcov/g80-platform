@@ -728,7 +728,16 @@ for S in $SCEN; do
                 && ok "pushed again: RIDE_OUT=1, saved (back as it was)" || bad "second toggle" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log; cat /navi/Documents/carplay/config.txt')"
             l0=$(llog_lines); sleep 1; key ccp_push; llog_wait "$l0" "popup 0 closed (picked)"    # its restart pop-up
             l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: back (menu)"
-            l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: open"; jog 14; shot E4_carplay_menu_stop; key ccp_push; llog_wait "$l0" "menu carplay: close"
+            l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: open"
+            # launcher 1.12.0 + CarPlay 1.10.0: Directions volume (row 11) opens the adjuster: knob, then - and the bar by finger
+            c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); jog 10; key ccp_push; llog_wait "$l0" "menu carplay: adjust navi-level"
+            jog 2; clog_wait "${c0:-0}" "setting: NAVI_LEVEL=4"; shot E4_carplay_volume
+            tap 235 380; clog_wait "${c0:-0}" "setting: NAVI_LEVEL=2"; tap 350 380; clog_wait "${c0:-0}" "setting: NAVI_LEVEL=-12"
+            jog 3; clog_wait "${c0:-0}" "setting: NAVI_LEVEL=-6"; key ccp_push; llog_wait "$l0" "navi-level set to -6 (push)"
+            llog_since "$l0" | grep -q "navi-level set to -6 (push)" && ok "Directions volume: knob, - and the bar set it" || bad "Directions volume" "$(llog_since "$l0" | tail -5; gx 'tail -8 /navi/Documents/carplay/carplay.log')"
+            until_guest 5 "grep -q '^NAVI_LEVEL=-6' /navi/Documents/carplay/config.txt"
+            gx "grep -q '^NAVI_LEVEL=-6' /navi/Documents/carplay/config.txt && echo Y" | grep -q Y && ok "the volume is saved" || bad "volume not saved" "$(gx 'cat /navi/Documents/carplay/config.txt')"
+            jog 14; shot E4_carplay_menu_stop; key ccp_push; llog_wait "$l0" "menu carplay: close"
             llog_since "$l0" | grep -q "menu carplay: close" && ok "Stop CarPlay closes it" \
                 || bad "Stop CarPlay" "$(llog_since "$l0" | tail -5)"
             pid_gone "$cpid" 15
