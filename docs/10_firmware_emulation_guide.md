@@ -38,6 +38,7 @@ brew install qemu e2fsprogs mtools
 * **qemu**: `qemu-system-i386`, `qemu-img`
 * **e2fsprogs**: `mke2fs`/`debugfs`/`e2fsck` (keg-only; the script finds it via `brew --prefix`). macOS can't mount ext4, so all image edits go through `debugfs`.
 * **mtools**: builds FAT32 SD card / USB stick images.
+* **partclone** (one-time firmware unpacking only, not in Homebrew): run `partclone.restore` in Linux/Docker or with a small Partclone `v0001` restorer to turn the image files into `*_raw.img` (see [§2a](#2a-getting-your-own-firmware-dump)).
 * Unpacked firmware at `~/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked/` (override with `G80_FW_DIR`). See [§2a](#2a-getting-your-own-firmware-dump) for how to obtain and unpack it legally.
 * About 6 GB free disk for `base.img` (or about 4 GB with `--no-vr`). Work files live in `~/Downloads/NaU/g80_emu/` (override with `G80_EMU_DIR`).
 
@@ -56,49 +57,62 @@ The update is the genuine map / software update for a 2017–2020 Genesis G80 (D
 * download it with the official Genesis/Hyundai navigation updater for your vehicle onto a navigation SD card, or
 * copy the update files already present on your own navigation SD card, or read them off your own head unit.
 
-The payload images (`rootfs.img`, `boot.img`, `vr.img`, `update.tar`, `IBOX.tar`) in that update are wrapped in an OEM AES-128 keystream container (16-byte counter blocks, a trailing `TER` footer). `vr.img` is the exception — it is not encrypted.
+The payload images (`rootfs.img`, `boot.img`, `vr.img`, `update.tar`, `IBOX.tar`) in that update use an OEM AES-128-ECB counter-keystream container with a trailing `0x4024`-byte `TER` footer (details in step 3). `vr.img` is the exception — it is not encrypted.
 
-### 2. The packaging key is already in your own copy — we don't ship it
+### 2. Where the packaging key comes from
 
-The AES packaging key is **not an online secret the manufacturer withholds**. Everything needed to produce it travels inside the official navigation updater that comes with the update you downloaded — the `AppUpgrade` program, part of the `AppNavi` update set, the same program the car itself runs to apply an update. The updater carries the key material in an embedded `genesis.keystore` resource and reconstructs the key locally, with no network call, every time it unpacks an update. Because the updater does this entirely offline from data it already contains, the key is recoverable from your own copy of software you already possess — you are not breaking into anything held elsewhere.
+The AES packaging key is **not an online secret**. Everything needed to derive it travels offline inside the official updater (`AppUpgrade`) that comes with the update you downloaded — and also lives on your vehicle at `/app/bin/AppUpgrade`. That updater embeds a `genesis.keystore` Qt resource and reconstructs the 16-byte key locally, with no network call, before unpacking an update.
 
-You have at least two copies of that updater:
+**Mechanism and structure sizes (without offsets or key material).** The points below describe what the updater does and the exact shapes to expect, without publishing its offsets, stride formula, or the recovered key:
 
-* in the official update you downloaded for your own car (`AppUpgrade` sits at the root of the extracted update), and
-* on your own vehicle's filesystem, where the on-unit updater lives at `/app/bin/AppUpgrade` — so you can recover the key from the car you own rather than from the download, if you prefer.
+* **The key is derived at run time, not stored.** Neither the 16-byte AES key nor a plain copy of `genesis.keystore`'s parameters sits in readable form in the binary; `genesis.keystore` is input to a computation.
+* **The derivation is an RSA unwrap in the public direction.** The updater runs RSA with the *public* key (`C^e mod N`, not a private-key decrypt) to recover a standard PKCS#1 v1.5 type-01 block whose trailing 16 bytes are the AES key.
+* **Fields are stored non-contiguously.** Inside the keystore, the ciphertext, modulus, and exponent are *not* plain slices: each is read byte-by-byte using a data-derived start offset and stride computed from a 4-byte integer seed. Scanning the keystore for `010001` or a 512-character hex string will find nothing.
+* **Sizes and representations** (landmarks to confirm you are reading the right bytes):
+  * **Keystore resource** (`genesis.keystore`): **131,072 bytes (`0x20000`)**, embedded **uncompressed** in Qt's resource table (length-prefixed with a 4-byte big-endian size header) and written out verbatim to `/common_data/upgrade/decrypt/genesis.keystore` at runtime.
+  * **Seed headers**: **4-byte little-endian integers** driving the non-contiguous start offset and stride of each field.
+  * **Ciphertext (`C`)**: **raw binary bytes**, copied into a **512-byte (`0x200`)** buffer whose **trailing 256 bytes are zero padding**. Only the **first 256 bytes (`0x100`)** match the 2048-bit modulus width and are fed to RSA — passing all 512 bytes shifts the integer left by 2048 bits and produces garbage.
+  * **RSA modulus (`N`) and public exponent (`E`)**: **ASCII hex**, **512 characters** (`N`, 2048-bit / 256 bytes) immediately followed by **6 characters** (`E`, encoding `0x10001` = 65537) — **518 bytes (`0x206`)** extracted in total.
+  * **RSA output block**: **256 bytes (`0x100`)**, PKCS#1 v1.5 type-01 (`00 01 FF … FF 00` followed by the payload).
+  * **AES packaging key**: **16 bytes (128-bit)**, the final 16 bytes of that 256-byte block.
 
-**What the updater does, in principle — so you know what to look for.** This is a cleanroom sketch of the *mechanism*, not its constants: enough to recognize the code in your own `AppUpgrade`, not a recipe to paste. Two points save an agent from a wrong assumption that leads nowhere:
+**Where to start in `AppUpgrade` — follow strings, not symbols.** The shipped `AppUpgrade` binary is **stripped**. Do not expect internal helper names (for key retrieval or decryption) to appear in symbol tables or strings, and note that `.dynstr` only exports roughly a dozen utility `mbedtls_*` symbols (hashes, `ctr_drbg`, entropy, timing) — **not** the RSA or PKCS#1 functions. The most reliable anchors are string cross-references:
 
-* **The key is derived at run time, not stored.** You will not find the 16-byte AES key lying in the binary, and `genesis.keystore` is not the key in disguise — it is input to a computation. Grepping the updater for a key-shaped constant is wasted effort; the interesting code is the routine that *produces* the key before any image is unpacked.
-* **The derivation is an RSA unwrap in the public direction.** Everything needed is carried inside one fixed-size Qt resource — the keystore — and the key falls out of an RSA operation run with the *public* key (`C^e mod N`, not a private-key decrypt), yielding a PKCS#1 v1.5 message whose tail is the AES key. The "secret" is obfuscation, not real asymmetric secrecy: it is all inside the resource you already hold, which is why it is recoverable offline from your own copy. The structures involved, by size — these are landmarks to confirm you are reading the right bytes; **their locations within the resource are not given here**, you find those by reversing your own copy:
-  * the **keystore** resource itself — a Qt resource, **131,072 bytes (128 KB)**;
-  * a **ciphertext** blob inside it — **512 bytes (`0x200`)**;
-  * the **RSA key** that unwraps it — a **2048-bit** modulus with the usual **`0x10001`** public exponent;
-  * the RSA output — a standard **PKCS#1 v1.5** block (`00 01 FF … FF 00`) whose final **16 bytes** are the key;
-  * the **AES packaging key** itself — **128-bit (16 bytes)**, a fixed constant reused for every unpack.
+* `:decrypt/genesis.keystore` and `/common_data/upgrade/decrypt/genesis.keystore` — follow xrefs to find both the code that writes the resource out verbatim and the wrapper that reads it into the key-recovery routine.
+* `GetKey Init!!!` and `GetKey Result : %s` — log messages framing the key-retrieval wrapper.
+* `  ! mbedtls_rsa_pkcs1_decrypt returned %d` — error print directly inside the RSA unwrap function; start reading there and work backwards to the extraction loops.
+* `/common_data/upgrade/decrypt/DecryptToPIPE` — shows how decryption is invoked during an update.
 
-So, concretely, in your own updater look for: the code that loads that keystore resource — the routines involved tend to carry names to do with *decryption* and *key* retrieval, which is where to start reading; a bignum / RSA implementation in use (the OEM build links a common embedded-TLS library whose RSA and PKCS#1 routines are recognizable by their symbol names); and the point where a 16-byte result is handed to the AES counter-keystream routine from step 3. The locations of each field inside the keystore, and the key value itself, you recover by reversing your own copy — those specifics are not published here.
+Two leads that save dead ends:
 
-This repository deliberately contains **none** of it: not the key, not `genesis.keystore`, not a decryptor. We do not publish a copy-paste cracker — the point here is provenance and lawfulness, not a turnkey tool. Whatever you recover from your own updater is OEM material and stays yours alone: keep it off this repository, public gists, issues, and any redistribution.
+* **Ignore the self-test strings.** `"10001"`, `"  RSA key validation: "`, and the long hex constants beside them belong to mbedTLS's built-in RSA self-test, not the keystore.
+* **Watch for compiler-lowered modulo.** Because GCC compiles small-constant modulo operations into signed multiply-and-shift sequences rather than `div`/`idiv`, that is how the seed-to-offset/stride math appears in disassembly. And because the keystore resource is uncompressed, look for its UTF-16BE resource name or `0x00020000` length prefix rather than scanning only zlib streams.
+
+This repository keeps out the key, `genesis.keystore`, offsets/formulas, and any decryptor — whatever you derive from your own copy stays local on your machine.
 
 ### 3. Decrypt, then restore to raw images
 
-The payload images go through **two** layers — decryption and then Partclone — and you have to unwrap both, in that order. This catches people out: a decrypted `rootfs.img` is still not a mountable filesystem.
+The payload images have **two** layers — container encryption and Partclone — and you have to unwrap both in order. A decrypted `rootfs.img` is still not a mountable filesystem.
 
-1. **Decrypt the container.** `rootfs.img`, `boot.img`, `update.tar` and `IBOX.tar` are wrapped in the AES-128 keystream described above (16-byte counter blocks, trailing `0x4024`-byte `TER` footer): XOR each file against the keystream and drop the footer. `vr.img` is the exception — it is **not** encrypted, so skip this layer for it.
+1. **Decrypt the container.** `rootfs.img`, `boot.img`, `update.tar` and `IBOX.tar` are wrapped in a symmetric keystream container:
+   * **Footer:** strip the trailing **`0x4024`-byte (16,420-byte)** metadata footer before decrypting. It starts with the 3-byte ASCII magic **`TER`**, a 1-byte version, and a **32-byte SHA-256** digest covering the two **`0x2000`-byte (8,192-byte)** halves that follow (you can verify that hash on the raw file to confirm the footer boundary before decrypting).
+   * **Cipher mode:** **AES-128-ECB** (not standard big-endian `AES-CTR`, which yields garbage even with the right key). For each **16-byte** block index `i` starting at `0`, encrypt the 16-byte counter block `LE32(i) || 0x00 * 12` (a 4-byte little-endian unsigned block index padded with 12 zero bytes) with the 16-byte key, and XOR the resulting keystream against the payload bytes before the footer.
+   * **Quick self-check:** test on a small file first (`boot.img` or `update.tar`) before running `rootfs.img`. Check each stage separately: the RSA output must begin with `00 01 FF … FF 00` followed by 16 bytes; decrypted `boot.img` and `rootfs.img` should carry Partclone's header and `BiTmAgIc` delimiter; decrypted `update.tar` and `IBOX.tar` should parse as ordinary POSIX tar archives.
+   * `vr.img` is **not** encrypted — skip this step for it.
 
-2. **Restore the Partclone image.** What decryption gives you for `rootfs.img`, `boot.img` and `vr.img` is **not** a raw ext4 filesystem — it is a [Partclone](https://github.com/Thomas-Tsai/partclone) image (the `v0001` format: an 8-byte `BiTmAgIc` delimiter followed by a block-allocation bitmap, with only the used blocks stored). Run `partclone.restore` on each to reconstruct the bit-exact raw ext4 disk image. **This is the step that turns a decrypted `rootfs.img` into the `rootfs_raw.img` that `g80emu build` consumes** — loop-mounting or `debugfs`-ing the decrypted file directly will fail, because it is Partclone-wrapped, not a filesystem. (`vr.img` is plain Partclone — no decrypt, just restore. `update.tar` and `IBOX.tar` are ordinary tar archives once decrypted, not Partclone, and are not needed to boot the emulator.)
+2. **Restore the Partclone image.** Decrypted `rootfs.img`, decrypted `boot.img`, and plain `vr.img` are **not** raw filesystems yet — they are [Partclone](https://github.com/Thomas-Tsai/partclone) images (`v0001`: an 8-byte `BiTmAgIc` delimiter followed by a block-allocation bitmap storing only used blocks). Run `partclone.restore` on each to reconstruct the bit-exact raw ext4 partition image (`*_raw.img`). Loop-mounting or running `debugfs` on the decrypted blob directly fails because it is Partclone-wrapped. (`update.tar` and `IBOX.tar` are plain tar archives once decrypted and are not needed to boot the emulator.)
+   * **Note on `boot_raw.img`:** sector 0 holds a `SYSLINUX` VBR, so `file boot_raw.img` reports `DOS/MBR boot sector` even after a clean restore. Check offset `0x438` for the ext4 magic (`53 ef`) or open it with `debugfs` to confirm it restored properly.
 
-3. **Lay out the tree.** `g80emu build` reads the raw images from `images_raw/`, and a few commands also read individual files from an unpacked `rootfs/` tree (e.g. `rootfs/usr/share/zoneinfo/...`; on macOS, extract files from `rootfs_raw.img` with `debugfs`, since ext4 will not mount). So arrange `$G80_FW_DIR` like this:
+3. **Lay out the tree.** `g80emu build` reads the raw images from `images_raw/`. Only one helper reads from an unpacked `rootfs/` tree (`rootfs/usr/share/zoneinfo/America/New_York`, with an empty-file fallback if absent; on macOS, extract it with `debugfs` since ext4 will not mount). Arrange `$G80_FW_DIR` like this:
 
 ```
 <G80_FW_DIR>/images_raw/boot_raw.img      # boot.img:   decrypted, then Partclone-restored
 <G80_FW_DIR>/images_raw/rootfs_raw.img    # rootfs.img: decrypted, then Partclone-restored
 <G80_FW_DIR>/images_raw/vr_raw.img        # vr.img:     (already plain) Partclone-restored
-<G80_FW_DIR>/rootfs/…                     # rootfs_raw.img extracted to a browsable tree
+<G80_FW_DIR>/rootfs/…                     # optional: rootfs_raw.img extracted to a browsable tree
 ```
 
-The key, the decryptor, and the decrypted images all stay on your machine. This repo intentionally contains none of them.
+Keep the recovered key, decryptor, and decrypted images local to your machine.
 
 ---
 
