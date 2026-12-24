@@ -67,6 +67,18 @@ You have at least two copies of that updater:
 * in the official update you downloaded for your own car (`AppUpgrade` sits at the root of the extracted update), and
 * on your own vehicle's filesystem, where the on-unit updater lives at `/app/bin/AppUpgrade` — so you can recover the key from the car you own rather than from the download, if you prefer.
 
+**What the updater does, in principle — so you know what to look for.** This is a cleanroom sketch of the *mechanism*, not its constants: enough to recognize the code in your own `AppUpgrade`, not a recipe to paste. Two points save an agent from a wrong assumption that leads nowhere:
+
+* **The key is derived at run time, not stored.** You will not find the 16-byte AES key lying in the binary, and `genesis.keystore` is not the key in disguise — it is input to a computation. Grepping the updater for a key-shaped constant is wasted effort; the interesting code is the routine that *produces* the key before any image is unpacked.
+* **The derivation is an RSA unwrap in the public direction.** Everything needed is carried inside one fixed-size Qt resource — the keystore — and the key falls out of an RSA operation run with the *public* key (`C^e mod N`, not a private-key decrypt), yielding a PKCS#1 v1.5 message whose tail is the AES key. The "secret" is obfuscation, not real asymmetric secrecy: it is all inside the resource you already hold, which is why it is recoverable offline from your own copy. The structures involved, by size — these are landmarks to confirm you are reading the right bytes; **their locations within the resource are not given here**, you find those by reversing your own copy:
+  * the **keystore** resource itself — a Qt resource, **131,072 bytes (128 KB)**;
+  * a **ciphertext** blob inside it — **512 bytes (`0x200`)**;
+  * the **RSA key** that unwraps it — a **2048-bit** modulus with the usual **`0x10001`** public exponent;
+  * the RSA output — a standard **PKCS#1 v1.5** block (`00 01 FF … FF 00`) whose final **16 bytes** are the key;
+  * the **AES packaging key** itself — **128-bit (16 bytes)**, a fixed constant reused for every unpack.
+
+So, concretely, in your own updater look for: the code that loads that keystore resource — the routines involved tend to carry names to do with *decryption* and *key* retrieval, which is where to start reading; a bignum / RSA implementation in use (the OEM build links a common embedded-TLS library whose RSA and PKCS#1 routines are recognizable by their symbol names); and the point where a 16-byte result is handed to the AES counter-keystream routine from step 3. The locations of each field inside the keystore, and the key value itself, you recover by reversing your own copy — those specifics are not published here.
+
 This repository deliberately contains **none** of it: not the key, not `genesis.keystore`, not a decryptor. We do not publish a copy-paste cracker — the point here is provenance and lawfulness, not a turnkey tool. Whatever you recover from your own updater is OEM material and stays yours alone: keep it off this repository, public gists, issues, and any redistribution.
 
 ### 3. Decrypt, then restore to raw images
