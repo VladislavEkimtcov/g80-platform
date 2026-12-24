@@ -69,13 +69,21 @@ You have at least two copies of that updater:
 
 This repository deliberately contains **none** of it: not the key, not `genesis.keystore`, not a decryptor. We do not publish a copy-paste cracker — the point here is provenance and lawfulness, not a turnkey tool. Whatever you recover from your own updater is OEM material and stays yours alone: keep it off this repository, public gists, issues, and any redistribution.
 
-### 3. Decrypt and unpack
+### 3. Decrypt, then restore to raw images
 
-Once you have recovered the key from your own updater, decrypt your own image containers locally (the format is a symmetric AES-128 keystream over 16-byte counter blocks with a trailing `0x4024`-byte `TER` footer; `vr.img` is already plain), then extract the ext4/tar images into the layout `$G80_FW_DIR` expects:
+The payload images go through **two** layers — decryption and then Partclone — and you have to unwrap both, in that order. This catches people out: a decrypted `rootfs.img` is still not a mountable filesystem.
+
+1. **Decrypt the container.** `rootfs.img`, `boot.img`, `update.tar` and `IBOX.tar` are wrapped in the AES-128 keystream described above (16-byte counter blocks, trailing `0x4024`-byte `TER` footer): XOR each file against the keystream and drop the footer. `vr.img` is the exception — it is **not** encrypted, so skip this layer for it.
+
+2. **Restore the Partclone image.** What decryption gives you for `rootfs.img`, `boot.img` and `vr.img` is **not** a raw ext4 filesystem — it is a [Partclone](https://github.com/Thomas-Tsai/partclone) image (the `v0001` format: an 8-byte `BiTmAgIc` delimiter followed by a block-allocation bitmap, with only the used blocks stored). Run `partclone.restore` on each to reconstruct the bit-exact raw ext4 disk image. **This is the step that turns a decrypted `rootfs.img` into the `rootfs_raw.img` that `g80emu build` consumes** — loop-mounting or `debugfs`-ing the decrypted file directly will fail, because it is Partclone-wrapped, not a filesystem. (`vr.img` is plain Partclone — no decrypt, just restore. `update.tar` and `IBOX.tar` are ordinary tar archives once decrypted, not Partclone, and are not needed to boot the emulator.)
+
+3. **Lay out the tree.** `g80emu build` reads the raw images from `images_raw/`, and a few commands also read individual files from an unpacked `rootfs/` tree (e.g. `rootfs/usr/share/zoneinfo/...`; on macOS, extract files from `rootfs_raw.img` with `debugfs`, since ext4 will not mount). So arrange `$G80_FW_DIR` like this:
 
 ```
-<G80_FW_DIR>/rootfs/…      # unpacked rootfs.img
-<G80_FW_DIR>/…             # boot, vr, etc. as referenced by g80emu build
+<G80_FW_DIR>/images_raw/boot_raw.img      # boot.img:   decrypted, then Partclone-restored
+<G80_FW_DIR>/images_raw/rootfs_raw.img    # rootfs.img: decrypted, then Partclone-restored
+<G80_FW_DIR>/images_raw/vr_raw.img        # vr.img:     (already plain) Partclone-restored
+<G80_FW_DIR>/rootfs/…                     # rootfs_raw.img extracted to a browsable tree
 ```
 
 The key, the decryptor, and the decrypted images all stay on your machine. This repo intentionally contains none of them.
