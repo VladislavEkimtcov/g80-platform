@@ -717,10 +717,16 @@ for S in $SCEN; do
                 && ok "the engine took RIDE_OUT=0" || bad "engine did not take the toggle" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log')"
             gx "grep -q '^RIDE_OUT=0' /navi/Documents/carplay/config.txt && echo Y" | grep -q Y \
                 && ok "the toggle saved RIDE_OUT=0 to Documents/carplay/config.txt" || bad "toggle not saved" "$(gx 'cat /navi/Documents/carplay/config.txt')"
+            # CarPlay 1.8.0: a change that needs a restart says so in a pop-up (launcher 1.10.0's notice); OK closes it, the menu stays
+            llog_since "$l0" | grep -q "notice: Restart the car" && ok "the restart pop-up shows" || bad "no restart pop-up" "$(llog_since "$l0" | tail -5)"
+            key ccp_push; llog_wait "$l0" "popup 0 closed (picked)"
+            llog_since "$l0" | grep -q "popup 0 closed (picked)" && ! llog_since "$l0" | grep -q "menu carplay: back (item)" \
+                && ok "OK closes the pop-up, the menu is still there" || bad "OK on the restart pop-up" "$(llog_since "$l0" | tail -5)"
             c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_push; clog_wait "${c0:-0}" "setting: RIDE_OUT=1"; until_guest 5 "grep -q '^RIDE_OUT=1' /navi/Documents/carplay/config.txt"
             gx "tail -n +$((${c0:-0} + 1)) /navi/Documents/carplay/carplay.log" | grep -q "setting: RIDE_OUT=1" \
                 && gx "grep -q '^RIDE_OUT=1' /navi/Documents/carplay/config.txt && echo Y" | grep -q Y \
                 && ok "pushed again: RIDE_OUT=1, saved (back as it was)" || bad "second toggle" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log; cat /navi/Documents/carplay/config.txt')"
+            l0=$(llog_lines); sleep 1; key ccp_push; llog_wait "$l0" "popup 0 closed (picked)"    # its restart pop-up
             l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: back (menu)"
             l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: open"; jog 14; shot E4_carplay_menu_stop; key ccp_push; llog_wait "$l0" "menu carplay: close"
             llog_since "$l0" | grep -q "menu carplay: close" && ok "Stop CarPlay closes it" \
