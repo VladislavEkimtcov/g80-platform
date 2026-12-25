@@ -100,16 +100,16 @@ The payload images have **two** layers — container encryption and Partclone �
    * **Quick self-check:** test on a small file first (`boot.img` or `update.tar`) before running `rootfs.img`. Check each stage separately: the RSA output must begin with `00 01 FF … FF 00` followed by 16 bytes; decrypted `boot.img` and `rootfs.img` should carry Partclone's header and `BiTmAgIc` delimiter; decrypted `update.tar` and `IBOX.tar` should parse as ordinary POSIX tar archives.
    * `vr.img` is **not** encrypted — skip this step for it.
 
-2. **Restore the Partclone image.** Decrypted `rootfs.img`, decrypted `boot.img`, and plain `vr.img` are **not** raw filesystems yet — they are [Partclone](https://github.com/Thomas-Tsai/partclone) images (`v0001`: an 8-byte `BiTmAgIc` delimiter followed by a block-allocation bitmap storing only used blocks). Run `partclone.restore` on each to reconstruct the bit-exact raw ext4 partition image (`*_raw.img`). Loop-mounting or running `debugfs` on the decrypted blob directly fails because it is Partclone-wrapped. (`update.tar` and `IBOX.tar` are plain tar archives once decrypted and are not needed to boot the emulator.)
-   * **Note on `boot_raw.img`:** sector 0 holds a `SYSLINUX` VBR, so `file boot_raw.img` reports `DOS/MBR boot sector` even after a clean restore. Check offset `0x438` for the ext4 magic (`53 ef`) or open it with `debugfs` to confirm it restored properly.
+2. **Restore the Partclone image.** Decrypted `rootfs.img`, decrypted `boot.img`, and plain `vr.img` are **not** raw filesystems yet — they are [Partclone](https://github.com/Thomas-Tsai/partclone) images (`v0001`: an 8-byte `BiTmAgIc` delimiter followed by a block-allocation bitmap storing only used blocks). Run `partclone.restore` on each to reconstruct the raw partition image (`*_raw.img`; `boot` is ext3, `rootfs` is ext4). Loop-mounting or running `debugfs` on the decrypted blob directly fails because it is Partclone-wrapped. (`update.tar` and `IBOX.tar` are plain tar archives once decrypted and are not needed to boot the emulator.)
+   * **Note on `boot_raw.img`:** sector 0 holds a `SYSLINUX` VBR, so `file boot_raw.img` reports `DOS/MBR boot sector` even after a clean restore. Check offset `0x438` for the ext2/3/4 magic (`53 ef`) or open it with `debugfs` to confirm it restored properly. It is an **ext3** filesystem (no extents), as the factory `/etc/fstab` says.
 
-3. **Lay out the tree.** `g80emu build` reads the raw images from `images_raw/`. Only one helper reads from an unpacked `rootfs/` tree (`rootfs/usr/share/zoneinfo/America/New_York`, with an empty-file fallback if absent; on macOS, extract it with `debugfs` since ext4 will not mount). Arrange `$G80_FW_DIR` like this:
+3. **Lay out the tree.** `g80emu build` reads the raw images from `images_raw/`. It reads only one file from an unpacked `rootfs/` tree (`rootfs/usr/share/zoneinfo/America/New_York`, with an empty-file fallback if absent). **`gl-install` and `ibox-install` need more:** their builds use `rootfs/` as the compiler's sysroot, so without `rootfs/usr/include` they stop at a missing `sys/types.h`. On macOS, extract what you need with `debugfs` (`rdump`), since ext4 will not mount. Arrange `$G80_FW_DIR` like this:
 
 ```
 <G80_FW_DIR>/images_raw/boot_raw.img      # boot.img:   decrypted, then Partclone-restored
 <G80_FW_DIR>/images_raw/rootfs_raw.img    # rootfs.img: decrypted, then Partclone-restored
 <G80_FW_DIR>/images_raw/vr_raw.img        # vr.img:     (already plain) Partclone-restored
-<G80_FW_DIR>/rootfs/…                     # optional: rootfs_raw.img extracted to a browsable tree
+<G80_FW_DIR>/rootfs/…                     # rootfs_raw.img extracted; at least usr/include for gl-install / ibox-install
 ```
 
 Keep the recovered key, decryptor, and decrypted images local to your machine.

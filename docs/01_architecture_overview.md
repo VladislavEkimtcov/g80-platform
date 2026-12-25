@@ -31,7 +31,9 @@ Contrary to popular community belief, **it is not Windows CE**. It runs a full 3
 * **Storage:** Automotive SATA SSD mounted as `/dev/sda` (Micron `ML02` or SuperTalent `NV.R1014` NAND).
   * `/dev/sda1`: `/boot` (Syslinux/extlinux bootloader, kernel, initramfs).
   * `/dev/sda2`: `/` (Main MeeGo Linux root filesystem, ext4).
-  * `/dev/sda5`, `/dev/sda7`, `/dev/sda8`, `/dev/sda10`, `/dev/sda11`: User data, navi cache, logs, recovery partitions.
+  * `/dev/sda5`, `/dev/sda6`: spare boot and root slots for the factory updater (below).
+  * `/dev/sda7` `/rw_data`, `/dev/sda8` `/log_data`, `/dev/sda9` `/backup` (100 MB, too small for a system image), `/dev/sda10` `/usr_data`, `/dev/sda11` `/vr`, `/dev/sda12` `/gracenote`, `/dev/sda13` `/common_data`.
+  * **Spare slots are not a failsafe** (read from the updater source in the firmware, `DHAVN_Upgrade/src/modules/partition/`; not tested on a car). The updater writes the new root image to whichever of `sda2` / `sda6` is not running, and the new boot image to `sda5`. Only when both succeed does it clone `sda5` over `sda1` and point every entry of `extlinux.conf` at the new root. A write that fails before that leaves the running system selected. After the switch, no boot entry names the old root, and no boot counter or automatic fallback to it has been found. No recovery route for a unit that no longer boots, without opening it, is known.
 * **Display FPGA:** Custom video scaling and serialization FPGA (`vV2.63`).
 
 ### Audio & Networking
