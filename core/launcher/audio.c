@@ -164,6 +164,12 @@ int audio_line(int s, const char *p)
 
 int audio_holds(int s) { return M.who == s || (V.st == V_ON && V.who == s); }
 
+int audio_seek(void)
+{
+    int s = M.st == M_FREE ? -1 : M.st == M_STOPPING && M.next >= 0 ? M.next : M.who;
+    return s >= 0 && svc_seek(s) ? s : -1;
+}
+
 void audio_gone(int s)
 {
     uint64_t now = now_ms();

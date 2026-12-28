@@ -237,6 +237,9 @@ int manifest_parse(const char *dir, const char *folder, const char *text, size_t
         if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) FAIL("service exec %s not found", se);
         if (access(path, X_OK) != 0) FAIL("service exec %s is not executable", se);
         strcpy(m->svc_exec, se);
+        /* "keys": ["seek"] (launcher 1.13.0, §12); a word we do not know is a later launcher's */
+        for (i = 0; i < g80j_len(g80j_get(v, "keys")) && i < 16; i++)
+            if (!strcmp(g80j_str(g80j_at(g80j_get(v, "keys"), i), ""), "seek")) m->svc_seek = 1;
     }
 
     m->min_free_mb = 16;

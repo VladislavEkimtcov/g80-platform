@@ -321,7 +321,7 @@ int host_spawn(const manifest *m)
     snprintf(e_home, sizeof e_home, "HOME=%s", datadir);
     snprintf(e_tmp, sizeof e_tmp, "TMPDIR=%s", datadir);
     envp[ne++] = e_id; envp[ne++] = e_dir; envp[ne++] = e_data; envp[ne++] = e_lang; envp[ne++] = e_log;
-    envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_AUDIO=1";      /* spec 30 §11 */
+    envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_AUDIO=1"; envp[ne++] = "G80_KEYS=1";      /* spec 30 §11, §12 */
     if (G.font_dir[0]) { snprintf(e_font, sizeof e_font, "G80_FONT_DIR=%s", G.font_dir); envp[ne++] = e_font; }
     for (i = 0; i < m->nenv; i++) {
         char *kv;
@@ -961,7 +961,7 @@ void host_reap(void)
             c->used = 0;
             break;
         }
-        if (i == L_MAX_CLOSING && !svc_reaped(p, st) && !media_reaped(p, st) && !appop_reaped(p, st))
+        if (i == L_MAX_CLOSING && !svc_reaped(p, st) && !keys_reaped(p, st) && !media_reaped(p, st) && !appop_reaped(p, st))
             g80_log("reaped unknown pid %d (%s)", (int)p, d);
     }
 }

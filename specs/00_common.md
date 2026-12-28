@@ -66,7 +66,7 @@ UISM sends hard keys to app 25 as events (M0). Event id → name (status from pa
 | 104 CCP_JOG_DIAL_ENCODER, 105 RRC_ENCODER | `jog` with N = event **command** field (signed detents, >0 clockwise); status `press` |
 | 103 HU_JOG_DIAL_ENCODER | `tune` with N (command field) |
 | 80 HU_TUNE_PRESSED | `tunepush` |
-| 28/58/437 SEEK_NEXT (HU/SWRC/CCP), 29/59/438 SEEK_PREV | `seek+` / `seek-` (M0: UISM did **not** deliver HU/SWRC seek to app 25; keep the mapping anyway) |
+| 28/58/437 SEEK_NEXT (HU/SWRC/CCP), 29/59/438 SEEK_PREV | `seek+` / `seek-` (M0: UISM did **not** deliver HU/SWRC seek to app 25; keep the mapping anyway. Since launcher 1.13.0 the app that has the music gets SEEK from the launcher, spec 30 §12) |
 
 Line format: `key <name> <status> [<N>]`, e.g. `key push press`, `key jog press 3`, `key jog press -1`.
 

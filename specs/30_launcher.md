@@ -16,6 +16,8 @@ apps/launcher/host.c         hosting apps: spawn, fd-3 protocol g80app/1 (§5), 
 apps/launcher/appop.c        wipe an app's data, uninstall it, its info page (§5.4)
 apps/launcher/svc.c          services: start at boot, restart cap, card pull, fd-3 protocol g80svc/1 (§10)
 apps/launcher/audio.c        which app may use the car's sound (§11)
+apps/launcher/keys.c         SEEK for the app that has the music, the wheel's other buttons for who asks (§12)
+apps/launcher/keydev.c       "g80launcher --keys": the process that holds the car's button device for keys.c (§12)
 apps/launcher/ui.c           header, grid, settings screen, confirm dialog, toasts (cairo)
 apps/launcher/win.h + win_x11.c + win_headless.c   window/surface backend (X target, image host)
 apps/launcher/build.sh       target -> apps/build/launcher/g80launcher
@@ -326,7 +328,8 @@ the card, runs from it, writes only to the card (`Documents/<id>/`), and goes wh
 
 **Manifest.** `"service": {"exec": "bin/<x>"}` in `app.json`: `exec` with the rules of the app's `exec`
 (relative, no `..`, a regular executable file). Other members of the object are ignored (room to grow, as for
-unknown top-level keys); `null` = no service. Not an object, `exec` missing, outside the folder, not found or not
+unknown top-level keys); `"keys": ["seek"]` = it takes SEEK while it has the music (§12, launcher 1.13.0; unknown words are ignored);
+`null` = no service. Not an object, `exec` missing, outside the folder, not found or not
 executable = a manifest problem: the whole app is not listed (as a bad `menu_item`). The service gets no `args`.
 Older launchers ignore the key: the app works, the service never runs.
 
@@ -380,6 +383,7 @@ time; every request is answered.
 | S→L | `ro` | done writing; answered `ro-ok`; the medium returns to ro when nothing else needs it |
 | L→S | `rw-revoked` | the rw window is over: 10 s after `rw-ok` without `ro` (not renewed by a second `rw`) |
 | both | `audio …` | the car's sound, §11 (launcher 1.11.0) |
+| both | `keys …` | the wheel's voice, CALL and END buttons, §12 (launcher 1.13.0) |
 | S→L | `log <text>` | a line into `launcher.log` (with any unknown line: ≤ 200 per run, then dropped) |
 
 **`open` and the one-app rule (§5: one app at a time, the owner's screen first).** The launcher never
@@ -463,3 +467,58 @@ something nothing is granted for 1 s, in which its helper cleans up.
 **Log** (`launcher.log`, at most 1000 lines a run): `audio: music surround`, `audio: speech carplay over surround, silent after 430 ms`, `audio: go surround
 after 5210 ms`, `audio: surround did not let go in 3 s: killed`. State keys: `music` (`surround:held`), `voice` (`carplay:talk`). Tests: `test.sh audio` (services that say
 what the test tells them, `testapps/tsvc_say.py`).
+
+## 12. SEEK and the wheel's other buttons (launcher 1.13.0, 2026-12-27; `keys.c`, `keydev.c`)
+
+**SEEK means "the next one of what is heard"**, on the wheel and on the panel, whatever is on the screen. What is heard is known here (§11), so
+no app reads the button or decides whose it is:
+
+| The car's sound | SEEK |
+|---|---|
+| an app has the music slot, and its manifest says `"service": {"exec": …, "keys": ["seek"]}` | goes to its service: `audio key next 1`, `audio key next 0` (`prev`): down and up. The car does not see it |
+| an app that does not say so has it | the car's |
+| nobody: radio, SiriusXM, USB, disc, Bluetooth | the car's: it seeks the station or skips, as ever. Nothing of ours is in between |
+
+While the music is held for a voice it is still its app's. While one app takes the music from another it is the new one's. A release goes where its press
+went. An app acts on `1`, or on the time between the two (winding).
+
+A SEEK that reaches the launcher through UISM and the shell goes the same way. When no app has the music, it goes to the open app like any key
+(`key seek+ press`): a game may use it. On the car UISM did not deliver it to us (spec 00).
+
+**Why the launcher holds the device.** UISM hears the buttons through Xorg, whatever else reads them: the radio under our music would seek, too, and a new
+station is a new source, which ends the app's music. So the press must be kept from UISM (`EVIOCGRAB`), with a uinput stand-in in front of Xorg for all other
+keys. Only one process can hold the device, so apps that need another of its buttons ask here as well.
+
+**`keys` lines** (service line, §10; one app at a time; the launcher sets **`G80_KEYS=1`**, older ones do not and do not answer):
+
+| Dir | Line | Meaning |
+|---|---|---|
+| S→L | `keys on [ms]` | I have a use for the buttons below; a voice press is a hold after `ms` (200 to 900, 500) |
+| S→L | `keys voice 0\|1` | the voice button, held, is mine; a short press stays the car's own voice command |
+| S→L | `keys siri 0\|1` | I listen: every voice press is mine, from its down edge |
+| S→L | `keys call 0\|1` | CALL and END are mine |
+| S→L | `keys pass 0\|1` | the car uses its microphone: every key is the car's, SEEK too |
+| S→L | `keys off` | give them back |
+| L→S | `keys ready` | the buttons are held; again after each `on` |
+| L→S | `keys pre`, `hold`, `up`, `tap` | held for 250 ms; it is a hold (down now); released; it was short and went to the car |
+| L→S | `keys call 0\|1`, `keys end 0\|1` | CALL, END: down 1, up 0 |
+| L→S | `keys no busy` / `no device` | another app or program has them / they cannot be held here. The wish is dropped; the app may use a helper of its own |
+
+All start at 0. The app repeats its settings about once a second: 6 s without any of them and they are 0 again.
+
+**The helper**, `g80launcher --keys`: the launcher's own binary as a process of its own, so nothing more is installed. It runs only while an app has the music
+and takes SEEK, or while an app has `keys on`, and 5 s longer. It must never cost the driver a button:
+
+* It takes the device only when Xorg has the stand-in (asked from Xorg's device list by libXi; only root may look into Xorg's `/proc`) and no
+  button is down, and gives it back only when none is (3 s at most).
+* Every line from the launcher is a sign of life (at least one in 2 s). After 6 s without one, every key goes to the car.
+* Its input closes (the launcher ended or crashed): it gives back and ends. Its own loop hangs: `alarm()` ends it. In every case the kernel frees the
+  device and removes the stand-in.
+* It ends by itself: logged, `keys no device`, started again after 2, 10, then every 60 s while there is a use. Until then SEEK is the car's.
+* It runs as the launcher does (`meego`): the factory's udev rules give group `video` the event devices, and `meego` `/dev/uinput`.
+
+Key codes (evdev): panel SEEK 16, 17 and voice 59, 76 seen on the car; wheel SEEK 64, 65, CALL 61, END 62 follow from the factory's table.
+
+**Log**: `keys: ready`, `keys: carplay wants buttons of its own`, `keys: ended by itself (exit 3): …`. State key: `keys` (`ready:carplay`). Tests: `test.sh keys_`
+(a stand-in for the helper, `testapps/tkeys.py`; each button's logic with random keys, `testapps/test_keydev.py`); `tests/emulator_keys.sh` (the real
+Xorg and UISM).

@@ -8,6 +8,8 @@
  *   appop.c       wipe an app's data / uninstall it, and the facts of its info page (spec 30 §5.4)
  *   svc.c         services: an app's companion process started at boot, g80svc/1 (spec 30 §10)
  *   audio.c       which app may use the car's sound: music, speech, a talk (spec 30 §11)
+ *   keys.c        SEEK for the app that has the music, the wheel's other buttons for who asks (spec 30 §12)
+ *   keydev.c      "g80launcher --keys": the process that holds the button device for keys.c
  *   ui.c          drawing and input on the launcher's own screens
  *   popup.c       the car's own pop-ups, drawn over whatever is open (spec 30 §5.3)
  *   launcher.c    main, the poll loop, timers, modes, the headless script
@@ -23,7 +25,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.12.1"
+#define L_VERSION      "1.13.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -130,6 +132,7 @@ typedef struct manifest {
     int menu_stay[M_MAX_MENU];       /* 1 = keep the menu open after picking (e.g. a toggle) */
     int menu_range[M_MAX_MENU][3];   /* "range": min, max, step of an item that sets a number (step 0 = it does not) */
     char svc_exec[256];              /* app.json "service": {"exec": ...} ("" = no service; spec 30 §10) */
+    int svc_seek;                    /* "service": {"keys": ["seek"]}: it takes "audio key ..." (spec 30 §12) */
     int min_free_mb;
     long order;
     char env_k[M_MAX_ENV][64];
@@ -357,6 +360,7 @@ int  svc_alive(const char *id, const char *root);
 const char *svc_id(int slot);
 void svc_say(int slot, const char *line);
 void svc_kill(int slot, const char *why);
+int  svc_seek(int slot);             /* its manifest says it takes SEEK */
 
 /* ---------------------------------------------------------------- the car's sound (audio.c, spec 30 §11) */
 /* "audio <rest>" from a service; -1 if it is no line of ours. */
@@ -368,6 +372,25 @@ void audio_gone(int slot);
 uint64_t audio_timers(uint64_t now);
 /* Headless state: "music" -> "surround:held", "voice" -> "carplay:talk". */
 void audio_state(const char *key, char *out, size_t n);
+/* Who gets SEEK: the service that has the music (or is about to) and takes it; -1 = the car. */
+int  audio_seek(void);
+
+/* ---------------------------------------------------------------- the buttons (keys.c, spec 30 §12) */
+/* A service's line after "keys ". 0, or -1 if it is not one. */
+int  keys_line(int slot, const char *rest);
+/* A key from the shell: 1 = SEEK, and it went to the app with the music. */
+int  keys_shell(const keyev *k);
+/* The service ended or closed its line. */
+void keys_gone(int slot);
+/* 1 if the pid was the helper's. */
+int  keys_reaped(pid_t pid, int status);
+uint64_t keys_timers(uint64_t now);
+int  keys_pollfds(struct pollfd *p);
+void keys_io(struct pollfd *p);
+/* Test state: "<off|starting|ready|ending>:<app with keys on>". */
+void keys_state(char *out, size_t n);
+/* keydev.c: the helper process ("g80launcher --keys"). */
+int  keydev_main(int argc, char **argv);
 
 /* ---------------------------------------------------------------- UI (ui.c) */
 enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU, SCR_INFO };

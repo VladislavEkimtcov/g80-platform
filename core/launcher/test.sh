@@ -2608,6 +2608,160 @@ else
     echo "skip svc_carplay (build/carplay not built)"
 fi
 
+# ------------------------------------------------------------------ SEEK and the wheel's other buttons (spec 30 §12, launcher 1.13.0)
+# aa and bb play and take SEEK, cc plays and does not, dd wants the voice button; "say.sh KEYS <line>" = the button helper
+if command -v python3 >/dev/null; then
+check_ok keys_buttons "what each button does (--keys --sim)" python3 "$L/testapps/test_keydev.py" "$B/g80launcher"
+ROOT="$W/rkeys"; mksay aa Alpha 1; mksay bb Bravo 2; mksay cc Charlie 3; mksay dd Delta 4
+for i in aa bb; do
+    sed 's|"exec":"bin/svc"|"exec":"bin/svc","keys":["later","seek"]|' "$ROOT/sd/g80apps/$i/app.json" > "$W/aj"; mv "$W/aj" "$ROOT/sd/g80apps/$i/app.json"
+done
+export G80_KEYS_CMD="exec python3 $L/testapps/tkeys.py"
+run_case keys_seek 0 "wait 1000
+await trace svc-spawn dd
+expect-state keys=off:-
+check $SAY aa 'audio want music driver'
+await trace V> aa audio yes music
+await trace K< ready
+expect-trace K> voice 0
+expect-trace K> media 1
+check $SAY KEYS 'next 1'
+await trace V> aa audio key next 1
+check $SAY KEYS 'next 0'
+await trace V> aa audio key next 0
+check $SAY bb 'audio want music driver'
+await trace V> aa audio stop music bb
+check $SAY KEYS 'prev 1'
+await trace V> bb audio key prev 1
+check $SAY aa 'audio done music'
+await trace V> bb audio yes music
+check $SAY KEYS 'prev 0'
+await trace V> bb audio key prev 0
+expect-not V> aa audio key prev
+check $SAY cc 'audio want speech'
+await trace V> bb audio hold
+check $SAY KEYS 'next 1'
+await trace V> bb audio key next 1
+check $SAY bb 'audio done music'
+await trace V< bb audio done music
+await trace K> media 0
+check $SAY KEYS 'next 0'
+await trace V> bb audio key next 0
+expect-state keys=ready:-
+wait 5000
+expect-trace K> quit
+await trace keys-end
+expect-state keys=off:-
+wait 20000
+expect-state keys=off:-"
+run_case keys_pause 0 "wait 1000
+await trace svc-spawn dd
+check $SAY aa 'audio want music driver'
+await trace K> media 1
+check $SAY aa 'audio done music'
+await trace K> media 0
+wait 3000
+mark
+check $SAY aa 'audio want music auto'
+await trace K> media 1
+wait 20000
+expect-not K> quit
+expect-not keys-spawn
+expect-state keys=ready:-"
+run_case keys_not_for_all 0 "wait 1000
+await trace svc-spawn dd
+check $SAY cc 'audio want music driver'
+await trace V> cc audio yes music
+wait 1000
+key seek+ press
+key seek+ release
+expect-not V> cc audio key
+expect-not keys-spawn"
+run_case keys_shell 0 "wait 1000
+await trace svc-spawn dd
+key seek+ press
+expect-not audio key
+check $SAY aa 'audio want music driver'
+await trace V> aa audio yes music
+key seek- press
+expect-trace V> aa audio key prev 1
+key seek- release
+expect-trace V> aa audio key prev 0"
+run_case keys_voice 0 "wait 1000
+await trace svc-spawn dd
+check $SAY dd 'keys on 400'
+await trace V> dd keys ready
+await trace K> holdms 400
+expect-state keys=ready:dd
+check $SAY dd 'keys voice 1'
+await trace K> voice 1
+expect-not K> media 1
+check $SAY KEYS hold
+await trace V> dd keys hold
+check $SAY KEYS up
+await trace V> dd keys up
+check $SAY aa 'keys on'
+await trace V> aa keys no busy
+check $SAY aa 'keys voice 0'
+await trace V< aa keys voice 0
+expect-not K> voice 0 again
+expect-state keys=ready:dd
+check $SAY bb 'audio want music driver'
+await trace K> media 1
+check $SAY KEYS 'next 1'
+await trace V> bb audio key next 1
+expect-not V> dd keys next
+mark
+wait 7000
+expect-trace K> voice 0
+check $SAY dd 'keys voice 1'
+await trace K> voice 1
+mark
+check $SAY dd 'keys off'
+await trace K> voice 0
+expect-state keys=ready:-
+check $SAY dd 'keys nonsense'
+await trace V< dd keys nonsense"
+run_case keys_owner_dies 0 "wait 1000
+await trace svc-spawn dd
+check $SAY dd 'keys on'
+await trace V> dd keys ready
+check $SAY dd 'keys voice 1'
+await trace K> voice 1
+mark
+check $SAY dd 'EXIT 3'
+await trace K> voice 0
+await trace svc-reap dd
+expect-state keys=ready:-"
+run_case keys_helper_dies 0 "wait 1000
+await trace svc-spawn dd
+check $SAY aa 'audio want music driver'
+await trace K< ready
+check $SAY dd 'keys on'
+await trace V> dd keys ready
+mark
+check $SAY KEYS 'EXIT 4'
+await trace keys-end
+expect-trace V> dd keys no device
+expect-state keys=off:-
+wait 1000
+expect-not keys-spawn
+wait 1500
+expect-trace keys-spawn
+await trace K< ready"
+export KEYS_MODE=busy
+run_case keys_busy 0 "wait 1000
+await trace svc-spawn dd
+check $SAY dd 'keys on'
+await trace V> dd keys no busy
+expect-state keys=off:-
+mark
+wait 60000
+expect-not keys-spawn"
+unset KEYS_MODE
+unset G80_KEYS_CMD
+fi
+
 # ------------------------------------------------------------------ the real SDK demo app (if built)
 DEMO="$REPO/build/host/sdk/demo"
 if [ -x "$DEMO" ]; then

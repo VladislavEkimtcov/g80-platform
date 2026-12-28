@@ -9,7 +9,7 @@ REPO="$(cd "$L/../.." && pwd)"
 # shellcheck source=../../tools/toolchain.sh
 source "$REPO/tools/toolchain.sh"
 SDK="$REPO/sdk/c"
-SRCS=(launcher shellproto manifest media host appop svc audio ui popup win_x11 win_headless)
+SRCS=(launcher shellproto manifest media host appop svc audio keys keydev ui popup win_x11 win_headless)
 what="${1:-target}"
 
 build_target() {
@@ -21,7 +21,7 @@ build_target() {
         objs+=("$out/obj/$s.o")
     done
     # shellcheck disable=SC2046
-    xlink "$out/g80launcher.tmp" "${objs[@]}" "$("$SDK/flags.sh" target-lib)" -- $("$SDK/flags.sh" target-xlibs)
+    xlink "$out/g80launcher.tmp" "${objs[@]}" "$("$SDK/flags.sh" target-lib)" -- $("$SDK/flags.sh" target-xlibs) dl
     mv -f "$out/g80launcher.tmp" "$out/g80launcher"
     # the installer's version gate reads /usr_data/g80/launcher/VERSION (spec 70 section 4.2)
     sed -n 's/^#define L_VERSION *"\(.*\)"$/\1/p' "$L/launcher.h" > "$out/VERSION"

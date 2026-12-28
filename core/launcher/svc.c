@@ -5,10 +5,11 @@
  * A service runs as the apps do (same user, same environment, its own process group, SIGKILLed when the
  * launcher dies) but holds nothing on its medium while it only runs: cwd "/", stderr in RAM
  * (/tmp/g80svc-<id>.err, 256 KB cap), so a pulled card can always be unmounted, and the medium is not made
- * writable for it. It talks g80svc/1 on fd 3 and may ask for exactly three things:
+ * writable for it. It talks g80svc/1 on fd 3 and may ask for exactly these things:
  *   open        open its own app (never interrupts a game or the owner's screen in Apps; "open driver" may)
  *   rw / ro     its medium writable for a short write (granted at most 10 s), then read-only again
  *   audio ...   the car's sound (audio.c)
+ *   keys ...    buttons of the wheel (keys.c)
  * Exit 0 = done (not restarted). Any other end = restarted after 2, 4, 8, 16, 32 s; after 5 restarts in one
  * launcher run (one boot) it is left off, logged, and shown on Settings. Nothing here blocks or waits. */
 #include <errno.h>
@@ -228,6 +229,7 @@ static void spawn(service *s)
     envp[ne++] = e_id; envp[ne++] = e_dir; envp[ne++] = e_data; envp[ne++] = e_lang; envp[ne++] = e_log;
     envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_SERVICE=1"; envp[ne++] = e_run;
     envp[ne++] = "G80_AUDIO=1";      /* it may ask for the car's sound (spec 30 §11) */
+    envp[ne++] = "G80_KEYS=1";       /* and for buttons (§12) */
     if (G.font_dir[0]) { snprintf(e_font, sizeof e_font, "G80_FONT_DIR=%s", G.font_dir); envp[ne++] = e_font; }
     for (i = 0; i < m->nenv; i++) {
         char *kv;
@@ -419,14 +421,17 @@ static void on_line(void *ud, const char *line)
     else if (!strcmp(line, "rw")) req_rw(s);
     else if (!strcmp(line, "ro")) { if (s->rw) { svc_log(s, "ro"); rw_drop(s); } reply(s, "ro-ok"); }
     else if (!strncmp(line, "audio ", 6)) { if (audio_line((int)(s - S), line + 6) != 0) svc_log(s, "unknown line: %.60s", line); }
+    else if (!strncmp(line, "keys ", 5)) { if (keys_line((int)(s - S), line + 5) != 0) svc_log(s, "unknown line: %.60s", line); }
     else if (!strncmp(line, "log ", 4)) svc_log(s, "%.400s", line + 4);
     else svc_log(s, "unknown line: %.60s", line);
 }
 
-/* ---------------------------------------------------------------- for audio.c */
+/* ---------------------------------------------------------------- for audio.c and keys.c */
 
 const char *svc_id(int slot) { return slot >= 0 && slot < L_MAX_SVC && S[slot].used ? S[slot].m.id : "-"; }
 void svc_say(int slot, const char *line) { if (slot >= 0 && slot < L_MAX_SVC && S[slot].used) reply(&S[slot], line); }
+
+int svc_seek(int slot) { return slot >= 0 && slot < L_MAX_SVC && S[slot].used && S[slot].m.svc_seek; }
 
 void svc_kill(int slot, const char *why)
 {
@@ -559,6 +564,7 @@ int svc_reaped(pid_t p, int st)
         s->pid = 0;
         s->t_eof = 0;
         audio_gone(i);
+        keys_gone(i);
         if (kill(-p, SIGKILL) == 0) g80_log("service %s: killed processes it left behind", s->m.id);
         chan_close(&s->ch);
         if (s->rw) rw_drop(s);
@@ -680,6 +686,7 @@ void svc_io(struct pollfd *p, int n)
             if ((p[j].revents & (POLLIN | POLLHUP | POLLERR)) && chan_read(&s->ch, on_line, s) != 0 && s->ch.eof) {
                 trace("svc-eof %s", s->m.id);   /* it may run on without the channel; reaped as usual */
                 chan_close(&s->ch);
+                keys_gone(i);
                 if (audio_holds(i)) s->t_eof = now_ms() + T_EOF_MS;     /* but not with the sound: nobody could ask for it back */
             }
             break;
