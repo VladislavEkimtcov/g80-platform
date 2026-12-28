@@ -23,7 +23,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.12.0"
+#define L_VERSION      "1.12.1"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -213,7 +213,7 @@ void host_close(const char *why, int kill_now, unsigned term_ms, unsigned kill_m
 void host_park(const char *why);
 void host_unpark(const char *why);
 /* App menu (spec 30 §5.2, launcher 1.4.0): MENU on a fullscreen app hides it (window unmapped, "bg") under
- * the launcher's menu: Back to <name> / Minimize (resident: park) / Close (the app's close_label). */
+ * the launcher's menu: Minimize (resident: park) or Back to <name> (not resident) / Close (the app's close_label). */
 void host_menu_open(void);
 void host_menu_back(const char *why);
 void host_menu_minimize(void);

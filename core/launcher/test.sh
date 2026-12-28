@@ -1060,7 +1060,7 @@ unset MEMINFO
 
 # ------------------------------------------------------------------ fullscreen apps + the app menu (spec 30 §5.2, launcher 1.4.0)
 # app.json "fullscreen": the app window covers the header (1280x720 at 0,0); MENU opens the launcher's menu
-# over it: Back to <name> / Minimize (resident) / <close_label> or Close <name>.
+# over it: Minimize (resident) or Back to <name> (not resident) / <close_label> or Close <name>.
 ROOT="$W/rfull"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"close_label":"Stop Alpha","env":{"TAPP_MODE":"park"}'
 run_case fullscreen_menu 0 "key push press
 expect-trace A> aa hello g80app/1 en 1280 720
@@ -1093,7 +1093,7 @@ expect-state screen=app
 expect-state appmenu=0
 key back release
 key menu press
-key jog press 1
+expect-state menufocus=0
 key push press
 expect-trace appmenu-pick Minimize
 expect-trace park aa menu
@@ -1120,9 +1120,12 @@ expect-trace ptr->app 50 40
 expect-not tap back
 key menu press
 expect-state screen=menu
-tap 640 330
-expect-trace appmenu-pick Back to Alpha
-expect-trace appmenu-back aa picked
+tap 640 380
+expect-trace appmenu-pick Minimize
+expect-trace park aa menu
+expect-state screen=grid
+key push press
+expect-trace unpark aa tile
 expect-state screen=app
 key menu press
 tap 640 700
@@ -1150,7 +1153,7 @@ mark
 key menu press
 expect-state screen=menu
 shot full_menu_item
-key jog press 2
+key jog press 1
 key push press
 expect-trace appmenu-pick Clear navi arrow
 expect-trace appmenu-item aa hud-clear
@@ -1180,7 +1183,7 @@ expect-trace map aa
 key menu press
 expect-state screen=menu
 shot full_menu_items
-key jog press 3
+key jog press 2
 key push press
 expect-trace appmenu-pick Bad cable guard: On
 expect-trace appmenu-item aa ride-out
@@ -1218,13 +1221,13 @@ key jog press 1
 expect-state menufocus=7
 expect-state menutop=1
 key jog press 20
-expect-state menufocus=10
-expect-state menutop=4
+expect-state menufocus=9
+expect-state menutop=3
 shot scroll_end
 key jog press -2
 key push press
 expect-trace appmenu-item aa i7
-expect-state menutop=4
+expect-state menutop=3
 expect-state screen=menu
 key jog press -20
 expect-state menutop=0
@@ -1245,7 +1248,7 @@ expect-state menutop=0
 expect-state menufocus=3
 expect-state screen=menu
 key jog press 7
-expect-state menutop=4
+expect-state menutop=3
 tap 640 600
 expect-trace appmenu-pick Eight
 expect-state screen=menu
@@ -1274,7 +1277,7 @@ expect-trace appmenu-value aa vol 0
 key menu press
 expect-state menuedit=none
 shot range_menu
-key jog press 3
+key jog press 2
 key push press
 expect-state menuedit=vol
 expect-state screen=menu
@@ -1292,7 +1295,7 @@ expect-trace A> aa menu vol -12
 key push press
 expect-trace appmenu-adjust vol close push
 expect-state menuedit=none
-expect-state menufocus=3
+expect-state menufocus=2
 expect-state screen=menu
 key push press
 expect-state menuedit=vol
@@ -1340,7 +1343,7 @@ ROOT="$W/rrange2"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,
 run_case menu_range_unsaid 0 "key push press
 await ready
 key menu press
-key jog press 3
+key jog press 2
 key push press
 expect-trace appmenu-item aa vol
 expect-state menuedit=none
@@ -1375,6 +1378,11 @@ expect-trace signal aa STOP
 key menu press
 expect-trace signal aa CONT
 expect-trace A> aa fg
+expect-state screen=app
+key menu press
+key push press
+expect-trace appmenu-pick Back to Alpha
+expect-trace appmenu-back aa picked
 expect-state screen=app"
 
 # ------------------------------------------------------------------ the car's own pop-ups (spec 30 §5.3, launcher 1.9.2)
@@ -1506,6 +1514,7 @@ tap 1038 424
 expect-state screen=menu
 expect-state menufocus=1
 expect-state mapped=0
+key jog press -1
 key push press
 expect-state parked=1
 mark
@@ -1643,7 +1652,7 @@ run_case popup_notice 0 "key push press
 await ready
 key menu press
 expect-state screen=menu
-key jog press 2
+key jog press 1
 key push press
 expect-trace appmenu-label aa ride-out Bad cable guard: Off
 expect-trace notice Restart the car to apply this fully.

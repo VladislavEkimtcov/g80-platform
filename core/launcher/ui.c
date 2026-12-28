@@ -118,9 +118,10 @@ static int open_menu_items(const char **labels, int *acts, int max)
     const manifest *m = &G.app.m;
     int n = 0, i;
     if (!G.app.active || max < 3) return 0;
-    snprintf(back, sizeof back, "Back to %s", m->name);
-    labels[n] = back; acts[n++] = MENU_ACT_RESUME;
-    if (m->resident && n < max) { labels[n] = "Minimize"; acts[n++] = MENU_ACT_MINIMIZE; }
+    /* BACK, MENU, the header's BACK and a tap outside go back to the app, so a resident app's menu starts with
+     * Minimize. Without Minimize the focus would start on an app item or Close: there "Back to" stays. */
+    if (m->resident) { labels[n] = "Minimize"; acts[n++] = MENU_ACT_MINIMIZE; }
+    else { snprintf(back, sizeof back, "Back to %s", m->name); labels[n] = back; acts[n++] = MENU_ACT_RESUME; }
     for (i = 0; i < m->menu_n && n < max - 1; i++) {
         labels[n] = G.app.menu_labels[i][0] ? G.app.menu_labels[i] : m->menu_labels[i];
         acts[n++] = MENU_ACT_APP + i;

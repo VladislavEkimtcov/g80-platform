@@ -168,8 +168,8 @@ app's name (`expect-state screen=menu`, `appmenu=1`):
 
 | Item | Does |
 |---|---|
-| Back to <name> (focused) | map + `fg` (SIGCONT first): the app as it was. Also: BACK, MENU, the header BACK, a tap outside the box |
-| Minimize (only `resident` apps) | park (§5.1): the grid shows, the app keeps running, its tile brings it back |
+| Minimize (only `resident` apps; focused) | park (§5.1): the grid shows, the app keeps running, its tile brings it back |
+| Back to <name> (only apps that are not `resident`; focused. Before launcher 1.12.1: every app, above Minimize) | map + `fg` (SIGCONT first): the app as it was. For every app also: BACK, MENU, the header BACK, a tap outside the box |
 | `menu_item` / `menu_items` labels (only when declared; launcher 1.5.0 / 1.7.0) | `menu <id>` to the app; returns to the app unless `"stay": true` |
 | `close_label`, or "Close <name>" | close (quit → TERM after 2 s → KILL after 4 s), grid |
 

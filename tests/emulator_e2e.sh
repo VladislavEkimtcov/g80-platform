@@ -664,7 +664,7 @@ for S in $SCEN; do
             gx "kill -0 $OPEN_PID 2>/dev/null && echo Y" | grep -q Y && bad "$n still running" || ok "$n closed"
         done
         # CarPlay (spec 30 section 5.2, launcher 1.4.0/1.5.0): fullscreen; the CCP MENU key opens the launcher's menu
-        # over it (Back to CarPlay / Minimize / Clear navi arrow / 3 toggles / Stop CarPlay), all through UISM's real key path
+        # over it (Minimize / Clear navi arrow / 3 toggles / Stop CarPlay), all through UISM's real key path
         if open_tile CarPlay; then
             ok "CarPlay opens from its tile ($OPEN_ID, pid $OPEN_PID)"
             cpid=$OPEN_PID; clog_wait 0 'engine start' 15
@@ -679,7 +679,7 @@ for S in $SCEN; do
             llog_since "$l0" | grep -q "menu carplay: back (menu)" && ok "MENU again: back to CarPlay" \
                 || bad "MENU again" "$(llog_since "$l0" | tail -5)"
             shot E4_carplay_back
-            l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: open"; jog 1; key ccp_push; llog_wait "$l0" "park carplay: menu"
+            l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: open"; key ccp_push; llog_wait "$l0" "park carplay: menu"
             llog_since "$l0" | grep -q "park carplay: menu" && ok "Minimize parks CarPlay (the grid shows)" \
                 || bad "Minimize" "$(llog_since "$l0" | tail -5)"
             shot E4_carplay_minimized
@@ -698,16 +698,16 @@ for S in $SCEN; do
                 || bad "unpark after BACK" "$(llog_since "$l0" | tail -5)"
             # launcher 1.5.0: CarPlay's own item "Clear navi arrow" (app.json menu_item) -> "menu hud-clear" to the
             # app -> engine (docs/43 section 4.1k); then back to CarPlay. No phone here: the engine logs the ask.
-            l0=$(llog_lines); c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_menu; llog_wait "$l0" "menu carplay: open"; jog 2
+            l0=$(llog_lines); c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_menu; llog_wait "$l0" "menu carplay: open"; jog 1
             shot E4_carplay_menu_clear; key ccp_push; llog_wait "$l0" "menu carplay: back (item)"; clog_wait "${c0:-0}" "hud clear asked"
             llog_since "$l0" | grep -q "menu carplay: item hud-clear" && llog_since "$l0" | grep -q "menu carplay: back (item)" \
                 && ok "Clear navi arrow: the item reaches CarPlay and the menu goes back to it" || bad "Clear navi arrow" "$(llog_since "$l0" | tail -5)"
             gx "tail -n +$((${c0:-0} + 1)) /navi/Documents/carplay/carplay.log" | grep -q "hud clear asked" \
                 && ok "Clear navi arrow reached the engine (carplay.log)" || bad "engine did not log the clear" "$(gx 'tail -5 /navi/Documents/carplay/carplay.log')"
             # launcher 1.7.0 + CarPlay 1.2.0: three toggles (app.json menu_items, "stay": true) under Clear navi arrow:
-            # Bad cable guard is row 3; Stop CarPlay is always the last row (the focus stops there, however many
+            # Bad cable guard is row 2 (Minimize = 0); Stop CarPlay is always the last row (the focus stops there, however many
             # items CarPlay adds; the menu scrolls since launcher 1.9.0). A toggle keeps the menu open, flips the setting (saved to Documents/carplay/config.txt) and relabels its row.
-            l0=$(llog_lines); c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_menu; llog_wait "$l0" "menu carplay: open"; jog 3
+            l0=$(llog_lines); c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); key ccp_menu; llog_wait "$l0" "menu carplay: open"; jog 2
             key ccp_push; clog_wait "${c0:-0}" "setting: RIDE_OUT=0"; until_guest 5 "grep -q '^RIDE_OUT=0' /navi/Documents/carplay/config.txt"
             sleep 1; shot E4_carplay_menu_toggle    # 1 s: the menu must still be open then
             llog_since "$l0" | grep -q "menu carplay: item ride-out" && ! llog_since "$l0" | grep -q "menu carplay: back (item)" \
@@ -729,8 +729,8 @@ for S in $SCEN; do
             l0=$(llog_lines); sleep 1; key ccp_push; llog_wait "$l0" "popup 0 closed (picked)"    # its restart pop-up
             l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: back (menu)"
             l0=$(llog_lines); key ccp_menu; llog_wait "$l0" "menu carplay: open"
-            # launcher 1.12.0 + CarPlay 1.10.0: Directions volume (row 11) opens the adjuster: knob, then - and the bar by finger
-            c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); jog 10; key ccp_push; llog_wait "$l0" "menu carplay: adjust navi-level"
+            # launcher 1.12.0 + CarPlay 1.10.0: Directions volume (row 9) opens the adjuster: knob, then - and the bar by finger
+            c0=$(gx 'wc -l < /navi/Documents/carplay/carplay.log'); jog 9; key ccp_push; llog_wait "$l0" "menu carplay: adjust navi-level"
             jog 2; clog_wait "${c0:-0}" "setting: NAVI_LEVEL=4"; shot E4_carplay_volume
             tap 235 380; clog_wait "${c0:-0}" "setting: NAVI_LEVEL=2"; tap 350 380; clog_wait "${c0:-0}" "setting: NAVI_LEVEL=-12"
             jog 3; clog_wait "${c0:-0}" "setting: NAVI_LEVEL=-6"; key ccp_push; llog_wait "$l0" "navi-level set to -6 (push)"
