@@ -5,6 +5,7 @@
 #   G80_E2E_APPS=surround tests/emulator_e2e.sh --keep E3       (it misses CarPlay, 20 Questions and Durak: fine; then g80emu stop): overlay gopro with this launcher, build/e2e/kept_card.img
 #   tests/emulator_bt.sh [--keep]             --keep: the unit stays up, with the web panel on 8080 (build/e2e/bt/web.pid), also after a failure
 # BT_DEVICE=<i686 program>: what sits behind the serial link (default: an echo). BT_APP=<folder of a built app>: goes onto the card, too.
+# BT_PHONE=<i686 program or Python 2.6 script>: the paired phone has a serial port, and this is behind it (app.json "bluetooth": "phone").
 set -u
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/.." && pwd); emu="$repo/emulator/g80emu"; export G80_INSTANCE=1
 KEEP="${1:-}"; EV="$repo/build/e2e/bt"; W=http://127.0.0.1:8080; mkdir -p "$EV"; CARD="$EV/card.img"; I="$CARD@@1M"; export MTOOLS_SKIP_CHECK=1
@@ -30,8 +31,10 @@ cp "$repo/build/e2e/kept_card.img" "$CARD" || exit 1
 mmd -D s -i "$I" ::/g80apps/tbt ::/bttest 2>/dev/null
 mcopy -s -o -i "$I" "$t"/* ::/g80apps/tbt/ && mcopy -o -i "$I" "$here/bt_e2e_guest.py" "$repo/emulator/bt_sim.py" ::/bttest/ || exit 1
 [ -z "${BT_DEVICE:-}" ] || mcopy -o -i "$I" "$BT_DEVICE" ::/bttest/device || exit 1
+[ -z "${BT_PHONE:-}" ] || mcopy -o -i "$I" "$BT_PHONE" ::/bttest/phone || exit 1
 if [ -n "${BT_APP:-}" ]; then a="::/g80apps/$(basename "$BT_APP")"; mmd -D s -i "$I" "$a" 2>/dev/null; mcopy -s -o -i "$I" "$BT_APP"/* "$a/" || exit 1; fi
 DEV=echo; [ -z "${BT_DEVICE:-}" ] || DEV=/tmp/btdevice        # copied below, before the first connection
+[ -z "${BT_PHONE:-}" ] || DEV="$DEV phoneapp phone=/tmp/btphone"
 STARTED=0
 bye() { [ "$KEEP" = --keep ] && return; [ -n "$WEB" ] && kill "$WEB" 2>/dev/null; [ $STARTED = 0 ] || "$emu" stop >/dev/null 2>&1; }
 trap bye EXIT
@@ -54,15 +57,20 @@ v=$(sed -n 's/^#define L_VERSION *"\(.*\)"$/\1/p' "$repo/core/launcher/launcher.
 u0=$(gx "cut -d' ' -f1 /proc/uptime"); p0=$(gx "pidof AppBtPhone")
 
 echo "== the helper"
-gx "cp -r /navi/bttest /tmp/bttest; [ ! -f /tmp/bttest/device ] || { cp /tmp/bttest/device /tmp/btdevice; chmod 755 /tmp/btdevice; }; chmod 644 /tmp/fakebt/log; chown -R meego /tmp/bttest; su meego -c 'python /tmp/bttest/bt_e2e_guest.py 30' 2>&1" 300 | tee "$EV/guest.txt"
+gx "cp -r /navi/bttest /tmp/bttest; [ ! -f /tmp/bttest/device ] || { cp /tmp/bttest/device /tmp/btdevice; chmod 755 /tmp/btdevice; }; [ ! -f /tmp/bttest/phone ] || { cp /tmp/bttest/phone /tmp/btphone; chmod 755 /tmp/btphone; }; chmod 644 /tmp/fakebt/log; chown -R meego /tmp/bttest; su meego -c 'python /tmp/bttest/bt_e2e_guest.py 30' 2>&1" 300 | tee "$EV/guest.txt"
 grep -q '^RESULT 0 failed' "$EV/guest.txt" || bad "guest test"
 
 echo "== an app, from its tile"
 apps() {        # HOME, then the Apps tile; the launcher scans the card each time it comes to the front. Slow the first time after a boot, and a second tap
                 # would open what is on the grid there
     local i s; for i in 1 2 3; do key ccp_home 4; s=$(lines $LL); tap 365 240; until_guest 45 "tail -n +$((s + 1)) $LL | grep -q ' scan: '" && { sleep 1; return 0; }; done; bad "Apps does not open"; return 1; }
-apps; shot 0_grid; jog -12 3; key ccp_push 1        # its order puts it first
-until_guest 15 "pidof tbt >/dev/null" || bad "it does not start: $(gx "tail -5 $LL")"
+others() { gx "ps -eo args | grep -v service | grep -c '[/]g80apps/[a-z0-9]*/bin/'" | tr -dc 0-9; }     # an app is open: a tap came twice and hit the grid
+for i in 1 2 3; do
+    apps; for _ in 1 2 3 4; do [ "$(others)" = 0 ] && break; echo "       another app is open: back"; key ccp_back 2; done
+    shot 0_grid; jog -12 3; key ccp_push 1        # its order puts it first
+    until_guest 15 "pidof tbt >/dev/null" && break
+done
+until_guest 2 "pidof tbt >/dev/null" || bad "it does not start: $(gx "tail -5 $LL")"
 until_guest 20 "grep -q 'got ATI' $AL" && ok "on, search, pair, connect, talk" || bad "it said: $(gx "grep bt: $AL | tail -5")"
 shot 1_paused
 gx "cut -d' ' -f3 /proc/$p0/stat" | grep -q '[Tt]' && ok "the phone app is held" || bad "the phone app is not held"

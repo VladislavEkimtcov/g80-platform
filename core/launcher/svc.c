@@ -321,14 +321,14 @@ static void rw_step(service *s, uint64_t now)
     if (s->rw != 1) return;
     md = media_find(s->m.root);
     if (!md) { s->rw = 0; reply(s, "rw-fail gone"); return; }
-    if (!md->ro) {
+    if (md->helper) {                    /* a remount runs, maybe the one back to ro: what md->ro says now is about to change */
+        if (now >= s->t_rw) rw_fail(s, "timeout");
+    } else if (!md->ro) {
         s->rw = 2;
         s->t_rw = now + T_RW_HOLD_MS;
         svc_log(s, "rw granted on %s", md->mp);
         trace("svc-rw %s", s->m.id);
         reply(s, "rw-ok");
-    } else if (md->helper) {
-        if (now >= s->t_rw) rw_fail(s, "timeout");   /* a helper works on it: wait */
     } else if (!s->rw_tried) {
         s->rw_tried = 1;
         media_start_rw(md);

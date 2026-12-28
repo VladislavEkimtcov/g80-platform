@@ -412,7 +412,7 @@ time; every request is answered.
 | L→S | `busy <why>` | not now, dropped and logged: `app <id>` (another app is open and would lose something, see below), `menu` (its app's menu is up), `screen` (Apps is in front on Settings or a dialog), `starting` (an open is under way), `too-soon` (< 2 s since its last `open`), `off` |
 | L→S | `refused [gone]` | memory guard (§5 step 1) or the app is not listed any more |
 | S→L | `rw` | make my medium writable for a short write |
-| L→S | `rw-ok` / `rw-fail <why>` | within 4 s (`timeout`, `read-only`, `gone`); `rw-ok` holds the medium rw (a refcount, §5 step 1a) |
+| L→S | `rw-ok` / `rw-fail <why>` | within 4 s (`timeout`, `read-only`, `gone`); `rw-ok` holds the medium rw (a refcount, §5 step 1a); asked while the medium goes back to ro, it waits for that first (1.17.0) |
 | S→L | `ro` | done writing; answered `ro-ok`; the medium returns to ro when nothing else needs it |
 | L→S | `rw-revoked` | the rw window is over: 10 s after `rw-ok` without `ro` (not renewed by a second `rw`) |
 | both | `audio …` | the car's sound, §11 (launcher 1.11.0) |
@@ -564,12 +564,15 @@ the serial line. It needs to know nothing about the module, and it cannot leave 
 The unit has one Bluetooth module with one command line, and the factory phone app lives on it (docs/62). While an app has it **the phone is
 paused**: no calls, no Bluetooth music. So:
 
-* Only the app the driver sees can have it. Its manifest says `"bluetooth": true` (shown in App info), and a service cannot ask.
+* Only the app the driver sees can have it. Its manifest says `"bluetooth": true` or `"phone"` (shown in App info), and a service cannot ask.
 * The header says "Phone paused" under the clock. A fullscreen app covers the header and has to say it itself.
 * HOME, park, close, a crash of the app: given back at once. Under a car pop-up, the app menu or the switcher the app keeps it for 15 s.
 * It does not start during a call, and a call that comes in ends it.
 * Nobody does anything for 90 s, or for 10 min with a device connected: given back.
 * A phone is never listed and never touched, not even by its address. No setting of the module is changed.
+* **An app with a counterpart on the phone** (launcher 1.17.0) says `"bluetooth": "phone"` instead of `true`. Then `paired` lists the phones, too, and `serial` and
+  `connect` take them: this opens the phone's serial port where the counterpart listens (UUID 0x1101), nothing else of the phone. Never `pair` or `forget` a phone: the
+  driver pairs it in the car's own Bluetooth settings. App info says so. An older launcher does not list such an app: it needs `requires_core=1.17.0`.
 
 **`bt` lines** (app line, §5; the launcher sets **`G80_BT=1`** for apps, older ones do not and do not answer). `<addr>` is 12 hex digits, `<class>` the
 class of device in hex:
@@ -579,7 +582,7 @@ class of device in hex:
 | A→L | `bt on` | I want it. Answer: `bt ready` or `bt no <why>` |
 | A→L | `bt off` | I am done. Answer: `bt gone off` |
 | A→L | `bt search [s]` | look around for 5 to 60 s (20): `bt found <addr> <class> <name>` for each, then `done` |
-| A→L | `bt paired` | what the car knows, without phones: `bt device <addr> <class> <name>` each, then `done paired ok <places in use, phones too>` (of 5) |
+| A→L | `bt paired` | what the car knows, without phones (with them for `"phone"`): `bt device <addr> <class> <name>` each, then `done paired ok <places in use, phones too>` (of 5) |
 | A→L | `bt pair <addr> <pin>\|auto` | `auto` tries 1234, then 0000. `bt code <6 digits>` when the device shows a code to compare |
 | A→L | `bt serial <addr>` | has this paired device a serial port? `ok` or `none` |
 | A→L | `bt connect <addr>` | `bt done connect ok <path>`: connect to this unix socket; its bytes are the device's |

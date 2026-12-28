@@ -28,6 +28,7 @@ Behaviour:
   * control port (default 127.0.0.1:4561): send text lines
         send 8395 01 02        inject a frame
         reply 01b0 03 00       set the canned reply payload for request 01b0
+        sound 0c 09 0e         the first bytes of the sound settings (0210), as if set earlier
     e.g.  echo "send 8395 01" | nc -w1 127.0.0.1 4561
 
 Standard library only. Run with: python3 -I emulator/micom_sim.py
@@ -87,7 +88,7 @@ NAMES = {
 # Canned reply payloads for requests (key = request cmd). Refine as we learn.
 # Response sizes from g_CmdTable where known.
 REPLIES = {
-    0x0111: b"\x00", 0x0210: bytes(0x0D), 0x0211: bytes(0x0F), 0x0212: bytes(8),
+    0x0111: b"\x00", 0x0212: bytes(8),
     0x0221: b"\x00", 0x0230: b"\x00", 0x0250: b"\x00", 0x0615: b"\x00",
     0x0621: bytes(0x17), 0x0950: bytes(0x24), 0x0951: b"\x00", 0x0952: b"\x00",
     0x0954: b"\x00", 0x0223: bytes(0x91),
@@ -156,6 +157,10 @@ class Sim:
         self.logf = open(a.log, "a", buffering=1) if a.log else None
         self.seen = {}
         self.sources = []       # main sources asked for (0110), newest first: the answer to 0212
+        # the sound settings, kept as the real one keeps them (docs/63): 0114 <number> <value> changes a byte of the answer to 0210. Bass, mid,
+        # treble, balance, fader 0..20 with 10 in the middle, Variable EQ 0x40, speed volume, surround, beep, volume ratio 2, ...
+        self.sound = bytearray([10] * 5 + [0x40, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0])
+        self.volumes = bytearray([10] * 52)     # 0211: one for each source; 47 is the Jukebox's
         self.wdt_last = None    # time.monotonic() of the last kick; None = disarmed
 
     def log(self, msg):
@@ -193,7 +198,11 @@ class Sim:
             threading.Thread(target=self.reset_vm, daemon=True).start()
         if cmd == 0x0110 and payload:
             self.sources = [payload[0]] + [s for s in self.sources if s != payload[0]][:7]
+        if cmd == 0x0114 and len(payload) == 2 and payload[0] < 12:
+            self.sound[payload[0]] = payload[1]
         rep = REPLIES.get(cmd)
+        if rep is None and cmd in (0x0210, 0x0211):
+            rep = bytes(self.sound if cmd == 0x0210 else self.volumes)
         if cmd == 0x0212 and self.sources and not any(rep):
             rep = bytes(self.sources).ljust(8, b"\x00")
         if rep is None and self.a.reply_all and cmd not in NO_REPLY:
@@ -304,8 +313,12 @@ class Sim:
                     elif p and p[0] == "reply":
                         REPLIES[int(p[1], 16)] = bytes(int(x, 16) for x in p[2:])
                         self.log(f"   reply for {p[1]} set to {hexs(REPLIES[int(p[1], 16)])}")
+                    elif p and p[0] == "sound":
+                        b = bytes(int(x, 16) for x in p[1:17])
+                        self.sound[:len(b)] = b
+                        self.log(f"   sound settings set to {hexs(self.sound)}")
                     elif p:
-                        c.sendall(b"? send <cmd> [bytes] | reply <cmd> [bytes]\n")
+                        c.sendall(b"? send <cmd> [bytes] | reply <cmd> [bytes] | sound <bytes>\n")
                 except (ValueError, IndexError) as e:
                     c.sendall(f"error: {e}\n".encode())
             c.close()

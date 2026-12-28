@@ -320,7 +320,8 @@ int appop_info_rows(const manifest *m, char out[][L_PROBLEM_LEN + 8], int max)
     if (mb >= 0) snprintf(out[n++], w, "Memory: needs %d MB, %ld MB free now", m->min_free_mb, mb);
     else snprintf(out[n++], w, "Memory: needs %d MB", m->min_free_mb);
     snprintf(out[n++], w, "Runs in the background: %s", m->resident ? "yes" : "no");
-    if (m->bluetooth) snprintf(out[n++], w, "Uses the car's Bluetooth: the phone pauses meanwhile");
+    if (m->bluetooth) snprintf(out[n++], w, m->bluetooth == 2 ? "Uses the car's Bluetooth, and can talk to its own app on your phone" :
+                                                             "Uses the car's Bluetooth: the phone pauses meanwhile");
     if (m->svc_exec[0])
         snprintf(out[n++], w, "Service: %s", !strcmp(svc, "run") ? "running" : !strcmp(svc, "wait") ? "starting" : svc);
 

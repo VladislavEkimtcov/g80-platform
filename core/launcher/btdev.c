@@ -15,7 +15,9 @@
  *
  * It must never cost the driver the phone: it does not start during a call, and lets go when one comes in, when the launcher is
  * silent for 6 s or gone, and when nobody does anything (90 s, connected 10 min); alarm() ends it if its loop hangs. It never touches a phone:
- * not in a list, not by address. It changes no setting of the module. Commands and answers: docs/62. */
+ * not in a list, not by address. With G80_BT_PHONES=1 (app.json "bluetooth": "phone") it lists the paired phones and connects to the serial port
+ * of one, for an app that has a counterpart there; it still finds, pairs and forgets none. It changes no setting of the module. Commands and
+ * answers: docs/62. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -58,6 +60,7 @@ typedef struct { char addr[13], name[64]; int idx, cod; } dev;
 static struct {
     int uart, lis, app;                 /* the module; the socket the app connects to; the app */
     int linked, p;                      /* the serial link is up; its place */
+    int phones;                         /* the app may talk to a phone's serial port */
     char sock[100];
     /* from the launcher */
     char ctl[512]; size_t nctl;
@@ -427,14 +430,14 @@ static int paired(dev *d)               /* the module's list; -1 = it did not sa
     return n;
 }
 
-/* The place of a device we may touch; -1 = the module does not know it, or it is a phone; -2 = no answer. */
-static int place_of(const char *addr, int *count)
+/* The place of a device we may touch; -1 = the module does not know it, or it is a phone (and those are not ours now); -2 = no answer. */
+static int place_of(const char *addr, int *count, int phones)
 {
     dev d[PLACES];
     int n = paired(d);
     if (count) *count = n;
     if (n < 0) return -2;
-    for (int i = 0; i < n; i++) if (!strcmp(d[i].addr, addr)) return is_phone(d[i].cod) ? -1 : d[i].idx;
+    for (int i = 0; i < n; i++) if (!strcmp(d[i].addr, addr)) return is_phone(d[i].cod) && !phones ? -1 : d[i].idx;
     return -1;
 }
 
@@ -482,7 +485,7 @@ static const char *do_paired(void)
     dev d[PLACES];
     int n = paired(d);
     if (n < 0) return "failed";
-    for (int i = 0; i < n; i++) if (!is_phone(d[i].cod)) say("device %s %06X %s", d[i].addr, (unsigned)d[i].cod, d[i].name);
+    for (int i = 0; i < n; i++) if (S.phones || !is_phone(d[i].cod)) say("device %s %06X %s", d[i].addr, (unsigned)d[i].cod, d[i].name);
     snprintf(r, sizeof r, "ok %d", n);
     return r;
 }
@@ -521,7 +524,7 @@ static const char *do_pair(const char *addr, const char *pin)
     int n, i, p, r;
     size_t k = strlen(pin);
     if (!addr_ok(addr) || k < 1 || k > 16 || strspn(pin, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != k) return "bad";
-    p = place_of(addr, &n);
+    p = place_of(addr, &n, 0);
     if (p >= 0) return "ok";
     if (p == -2) return "failed";
     if (n >= PLACES) return "full";
@@ -531,13 +534,13 @@ static const char *do_pair(const char *addr, const char *pin)
     r = pair_once(S.found[i].idx, addr, any ? "1234" : pin);
     if (r == 0 && any) r = pair_once(S.found[i].idx, addr, "0000");
     if (stop()) return "canceled";
-    if (r == 1 || (r == -1 && place_of(addr, NULL) >= 0)) return "ok";      /* it may be paired all the same */
+    if (r == 1 || (r == -1 && place_of(addr, NULL, 0) >= 0)) return "ok";      /* it may be paired all the same */
     return r == 0 ? "pin" : "failed";
 }
 
 static const char *do_serial(const char *addr)
 {
-    int p = addr_ok(addr) ? place_of(addr, NULL) : -1, q, res, bits;
+    int p = addr_ok(addr) ? place_of(addr, NULL, S.phones) : -1, q, res, bits;
     if (p < 0) return "unknown";
     if (at(8000, "AT&SDP=P%d", p) != 1) return "failed";
     for (uint64_t end = ms_now() + 12000; !stop() && ms_now() < end; turn(200)) {
@@ -574,7 +577,7 @@ static const char *do_connect(const char *addr)
 {
     static char r[140];
     struct sockaddr_un a;
-    int p = addr_ok(addr) ? place_of(addr, NULL) : -1, why = 0, k;
+    int p = addr_ok(addr) ? place_of(addr, NULL, S.phones) : -1, why = 0, k;
     if (p < 0) return "unknown";
     unlink_dongle(1000);
     S.p = p;
@@ -598,7 +601,7 @@ static const char *do_connect(const char *addr)
 
 static const char *do_forget(const char *addr)
 {
-    int p = addr_ok(addr) ? place_of(addr, NULL) : -1;
+    int p = addr_ok(addr) ? place_of(addr, NULL, 0) : -1;
     if (p < 0) return "unknown";
     if (S.linked && p == S.p) unlink_dongle(1000);
     return at(4000, "AT&DPA=P%d", p) == 1 ? "ok" : "failed";
@@ -653,6 +656,7 @@ int btdev_main(int argc, char **argv)
     long phone = 0;
     memset(&S, 0, sizeof S);
     S.uart = S.lis = S.app = S.p = -1;
+    S.phones = getenv("G80_BT_PHONES") != NULL;
     snprintf(S.sock, sizeof S.sock, "/tmp/g80bt.%ld", (long)getpid());
     for (; argc >= 2; argc -= 2, argv += 2) {
         if (!strcmp(argv[0], "--uart")) uart = argv[1];

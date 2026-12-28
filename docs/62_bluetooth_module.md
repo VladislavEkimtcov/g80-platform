@@ -26,6 +26,10 @@ connected). It knows five devices, in the places P0 to P4; phones count.
 
 A phone is major class 2: `(class & 0x1F00) == 0x0200`.
 
+**A serial link to a phone is normal use:** the factory's Pandora and Aha apps talk to their counterparts on the phone this way (service bit 32, UUID 0x1101) while
+its other services are connected [code]. The phone is the server, the unit connects. `AT&SDP` tells which phone has such an app open: an iPhone answered bits 31, no serial
+port [car]; iOS gives apps none, so a counterpart can only be on Android.
+
 ## 2. Calls and the phone's state [car]
 
 * `AT&CLCC?` lists the calls. No call: a bare `OK`. A call: `&CLCC:1,0,0,0,0,12,"<number>",145`, then `OK`.
@@ -51,5 +55,5 @@ stand-in on `/dev/ttyPCH0`; then the phone app stays (`emulator/SHIMS.md` 5.13, 
 
 ## 5. Open, for a car
 
-Does the module take a serial link beside a connected phone? How fast is it? What does the phone app do about a phone that came or went while it
+Does the module take a serial link beside a connected phone, or to the connected phone itself (the factory code says yes)? How fast is it? What does the phone app do about a phone that came or went while it
 stood still? Does another factory program wait for it?

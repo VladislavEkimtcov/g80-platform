@@ -92,6 +92,7 @@ mode=$1 mp=$2 root=$(dirname "$2") name=$(basename "$2")
 echo "$mode $name" >> "$root/mount.log"
 want=${mode#remount,}
 [ -f "$root/$name.fail_$want" ] && exit 32
+[ -f "$root/$name.slow_$want" ] && sleep 0.7
 grep -q " $mp " "$root/mounts" || exit 32
 awk -v mp="$mp" -v w="$want" '$2 == mp { sub(/^(ro|rw)/, w, $4) } { print }' "$root/mounts" > "$root/mounts.tmp.$$" &&
     mv "$root/mounts.tmp.$$" "$root/mounts"
@@ -2196,6 +2197,17 @@ expect-state rw:sd=0
 expect-state svcrw:aa=0"
 check_ok svc_rw "mount log: rw, ro" sh -c "[ \"\$(tr '\n' ' ' < $ROOT/mount.log)\" = 'remount,rw sd remount,ro sd ' ]"
 
+# launcher 1.17.0: rw asked while the medium is on its way back to ro: the answer waits for that, then for its own rw
+ROOT="$W/rsvcrwrace"; mksvc "$ROOT" aa Alpha 1 ',"env":{"TSVC_SEND":"rw ro rw"}'; touch "$ROOT/sd.slow_ro"
+run_case svc_rw_race 0 "wait 1000
+await trace V> aa ro-ok
+await trace mount-done ro $ROOT/sd ok
+await trace mount-done rw $ROOT/sd ok
+await trace V> aa rw-ok
+expect-state rw:sd=1
+expect-state svcrw:aa=2"
+check_ok svc_rw_race "no rw-ok before the medium is writable again" sh -c "[ \"\$(grep -oE 'mount-done r[ow]|V> aa rw-ok' $W/svc_rw_race/trace.txt | head -4 | tr '\n' ',')\" = 'mount-done rw,V> aa rw-ok,mount-done ro,mount-done rw,' ]"
+
 ROOT="$W/rsvchold"; mksvc "$ROOT" aa Alpha 1 ',"env":{"TSVC_SEND":"rw"}'
 run_case svc_rw_hold 0 "wait 1000
 await trace V> aa rw-ok
@@ -3210,6 +3222,15 @@ await trace A> aa parked
 check $ASAY aa 'bt on'
 await trace A> aa bt no device
 expect-state bt=off"
+ROOT="$W/rbt3"; mkapp "$ROOT" aa Alpha 1 ',"bluetooth":"phone"'
+cp "$L/testapps/tsvc_say.py" "$ROOT/sd/g80apps/aa/bin/tapp"
+bt_case bt_phone "key push press
+await trace A> aa parked
+check $ASAY aa 'bt on'
+await trace A> aa bt ready
+check $ASAY aa 'bt paired'
+await trace A> aa bt device A4C3F0112233
+await trace A> aa bt done paired ok 1"
 ROOT="$W/rbt2"; mkapp "$ROOT" aa Alpha 1 ',"bluetooth":"yes"'
 run_case bt_manifest 0 "expect-state apps=0"
 fi

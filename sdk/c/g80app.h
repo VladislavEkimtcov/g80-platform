@@ -90,7 +90,7 @@ void g80_set_title(g80_app *a, const char *t); /* "title <t>": state line under 
 void g80_want_fg(g80_app *a);                  /* "want-fg": bring me to the front (CarPlay) */
 
 /* ---------------------------------------------------------------- the car's Bluetooth (launcher 1.16.0, spec 30 section 13) */
-/* For apps with "bluetooth": true in app.json: find, pair and connect a serial Bluetooth device. While an app has the module the
+/* For apps with "bluetooth": true in app.json ("phone": also the serial port of a paired phone, for an app with a counterpart there): find, pair and connect a serial Bluetooth device. While an app has the module the
  * phone is paused (no calls, no Bluetooth music), so it is for the app on the screen only and ends by itself when the driver leaves
  * it ("gone screen"). Order: "on" -> on_bt "ready"; "search 20" -> "found ..." and "done search ok"; "pair <addr> auto" -> "done pair ok";
  * "connect <addr>" -> "done connect ok <path>"; then g80_bt_open(path) is the serial line; "off". */

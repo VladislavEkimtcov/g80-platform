@@ -98,7 +98,7 @@ static void on_line(void *ud, const char *line)
 static void start(pid_t app, uint64_t now)
 {
     const char *cmd = getenv("G80_BT_CMD");      /* tests */
-    int sv[2], fd;
+    int sv[2], fd, phones = G.app.m.bluetooth == 2;     /* the app that is seen is the only one that gets here */
     pid_t pid;
     B.owner = app;
     B.want = 0;
@@ -126,6 +126,7 @@ static void start(pid_t app, uint64_t now)
         fd = open("/dev/null", O_WRONLY);
         if (fd >= 0) dup2(fd, 2);
         for (fd = 3; fd < 1024; fd++) close(fd);
+        if (phones) setenv("G80_BT_PHONES", "1", 1); else unsetenv("G80_BT_PHONES");
         if (cmd) execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         else execl("/proc/self/exe", "g80launcher", "--bt", (char *)NULL);
         _exit(127);

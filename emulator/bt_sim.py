@@ -10,6 +10,7 @@ every byte. Scenarios:
   the middle), blockread (the phone app sits in a blocking read, as the real one does), incall (a call is on from the start)
   call, dial, drop: after 40 pieces of data (after=N) it rings / a call is dialled on the phone / the link is lost
   old (the device knows no ATFC commands)
+  phoneapp (the paired phone has a serial port, too: an app is open there; the device program, or phone=<program>, is behind it)
   unit (in the emulator: /dev/ttyPCH0 leads here and the unit's own phone app is the other reader; every unknown command gets OK)
 Also runs on the unit's Python 2.6."""
 import fcntl
@@ -45,7 +46,7 @@ if phone == 0 and "unit" not in sc:          # the phone app: reads whatever com
         with open(d + "/stolen", "ab") as f:
             f.write(b)
 log = open(d + "/log", "w", buffering=1)
-elm = None
+elm = behind = None
 OBD, PHONE = "00197D0A1B2C", "A4C3F0112233"
 paired = {0: (PHONE, 'Some "Phone', "7A020C")}
 if "full" in sc:
@@ -104,10 +105,13 @@ def command(c):
             send('&PAIRR:0,R0,P%d,5,"OBDII"' % add_pair(), 0.1)
     elif c.startswith("AT&SDP=P"):
         send("OK")
-        send("&SDP:%s,0,%d" % (c[7:], 0 if "noserial" in sc else 32), 0.1)
+        bits = 0 if "noserial" in sc else 32
+        if c[7:] == "P0":           # an iPhone in a car's log: 31. An Android phone with an SPP server open: 32 more [from code]
+            bits = 63 if "phoneapp" in sc else 31
+        send("&SDP:%s,0,%d" % (c[7:], bits), 0.1)
     elif c.startswith("AT&BSCQ="):
         p, mode, bits = c[8:].split(",")
-        if bits != "32" or p == "P0":
+        if bits != "32" or (p == "P0" and "phoneapp" not in sc):
             send("ERROR:1003")
             log.write("!! touched another link\n")
             return
@@ -131,9 +135,15 @@ def command(c):
 
 
 def data(b):            # AT&SPTX
-    global elm
-    if not elm and device != "echo":
-        elm = subprocess.Popen([device], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    global elm, behind
+    prog = ([x[6:] for x in sc if x.startswith("phone=")] or [device])[0] if state["linked"] == "P0" else device
+    if elm and prog != behind:
+        elm.kill()
+        elm.wait()
+        elm = None
+    behind = prog
+    if not elm and prog != "echo":
+        elm = subprocess.Popen([prog], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
     if not state["linked"]:
         send("ERROR:5001")
         return

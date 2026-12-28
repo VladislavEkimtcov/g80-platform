@@ -26,14 +26,16 @@ def state(pid):
 
 
 class Bench:
-    def __init__(self, *sc, up=True):
+    def __init__(self, *sc, up=True, phones=False):
         self.d = Path(tempfile.mkdtemp(prefix="g80bt", dir="/tmp"))
         self.sim = subprocess.Popen([sys.executable, SIM, str(self.d), "echo", *sc])
         while not (self.d / "uart").exists():
             time.sleep(0.02)
         uart, p = (self.d / "uart").read_text().split()
         self.phone, self.beat, self.text, self.pos = int(p), True, "", 0
-        self.e = subprocess.Popen([EXE, "--bt", "--uart", uart, "--phone", p, "--sock", str(self.d / "s")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.e = subprocess.Popen([EXE, "--bt", "--uart", uart, "--phone", p, "--sock", str(self.d / "s")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env=dict(os.environ, **({"G80_BT_PHONES": "1"} if phones else {})))
+        self.phones = phones
         os.set_blocking(self.e.stdout.fileno(), False)
         ALL.append(self)
         threading.Thread(target=self.hb, daemon=True).start()
@@ -96,7 +98,7 @@ class Bench:
         assert self.e.wait(5) == code
         s = self.d / "stolen"
         assert "!!" not in self.log(), "another device's link was touched"
-        assert PHONE not in self.text and "Some" not in self.text and "+1555" not in self.text, "something about the phone got out"
+        assert self.phones or PHONE not in self.text and "Some" not in self.text and "+1555" not in self.text, "something about the phone got out"
         assert "&PAIRQ" not in self.text, "a PIN is in the log"
         assert "&SPRX" not in (s.read_text(errors="replace") if s.exists() else ""), "the phone app read our data"
 
@@ -232,7 +234,30 @@ def long_link():                                # quiet for longer than any time
     b.close()
 
 
-CASES = [silence, long_link, normal, refused, pins, odd_devices, calls, lost, dead, in_the_middle]
+def phone_app():                                # app.json "bluetooth": "phone"
+    b = Bench(phones=True)                      # an iPhone: known, but it has no serial port
+    b.ask("paired", "ok 1")
+    assert re.search(rf'^device {PHONE} 7A020C Some "Phone$', b.text, re.M)
+    b.ask(f"serial {PHONE}", "none")
+    b.ask(f"connect {PHONE}", "refused .*")
+    b.ask(f"forget {PHONE}", "unknown")         # never, whatever the app is allowed
+    b.ask("search 20", "ok")
+    b.ask(f"pair {PHONE} auto", "unknown")
+    assert "0011223344AA" not in b.text, "a phone nearby is in the list"
+    assert "DPA" not in b.log() and "PAIRQ" not in b.log()
+    b.say("quit")
+    b.wait("^gone off$")
+    assert b.awake(0.3)
+    b = Bench("phoneapp", phones=True)
+    b.ask(f"serial {PHONE}", "ok")
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(b.ask(f"connect {PHONE}", "ok (.*)")[1])
+    echo(s, bytes(range(256)) * 8)
+    b.close()
+    assert "AT&BSCQ=P0,1,32" in b.log()         # the serial link only: the phone stays connected otherwise
+
+
+CASES = [silence, long_link, phone_app, normal, refused, pins, odd_devices, calls, lost, dead, in_the_middle]
 
 
 def one(f):

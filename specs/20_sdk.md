@@ -37,7 +37,7 @@ components' build scripts can do `$(apps/sdk/flags.sh host-cflags)` etc.
 | `G80_APP_DIR` | app folder (`<medium>/g80apps/<id>`, spec 70) | the current directory |
 | `G80_AUDIO` | `1`: the launcher shares out the car's sound (launcher 1.11.0, spec 30 §11; an app asks through its service, no SDK call yet) | unset: play without asking |
 | `G80_KEYS` | `1`: SEEK goes to the app that has the music, and a service may ask for buttons of the wheel (launcher 1.13.0, spec 30 §12) | unset: they are the car's |
-| `G80_BT` | `1`: `g80_bt()` works, the app on the screen can use the car's Bluetooth (launcher 1.16.0, spec 30 §13) | unset: `g80_bt_there()` = 0 |
+| `G80_BT` | `1`: `g80_bt()` works, the app on the screen can use the car's Bluetooth (launcher 1.16.0, spec 30 §13); `"bluetooth": "phone"` in `app.json` also allows a serial link to a paired phone (1.17.0) | unset: `g80_bt_there()` = 0 |
 | `G80_DATA_DIR` | the app's data folder `<medium>/Documents/<id>` (created if missing); `g80_save_path` lives here | `<app dir>/save` (dev runs only) |
 | `G80_FONT_DIR` | HDR.ttf / HDB.ttf | `/usr/share/fonts` |
 | `G80_LOG_DIR` | log ring dir (the launcher sets it to `G80_DATA_DIR`: app logs go to the card) | `/usr_data/g80/log` |

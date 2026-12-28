@@ -121,7 +121,8 @@ R14 notes:
 | M3 | `0204` Ask Sys Option | `11 <country> 00…` (9 bytes); `--country usa`, `--model 17` default | Byte 0 = vehicle variant (`17` = owner's 2017 G80 DIS 9.2", discovered Human Excursion 1, 2026-11-16; apps receive `-evv:17`). Byte 1 = country variant → apps get `-cv:1 -l:7` (North America, en_US). UISM saves the reply into `uish.db` every boot | 6609083, model 17 2026-11-16 |
 | M3a | `0204` byte 5 (`g80emu micom --sysopt 000100000002000000`) | `02` | Bytes 2 to 5 are the system variant, most significant byte first; apps get it as `-sv:<n>`. Bit `0x2` = iBox modem fitted (the Bluelink tile on the home screen), bit `0x1` = navigation fitted. Verified for byte 2 (`-sv:33554432`) and byte 5 (`-sv:2`). The value the real car reports is not known; a car with Blue Link must have bit `0x2` | pending (not the default: only with `--sysopt`) |
 | M11 | `0212` Ask Audio Last Mem | the sources asked for with `0110`, newest first, zeros after them (all zeros before the first) | The car's answer starts with the source that is on (22 looks, 3 of them a disc whose last digit differed; g80-app-carplay docs/54). What the bytes after the first mean is not known. A `reply 0212 …` on the control port wins | 2026-12-23 |
-| M4 | other known requests (`0111`, `0210`, `0211`, `0221`, `0223`, `0230`, `0250`, `0615`, `0621`, `095x`) | zero payloads of the table's size | Placeholders. Low | d852650 |
+| M12 | sound settings: `0210` (16 bytes), `0211` (52), set by `0114` (docs/63) | made-up settings of a new car (tones and position in the middle, surround on), kept until the simulator ends (control line `sound <bytes>` sets others); every volume is 10 and the knob does not change it | The real MICOM keeps them without power, and the sound does not change here. Low | pending |
+| M4 | other known requests (`0111`, `0221`, `0223`, `0230`, `0250`, `0615`, `0621`, `095x`) | zero payloads of the table's size | Placeholders. Low | d852650 |
 | M5 | anything else (`--reply-all`, as `g80emu micom` runs it) | 16 zero bytes | Placeholder so callers don't time out. Low | d852650 |
 | M7 | `0164` HW Peripheral Reset (`LgeDBus_ResetHWPeripheral`, the factory updater's reboot) | reply as M5, then after 1 s the VM is reset (QEMU monitor `system_reset`; `g80emu` passes `--mon-port`) | The real MICOM resets the unit (CPU and peripherals). A VM `system_reset` reboots the guest only: the sim, the SD/USB images (with their `snapshot=on` writes) and the web panel stay; how long the real unit takes to come back is not modelled. Medium | pending |
 | M6 | `0293` Ask Language Info | 16 zero bytes (via M5) | Layout unknown; language currently follows the country default | d852650 |
@@ -212,7 +213,7 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 
 - **OEM:** the LGIT module on `/dev/ttyPCH0` (docs/62), used by `AppBtPhone`.
 - **Ours:** a Python script that plays the module and the devices around it: a phone that must not be touched, and a dongle whose serial line is a program.
-  Scenario `unit`: `/dev/ttyPCH0` is a symlink to its pty, and every command it does not know gets `OK`. It must be there within about 30 s of the boot, or
+  Scenarios `phoneapp phone=<program>`: that phone has a serial port and the program is behind it (made up: no Android phone has been seen on a car's module). Scenario `unit`: `/dev/ttyPCH0` is a symlink to its pty, and every command it does not know gets `OK`. It must be there within about 30 s of the boot, or
   the phone app has ended.
 - **Not faithful:** no phone ever connects, so nothing here tests calls or music of the real phone app; the times are made up; the answers
   are the ones the factory code can read, not recorded ones, except `&CLCC`.
@@ -264,3 +265,4 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 | 2026-12-22 | pending | 5.3: `g80emu wait` / `logfix` set the guest's syslogd to nice 0 (a starved syslogd froze the car's apps under load) |
 | 2026-12-22 | pending | R5: `g80-jogd-wait` (inittab `Jw`): runlevel 5 waits for the rotary encoder; the dead jog dial of some boots |
 | 2026-12-28 | pending | 5.13 `emulator/bt_sim.py`: stand-in Bluetooth module on `/dev/ttyPCH0`, for the launcher's Bluetooth (spec 30 §13) |
+| 2026-12-28 | pending | M12: `micom_sim.py` keeps the sound settings (`0114` changes the answer to `0210`); 5.13: a phone with a serial port (`phoneapp`, `phone=`) |

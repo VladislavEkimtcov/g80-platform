@@ -28,7 +28,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.16.0"
+#define L_VERSION      "1.17.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -136,7 +136,7 @@ typedef struct manifest {
     int menu_range[M_MAX_MENU][3];   /* "range": min, max, step of an item that sets a number (step 0 = it does not) */
     char svc_exec[256];              /* app.json "service": {"exec": ...} ("" = no service; spec 30 §10) */
     int svc_seek;                    /* "service": {"keys": ["seek"]}: it takes "audio key ..." (spec 30 §12) */
-    int bluetooth;                   /* app.json "bluetooth": true: it may use the car's Bluetooth (spec 30 §13) */
+    int bluetooth;                   /* app.json "bluetooth": 1 = true: it may use the car's Bluetooth, 2 = "phone": a paired phone's serial port, too (spec 30 §13) */
     int min_free_mb;
     long order;
     char env_k[M_MAX_ENV][64];
