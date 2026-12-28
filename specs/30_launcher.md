@@ -166,13 +166,14 @@ and MENU (forwarded as before).
 
 MENU (from launcher 1.14.0 on its release, §5.6; before, on its press) on an open fullscreen app opens the **app menu**: the app is hidden as for a park (window unmapped,
 `bg`; a non-resident app is SIGSTOPped 100 ms later as for any `bg`), so nothing of it, a video overlay
-included, stays over the menu; the screen is the header (title = the app's name) and a box titled with the
-app's name (`expect-state screen=menu`, `appmenu=1`):
+included, stays over the menu; the screen is the header (title = the app's name) and, from launcher 1.15.0, the SDK's **side menu**
+(spec 20 §7.1) at the right; at the left, where the app was, its icon and "Touch here to go back" (before 1.15.0: a box in the
+middle). `expect-state screen=menu`, `appmenu=1`:
 
 | Item | Does |
 |---|---|
 | Minimize (only `resident` apps; focused) | park (§5.1): the grid shows, the app keeps running, its tile brings it back |
-| Back to <name> (only apps that are not `resident`; focused. Before launcher 1.12.1: every app, above Minimize) | map + `fg` (SIGCONT first): the app as it was. For every app also: BACK, MENU, the header BACK, a tap outside the box |
+| Back to <name> (only apps that are not `resident`; focused. Before launcher 1.12.1: every app, above Minimize) | map + `fg` (SIGCONT first): the app as it was. For every app also: BACK, MENU, tilt left (1.15.0), the header BACK, a tap beside the menu |
 | `menu_item` / `menu_items` labels (only when declared; launcher 1.5.0 / 1.7.0) | `menu <id>` to the app; returns to the app unless `"stay": true` |
 | `close_label`, or "Close <name>" | close (quit → TERM after 2 s → KILL after 4 s), grid |
 
@@ -183,9 +184,10 @@ declares 1-16 items (`{"id", "label", "stay"?, "range"?}`; launchers before 1.9.
 must also show on an older launcher keeps 6 in `menu_items` and puts the rest here (an older one ignores the key). Id as an app id (`[a-z0-9_-]{1,32}`), unique; label 1-30
 characters; optional boolean `"stay": true` keeps the menu open after picking (for toggles). When both
 `"menu_item"` and `"menu_items"` are present, `"menu_items"` wins (allowing `"menu_item"` to remain for older
-launchers). When more than 4 rows are shown, the box scales row height/padding/font so that they fit in the
-627 px below the header; more than 7 rows scroll (launcher 1.9.0): the rows follow the focus, or a finger that moves
-20 px or more (which then picks nothing), and a bar on the right shows where one is. The launcher sends `menu <id>` on fd 3 (a parked or `bg` app gets it too: the line
+launchers). More than 8 rows scroll (launcher 1.9.0; 7 before 1.15.0): the rows follow the focus, or a finger that moves
+20 px or more (which then picks nothing), and a bar on the right shows where one is. A tapped row gets the focus (1.15.0).
+A `"stay": true` item whose label is `<name>: On` or `<name>: Off` is shown as the name and a tick box, any other
+`<name>: <value>` as the name and the value at the right (1.15.0); older launchers show the label as it is. The launcher sends `menu <id>` on fd 3 (a parked or `bg` app gets it too: the line
 is buffered and a SIGSTOPped app reads it after Back's SIGCONT). While the app is open it may update any
 declared item's label live with `menu-label <id> <label>` (1-30 characters, valid line). A bad `menu_item`,
 `menu_items` or `menu_more` is a manifest problem (the app is not listed). Older launchers ignore unknown keys.

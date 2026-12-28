@@ -1130,7 +1130,7 @@ expect-not tap back
 key menu press
 key menu release
 expect-state screen=menu
-tap 640 380
+tap 900 130
 expect-trace appmenu-pick Minimize
 expect-trace park aa menu
 expect-state screen=grid
@@ -1139,6 +1139,8 @@ expect-trace unpark aa tile
 expect-state screen=app
 key menu press
 key menu release
+tap 900 700
+expect-state screen=menu
 tap 640 700
 expect-trace appmenu-back aa tap outside
 expect-state screen=app
@@ -1147,6 +1149,12 @@ key menu release
 down 50 40
 up 50 40
 expect-trace appmenu-back aa back
+expect-state screen=app
+mark
+key menu press
+key menu release
+key left press
+expect-trace appmenu-back aa left
 expect-state screen=app"
 
 # the app's own menu item (app.json "menu_item", launcher 1.5.0): one row before the close item; picking it
@@ -1215,9 +1223,10 @@ key jog press 3
 key push press
 expect-trace appmenu-pick Stop Alpha
 expect-trace close aa menu"
+check_ok fullscreen_menu_items "the tick box follows the label" differ "$W/fullscreen_menu_items/full_menu_items.png" "$W/fullscreen_menu_items/full_menu_items_off.png"
 check_ok fullscreen_menu_items "app got both ride-out clicks" sh -c "test \"\$(grep -c '^menu ride-out\$' '$W/fullscreen_menu_items/app-aa/recv.txt')\" -eq 2"
 
-# a menu longer than the screen scrolls (launcher 1.9.0): 7 rows at a time, by jog and by finger. "menu_more" holds
+# a menu longer than the screen scrolls (launcher 1.9.0): 8 rows at a time, by jog and by finger. "menu_more" holds
 # what launchers before 1.9.0 would refuse in "menu_items" (more than 6)
 six='{"id":"i1","label":"One"},{"id":"i2","label":"Two"},{"id":"i3","label":"Three"},{"id":"i4","label":"Four","stay":true},{"id":"i5","label":"Five"},{"id":"i6","label":"Six"}'
 ROOT="$W/rfull5"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"close_label":"Stop Alpha","menu_items":['"$six"'],"menu_more":[{"id":"i7","label":"Seven","stay":true},{"id":"i8","label":"Eight","stay":true}],"env":{"TAPP_MODE":"park"}'
@@ -1231,43 +1240,45 @@ key menu press
 key menu release
 expect-state menutop=0
 shot scroll_top
-key jog press 6
+key jog press 7
 expect-state menutop=0
 key jog press 1
-expect-state menufocus=7
+expect-state menufocus=8
 expect-state menutop=1
 key jog press 20
 expect-state menufocus=9
-expect-state menutop=3
+expect-state menutop=2
 shot scroll_end
 key jog press -2
 key push press
 expect-trace appmenu-item aa i7
-expect-state menutop=3
+expect-state menutop=2
 expect-state screen=menu
 key jog press -20
 expect-state menutop=0
 expect-state menufocus=0
-down 640 600
-move 640 590
-move 640 380
-expect-state menutop=3
-expect-state menufocus=3
-up 640 380
+down 900 600
+move 900 590
+move 900 380
+expect-state menutop=2
+expect-state menufocus=2
+up 900 380
 expect-state screen=menu
-expect-state menutop=3
+expect-state menutop=2
 shot scroll_drag
-down 640 400
-move 640 700
-up 640 700
+down 900 400
+move 900 700
+up 900 700
 expect-state menutop=0
-expect-state menufocus=3
+expect-state menufocus=2
 expect-state screen=menu
 key jog press 7
-expect-state menutop=3
-tap 640 600
+expect-state menutop=2
+tap 900 600
 expect-trace appmenu-pick Eight
 expect-state screen=menu
+expect-state menufocus=8
+key jog press 1
 key push press
 expect-trace appmenu-pick Stop Alpha
 expect-trace close aa menu"

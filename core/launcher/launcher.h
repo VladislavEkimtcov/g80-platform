@@ -26,7 +26,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.14.0"
+#define L_VERSION      "1.15.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -401,6 +401,8 @@ enum { CONFIRM_OFF = 1, CONFIRM_WIPE, CONFIRM_UNINSTALL };   /* G.confirm; the l
 
 void ui_draw(cairo_t *cr);
 void ui_key(const keyev *k);                 /* a key while no app is open (grid/settings/dialog) */
+int ui_menu_focus(void);                    /* the selected row of the menu on the screen; the first one shown (SCR_MENU) */
+int ui_menu_top(void);
 void ui_pointer(int kind, int x, int y);     /* WEV_DOWN / WEV_MOVE / WEV_UP in launcher coords */
 void ui_set_screen(int scr);
 void ui_toast(const char *text, unsigned ms);
@@ -471,7 +473,6 @@ typedef struct lstate {
     int hold_menu;                   /* setting: hold MENU on the car's own screens, too (spec 30 §5.6) */
     int confirm, confirm_focus;      /* dialog: CONFIRM_*, 0 = none; focus 0 = do it, 1 = Cancel */
     int app_menu, app_menu_focus;    /* app action menu on SCR_GRID */
-    int app_menu_top;                /* first row shown of a menu longer than MENU_VIS (ui.c) */
     char app_menu_id[33];
     int menu_edit;                   /* the adjuster over SCR_MENU: the app's item + 1, 0 = not shown (spec 30 §5.2) */
     int ptr_target, ptr_down;        /* touch target at DOWN (ui.c) */

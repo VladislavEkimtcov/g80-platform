@@ -159,4 +159,34 @@ void g80_toast_paint(cairo_t *cr, double w, double h, const char *utf8, double a
 /* Send "log <text>" to the launcher (no-op without fd 3; headless: also proto.txt). */
 void g80_send_log(g80_app *a, const char *text);
 
+/* ---------------------------------------------------------------- the side menu (g80_side.c, 2026-12-28, spec 20 §7.1)
+ * The menu behind the MENU key: a panel at the right edge, G80_SIDE_W wide, one row per item, the screen dimmed beside it.
+ * y, h: the strip of the screen it takes, from under the title to the bottom. More rows than fit: it scrolls. */
+#define G80_SIDE_W    600
+#define G80_SIDE_X    (G80_APP_W - G80_SIDE_W)
+#define G80_SIDE_ROW  78        /* row height: 8 rows in G80_APP_H */
+#define G80_SIDE_DRAG 20        /* px: a finger that moved this far scrolls and picks nothing */
+#define G80_SIDE_BESIDE (-1)    /* g80_side_hit: beside the menu (= close it) */
+#define G80_SIDE_EMPTY  (-2)    /* on the panel, but on no row */
+typedef enum { G80_SIDE_PLAIN = 0, G80_SIDE_CHECK } g80_side_kind;
+typedef struct g80_side_row {
+    const char *label;
+    const char *value;          /* at the right ("English"), or NULL */
+    g80_side_kind kind;         /* G80_SIDE_CHECK: a box, ticked when on */
+    int on;
+} g80_side_row;
+typedef struct g80_side_style { uint32_t panel, line, accent, sel_top, sel_bottom; } g80_side_style;
+typedef struct g80_side {
+    const g80_side_style *style;        /* NULL = the SDK's blue; set it before g80_side_open, which keeps it */
+    int n, sel, top;                    /* rows, the selected one, the first one shown */
+    int pressed;                        /* the row under the finger, -1 = none */
+    int down, dragged, down_y, down_top;
+} g80_side;
+void g80_side_open(g80_side *s, int n);                         /* n rows, the first one selected */
+void g80_side_move(g80_side *s, double h, int d);               /* the dial: d rows on, it stops at the ends */
+int  g80_side_hit(const g80_side *s, double y, double h, int px, int py);   /* the row there, or G80_SIDE_BESIDE / _EMPTY */
+/* From on_pointer while it is open: pressed look and scrolling. 1 = redraw. In on_tap, s->dragged = pick nothing. */
+int  g80_side_drag(g80_side *s, double y, double h, g80_ptr kind, int px, int py);
+void g80_side_draw(cairo_t *cr, const g80_side *s, const g80_side_row *rows, double y, double h);
+
 #endif

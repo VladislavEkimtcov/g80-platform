@@ -10,6 +10,7 @@ functions only if needed, never change a signature; report additions. `g80_rng.[
 apps/sdk/g80app.c        g80_init, g80_run, the loop, timers, fd-3 protocol, X backend, headless backend
 apps/sdk/g80_draw.c      fonts (FreeType + cairo-ft), text, text_box, buttons, focus ring, background, toast
                          drawing, png load. Usable WITHOUT a g80_app (the launcher uses it with its own loop)
+apps/sdk/g80_side.c      the side menu (§7.1); usable without a g80_app, too
 apps/sdk/g80_keys.c      key name table (g80_key_name / g80_key_from_name)
 apps/sdk/g80_json.c      JSON reader
 apps/sdk/g80_log.c       log ring
@@ -111,6 +112,22 @@ the line number. Protocol lines the app sends (`ready`, `title …`, `back-unhan
   plus two wider strokes at 35 % / 15 % alpha (glow).
 * Toast: panel at the bottom centre (max 900 px wide, 30 px text), fades out over the last 300 ms.
 * `g80_png_load`: `cairo_image_surface_create_from_png` (status checked).
+
+### 7.1 The side menu (g80_side.c, 2026-12-28)
+
+What the MENU key opens, the same in every app (first in Surround; now the launcher's app menu (spec 30 §5.2), Durak, 20 Questions):
+a panel 600 px wide at the right edge, the passenger's side too, over the app's own screen, which stays visible and dimmed beside it.
+
+* `g80_side_open(&s, n)`, then `g80_side_draw(cr, &s, rows, y, h)` last in `on_draw`. `y`, `h` = the strip under the app's title
+  (0, 627 without one). Rows are 78 px high, 8 in 627 px; more of them scroll, with a bar at the right.
+* A row: a label; at the right a value (`Language   English`) or a tick box (`G80_SIDE_CHECK`). Text that is too long gets smaller, then
+  is cut. The space under the last row is free: a game shows its record there.
+* Keys: the dial and up / down = `g80_side_move` (stops at the ends), push = the selected row. **MENU, BACK, LEFT and a tap beside
+  it close it** and do nothing else.
+* Touch: `g80_side_drag` from `on_pointer` (pressed look; a finger that moved 20 px scrolls a long menu), `g80_side_hit` from `on_tap`;
+  with `s.dragged` set, pick nothing. A tapped row becomes the selected one.
+* A toggle keeps the menu open. The first row is one that a push by mistake cannot hurt with (Minimize, Resume).
+* `s.style`: five colours, NULL = the blue of the factory's lists.
 
 ## 8. Log ring (g80_log.c)
 

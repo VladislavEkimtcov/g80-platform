@@ -218,6 +218,51 @@ static void test_text(const char *dir)
     cairo_surface_destroy(s);
 }
 
+static void test_side(const char *dir)
+{
+    const double h = 627;       /* 8 rows */
+    g80_side_row rows[11];
+    g80_side s;
+    char p[600];
+    int i;
+    cairo_surface_t *im = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 720);
+    cairo_t *cr = cairo_create(im);
+    memset(rows, 0, sizeof rows);
+    for (i = 0; i < 11; i++) rows[i].label = "A label that is much longer than its row, whatever the size";
+    rows[1].kind = rows[2].kind = G80_SIDE_CHECK; rows[1].on = 1;
+    rows[3].label = "Language"; rows[3].value = "English";
+    s.style = NULL;
+    g80_side_open(&s, 3);
+    CHECK(s.n == 3 && s.sel == 0 && s.top == 0 && s.pressed == -1);
+    g80_side_move(&s, h, -1); CHECK(s.sel == 0);
+    g80_side_move(&s, h, 9); CHECK(s.sel == 2 && s.top == 0);
+    CHECK(g80_side_hit(&s, 93, h, 1279, 93) == 0 && g80_side_hit(&s, 93, h, 680, 93 + 78) == 1);
+    CHECK(g80_side_hit(&s, 93, h, 679, 100) == G80_SIDE_BESIDE && g80_side_hit(&s, 93, h, 900, 92) == G80_SIDE_BESIDE);
+    CHECK(g80_side_hit(&s, 93, h, 900, 93 + 3 * 78) == G80_SIDE_EMPTY);
+    CHECK(g80_side_drag(&s, 0, h, G80_PTR_DOWN, 900, 10) == 1 && s.pressed == 0);
+    CHECK(g80_side_drag(&s, 0, h, G80_PTR_MOVE, 900, 200) == 1 && s.pressed == 2 && !s.dragged);    /* nothing to scroll */
+    CHECK(g80_side_drag(&s, 0, h, G80_PTR_UP, 900, 200) == 1 && s.pressed == -1);
+    g80_side_open(&s, 11);
+    g80_side_move(&s, h, 8); CHECK(s.sel == 8 && s.top == 1);
+    g80_side_move(&s, h, 9); CHECK(s.sel == 10 && s.top == 3);
+    CHECK(g80_side_hit(&s, 0, h, 900, 5) == 3 && g80_side_hit(&s, 0, h, 900, 625) == G80_SIDE_EMPTY);
+    g80_side_move(&s, h, -8); CHECK(s.sel == 2 && s.top == 2);
+    g80_side_drag(&s, 0, h, G80_PTR_DOWN, 900, 300);
+    g80_side_drag(&s, 0, h, G80_PTR_MOVE, 900, 315); CHECK(!s.dragged && s.top == 2);
+    g80_side_drag(&s, 0, h, G80_PTR_MOVE, 900, 460); CHECK(s.dragged && s.top == 0 && s.sel == 2 && s.pressed == -1);
+    g80_side_drag(&s, 0, h, G80_PTR_MOVE, 900, -400); CHECK(s.top == 3 && s.sel == 3);
+    g80_side_drag(&s, 0, h, G80_PTR_UP, 900, -400); CHECK(s.dragged);                  /* on_tap still sees it */
+    g80_side_drag(&s, 0, h, G80_PTR_DOWN, 900, 10); CHECK(!s.dragged && s.pressed == 3);
+    g80_side_drag(&s, 0, h, G80_PTR_UP, 900, 10);
+    g80_side_open(&s, 11);
+    g80_side_draw(cr, &s, rows, 93, h);
+    CHECK(cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+    snprintf(p, sizeof p, "%s/side.png", dir);
+    CHECK(cairo_surface_write_to_png(im, p) == CAIRO_STATUS_SUCCESS);
+    cairo_destroy(cr);
+    cairo_surface_destroy(im);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: t_unit <scratch dir>\n"); return 2; }
@@ -226,6 +271,7 @@ int main(int argc, char **argv)
     test_log(argv[1]);
     test_file(argv[1]);
     test_text(argv[1]);
+    test_side(argv[1]);
     printf("t_unit: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }
