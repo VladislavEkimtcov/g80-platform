@@ -556,9 +556,10 @@ fi
 echo "T24 the system font cache: made by the unit's own fc-cache at the end of an install, never a reason to fail"
 mkfc() { mkdir -p "$R/usr/bin"; printf '#!/bin/bash\n%s\n' "$1" > "$R/usr/bin/fc-cache"; chmod 755 "$R/usr/bin/fc-cache"; }
 fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"
-mkfc "umask > '$W/fc_ran'"; rm -f "$W/fc_ran"; ( umask 077; run "$R" "$C" G80_TEST_RELAUNCH=1; echo "$CODE" > "$W/fc_code"; echo "$REP" > "$W/fc_rep" )
+mkfc "umask > '$W/fc_ran'; echo \$HOME > '$W/fc_home'"; rm -f "$W/fc_ran"; ( umask 077; run "$R" "$C" G80_TEST_RELAUNCH=1; echo "$CODE" > "$W/fc_code"; echo "$REP" > "$W/fc_rep" )
 CODE=$(cat "$W/fc_code"); REP=$(cat "$W/fc_rep"); code_is installed
 t '[ "$(cat "$W/fc_ran" 2>/dev/null)" = 0022 ] && grep -q "system font cache is up to date" "$REP"' "fc-cache ran, its files readable for the apps (umask 022)" "$(cat "$W/fc_ran" 2>/dev/null; why)"
+t '[ "$(cat "$W/fc_home")" = /nonexistent ]' "and not with our HOME: a cache in ~/.fontconfig would keep it from making the system's" "$(cat "$W/fc_home")"
 fresh_root "$R"; make_card "$C" install "$P/v1" "$P/tree1"; mkfc 'exit 3'
 run "$R" "$C" G80_TEST_RELAUNCH=1; code_is installed
 t 'grep -q "fc-cache ended with 3" "$REP" && disarmed "$R"' "fc-cache fails: a note, the install is complete" "$(why)"

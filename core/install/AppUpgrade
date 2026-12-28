@@ -991,11 +991,13 @@ fi
 # fontconfig 2.8 cannot make its lock (a hard link). Without the cache every start of an app that draws text through
 # fontconfig (GTK, cairo's "Sans") reads all fonts again: 18-29 s in the emulator instead of 0.1 s, and a BACK pressed
 # meanwhile closes the app. The guide's screens make the cache as a side effect (GTK as root); this does not rely on it.
+# HOME: UISM starts us with meego's. A good cache in /home/meego/.fontconfig (one GTK or cairo program run there makes it)
+# is enough for fc-cache: it says "succeeded" and makes no system cache, and an app's home is not that one (emulator, 2026-12-28).
 # Nice to have, never a reason to fail: a time limit, and nothing but a line in the report.
 font_cache() {
     local fc=$R/usr/bin/fc-cache pid n=0 rc
     [ -x "$fc" ] || { note "font cache: no fc-cache on this unit (apps may start slowly)"; return 0; }
-    ( umask 022; exec "$fc" ) >/dev/null 2>&1 </dev/null 9>&- &
+    ( umask 022; HOME=/nonexistent; export HOME; exec "$fc" ) >/dev/null 2>&1 </dev/null 9>&- &
     pid=$!
     while kill -0 $pid 2>/dev/null && [ $n -lt "${G80_TEST_FC_LIMIT:-120}" ]; do nap; n=$((n + 1)); done
     if kill -0 $pid 2>/dev/null; then

@@ -411,7 +411,9 @@ each start reads all fonts again. Measured in the emulator, first text as `meego
 fontconfig 2.8 knows neither `XDG_CACHE_HOME` nor a variable for the cache folder, so an environment variable does not help.
 
 Fix: the installer (v9, system 1.17.1) runs the unit's own `fc-cache` as root. On a unit installed before that:
-`emulator/g80emu exec 'umask 022; fc-cache' 60`, once.
+`emulator/g80emu exec 'umask 022; HOME=/nonexistent fc-cache' 60`, once. The `HOME` matters: with a good cache in `~/.fontconfig`
+(UISM starts the installer with `HOME=/home/meego`, and any GTK program run there leaves one) `fc-cache` says "succeeded" and
+makes no `/var/cache/fontconfig`; the first installer v9 did just that on such a unit (found by the test on 2026-12-28).
 
 Not seen on a car: the install card's own screens are GTK as root, which makes the cache as a side effect. For the same reason
 a snapshot taken after such a run hides the problem; `tests/emulator_e2e.sh` therefore removes the cache first.

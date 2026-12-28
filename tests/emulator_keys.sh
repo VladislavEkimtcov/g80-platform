@@ -42,9 +42,12 @@ seek_row() {   # HOME, the Apps tile, the last tile = Settings, the row above th
     jog 16; key ccp_push; jog 24; jog -1
     "$emu" shot "$repo/build/e2e/keys_settings.png" >/dev/null 2>&1
 }
-"$emu" exec 'python /tmp/keys_e2e_guest.py live' 420 > "$t/live" 2>&1 & p=$!
-done=0
-while kill -0 $p 2>/dev/null; do
+# exec prints only when its command has ended: the guest part runs on its own there, and its file is read again and again
+gx 'rm -f /tmp/live; ( python /tmp/keys_e2e_guest.py live > /tmp/live 2>&1; echo ENDED >> /tmp/live ) </dev/null >/dev/null 2>&1 &'
+done=0; end=$((SECONDS + 420))
+while [ $SECONDS -lt $end ]; do
+    gx 'cat /tmp/live' 10 > "$t/live"
+    grep -aq '^ENDED' "$t/live" && break
     n=$(grep -ac 'TURN o' "$t/live")
     if [ "$n" -gt "$done" ]; then [ "$done" = 0 ] && seek_row; key ccp_push; done=$n; fi
     sleep 0.3
