@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Emulator only (emulator_keys.sh): SEEK and the wheel's other buttons through the real launcher (1.13.0), Xorg and UISM. The
+"""Emulator only (emulator_keys.sh): SEEK and the wheel's other buttons through the real launcher (1.13.0), Xorg and UISM, with the
+setting "SEEK controls app music" (1.18.0; off by default) off and on. The
 button device is a uinput stand-in with the car's ids, the app a test service (say.py) that says what is asked here.
 Guest root, Python 2.6; the launcher and its helper run as meego.
 
-    keys_e2e_guest.py            the checks
+    keys_e2e_guest.py            the checks (they restart the launcher for the setting, and leave it as they found it)
+    keys_e2e_guest.py live       the switch pressed in Settings while music plays: emulator_keys.sh presses it at each "TURN" line
+    keys_e2e_guest.py set on|off     only the setting, for other tests: written as Settings does, and the launcher restarted
     keys_e2e_guest.py press CODE [CODE ...]     only the device: once the launcher holds it, these keys, 1.5 s apart
                                  (SHOW=<command>: its output before the first key and after each)"""
 import fcntl
@@ -105,10 +108,163 @@ def until(f, secs):
     return bool(f())
 
 
+STATE, KILLED = '/usr_data/g80/state/launcher.json', [0]
+
+
+def boss():
+    p = subprocess.Popen(['pidof', 'g80launcher'], stdout=subprocess.PIPE).communicate()[0].split()
+    return [int(x) for x in p if '--keys' not in open('/proc/%s/cmdline' % x).read()]
+
+
+def kill():
+    """Never three in 60 s: the shell would take the launcher for broken and leave it off until the next boot."""
+    time.sleep(max(0, KILLED[0] + 62 - time.time()))
+    subprocess.call(['pkill', '-9', '-x', 'g80launcher'])
+    KILLED[0] = time.time()
+
+
+def setting(text, apps=('keysapp',)):
+    """As the switches in Settings write it (text: the file): the launcher reads it at its start (the shell starts it again)."""
+    old = boss()
+    kill()
+    f = open(STATE, 'w')
+    f.write(text + '\n')
+    f.close()
+    subprocess.call(['chown', '--reference=' + os.path.dirname(STATE), STATE])
+    pids = ['/rw_data/tmp/%s/pid.txt' % a for a in apps]
+    for p in pids:
+        if os.path.exists(p):
+            os.unlink(p)
+    # the shell waits up to 30 s; then the apps' services: a starting one forgets what it was told before
+    return until(lambda: boss() and boss() != old and not [p for p in pids if not os.path.exists(p)], 60)
+
+
+def state():
+    return os.path.exists(STATE) and open(STATE).read() or None
+
+
+def put_back(was):
+    kill()
+    if was is None:
+        os.unlink(STATE)
+    else:
+        open(STATE, 'w').write(was)
+
+
+def seek_setting(on, apps=('keysapp',)):
+    return setting('{"focus": "settings", "hold_menu": false, "seek_apps": %s}' % (on and 'true' or 'false'), apps)
+
+
+def nobody_holds():
+    """The button device can be grabbed, so nobody else has it."""
+    fd = os.open('/dev/input/micom/buttons', os.O_RDONLY)
+    try:
+        try:
+            fcntl.ioctl(fd, 0x40044590, 1)                # EVIOCGRAB
+            fcntl.ioctl(fd, 0x40044590, 0)
+            return True
+        except IOError:
+            return False
+    finally:
+        os.close(fd)
+
+
+def tails():
+    return Tail(LOG, r'KEY P\[F\d\]'), Tail(SP + '/recv.txt', r'^(audio|keys) .*'), Tail(LLOG, r'(keys|audio|settings): .*')
+
+
+def switched_off(b):
+    """The setting off, as a new unit has it: nothing of ours between a button and the car."""
+    check(seek_setting(False), 'the launcher runs, the setting is off')
+    time.sleep(4)
+    car, app, llog = tails()
+    say('audio want music driver')
+    check(app.until('audio yes music'), 'the app has the music')
+    time.sleep(6)
+    check(helper() == [] and nobody_holds(), 'no helper runs, nobody holds the buttons')
+    car.new()
+    app.new()
+    b.press(NEXT)
+    got = car.new(1.5)
+    check(got == ['KEY P[F6]'] and app.new() == [], 'SEEK is the car\'s, with the app\'s music on: %r' % got)
+    say('keys on')
+    check(app.until('keys no off'), 'an app that asks for buttons is told to use its own helper')
+    time.sleep(2)
+    check(helper() == [] and nobody_holds(), 'and the device is free for it')
+    say('audio done music end')
+
+
+def live():
+    b = Buttons()
+    time.sleep(4)
+    was = state()
+    check(seek_setting(False), 'the launcher runs, the setting is off')
+    time.sleep(4)
+    b.press(37)                      # HOME: closes the car's "Navigation is unavailable" pop-up, which came with our card
+    time.sleep(2)
+    car, app, llog = tails()
+    say('audio want music driver')
+    check(app.until('audio yes music'), 'the app has the music')
+    say('keys on')
+    check(app.until('keys no off'), 'and is refused the buttons')
+    out('TURN on')
+    check(llog.until('settings: SEEK controls app music on', 60), 'switched on in Settings')
+    check(app.until('keys again'), 'the app may ask again')
+    # not asked with nobody_holds() until then: it takes the device for a moment, and the launcher would find it in use
+    check(llog.until('keys: ready', 12) and not nobody_holds(), 'the launcher holds the buttons')
+    time.sleep(1)
+    car.new()
+    app.new()
+    b.press(NEXT)
+    got = app.new(1.0)
+    check(got == ['audio key next 1', 'audio key next 0'] and car.new() == [], 'SEEK is the app\'s: %r' % got)
+    say('keys on')
+    check(app.until('keys ready'), 'the voice button is to be had, too')
+    say('keys voice 1')
+    out('TURN off')
+    check(llog.until('settings: SEEK controls app music off', 60), 'switched off in Settings')
+    check(app.until('keys no off'), 'the app is told')
+    check(helper() == [] and nobody_holds(), 'and the device was free by then')
+    car.new(0.5)
+    app.new()
+    for key, name in ((NEXT, 'F6'), (VOICE, 'F1'), (MUTE, 'F5')):
+        b.press(key)
+        got = car.new(1.5)
+        check(got == ['KEY P[%s]' % name], 'the car\'s again: %r' % got)
+    b.press(MUTE)
+    check(app.new() == [], 'the app hears nothing of them')
+    out('TURN on')
+    check(llog.until('settings: SEEK controls app music on', 60) and llog.until('keys: ready', 12), 'on once more')
+    time.sleep(1)
+    car.new()
+    app.new()
+    b.key(NEXT, 1)
+    check(app.until('audio key next 1', 2), 'SEEK is held down')
+    out('TURN off')
+    check(llog.until('settings: SEEK controls app music off', 60), 'and switched off under it')
+    time.sleep(0.5)
+    b.key(NEXT, 0)
+    check(app.until('audio key next 0', 5), 'its release still comes to the app')
+    check(until(lambda: helper() == [], 6) and nobody_holds(), 'then the helper is gone')
+    got = car.new(0.5)
+    check(got == [], 'the car saw nothing of that press: %r' % got)
+    b.press(NEXT)
+    got = car.new(1.5)
+    check(got == ['KEY P[F6]'], 'the next one is the car\'s: %r' % got)
+    say('audio done music end')
+    put_back(was)
+    out('RESULT %d passed, %d failed' % tuple(RES))
+    return 1 if RES[1] else 0
+
+
 def main():
     b = Buttons()
     time.sleep(4)
-    car, app, llog = Tail(LOG, r'KEY P\[F\d\]'), Tail(SP + '/recv.txt', r'^(audio|keys) .*'), Tail(LLOG, r'(keys|audio): .*')
+    was = state()
+    switched_off(b)
+    check(seek_setting(True), 'the setting is on')
+    time.sleep(4)
+    car, app, llog = tails()
     check(helper() == [], 'no app plays: no helper runs')
     b.press(NEXT)
     check(car.new(1.5) == ['KEY P[F6]'] and app.new() == [], 'SEEK is the car\'s, untouched')
@@ -188,7 +344,7 @@ def main():
 
     say('audio want music driver')
     llog.until('keys: ready', 10)
-    subprocess.call(['pkill', '-9', '-x', 'g80launcher'])
+    kill()
     check(until(lambda: helper() == [], 5) or len(helper()) < 2, 'the launcher is killed: its helper ends, too')
     time.sleep(1.0)
     car.new()
@@ -196,6 +352,7 @@ def main():
     got = car.new(1.0)
     check(got == ['KEY P[F5]'], 'and the buttons are the car\'s: %r' % got)
     b.press(MUTE)
+    put_back(was)
     out('RESULT %d passed, %d failed' % tuple(RES))
     return 1 if RES[1] else 0
 
@@ -220,5 +377,10 @@ def press(codes, show):
 if __name__ == '__main__':
     if sys.argv[1:2] == ['press']:
         press([int(x) for x in sys.argv[2:] if x.isdigit()], os.environ.get('SHOW'))
+    elif sys.argv[1:2] == ['set'] and sys.argv[2:] in (['on'], ['off']):
+        check(seek_setting(sys.argv[2] == 'on', ()), 'the setting is ' + sys.argv[2])
+        sys.exit(RES[1])
+    elif sys.argv[1:] == ['live']:
+        sys.exit(live())
     else:
         sys.exit(main())

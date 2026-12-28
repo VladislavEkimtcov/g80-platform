@@ -3,7 +3,6 @@
 shell, Xorg and UISM. Two test apps, swa and swb (fullscreen, each opened by its own service); the button device is
 keys_e2e_guest.py's. Guest root, Python 2.6. Leaves the setting as it found it."""
 import os
-import subprocess
 import sys
 import time
 
@@ -11,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keys_e2e_guest as K
 
 check, until, out = K.check, K.until, K.out
-SLOG, STATE = '/usr_data/g80/log/shell.log', '/usr_data/g80/state/launcher.json'
+SLOG = '/usr_data/g80/log/shell.log'
 MENU, BACK, HOME, RADIO, PUSH, LONG = 38, 36, 37, 31, 82, 76
 
 
@@ -31,35 +30,8 @@ def hold(b, secs):
     b.key(MENU, 0)
 
 
-def boss():
-    p = subprocess.Popen(['pidof', 'g80launcher'], stdout=subprocess.PIPE).communicate()[0].split()
-    return [int(x) for x in p if '--keys' not in open('/proc/%s/cmdline' % x).read()]
-
-
-KILLED = [0]
-
-
-def kill():
-    """Never three in 60 s: the shell would take the launcher for broken and leave it off until the next boot."""
-    time.sleep(max(0, KILLED[0] + 62 - time.time()))
-    subprocess.call(['pkill', '-9', '-x', 'g80launcher'])
-    KILLED[0] = time.time()
-
-
 def setting(on):
-    """As the switch in Settings writes it: the launcher reads it at its start (the shell starts it again)."""
-    old = boss()
-    kill()
-    f = open(STATE, 'w')
-    f.write('{"focus": "swa", "hold_menu": %s}\n' % (on and 'true' or 'false'))
-    f.close()
-    subprocess.call(['chown', '--reference=' + os.path.dirname(STATE), STATE])
-    pids = ['/rw_data/tmp/%s/pid.txt' % a for a in ('swa', 'swb')]
-    for p in pids:
-        if os.path.exists(p):
-            os.unlink(p)
-    # the shell waits up to 30 s; then the apps' services: a starting one forgets what it was told before
-    return until(lambda: boss() and boss() != old and not [p for p in pids if not os.path.exists(p)], 60)
+    return K.setting('{"focus": "swa", "hold_menu": %s}' % (on and 'true' or 'false'), ('swa', 'swb'))
 
 
 def two_apps(log):
@@ -76,7 +48,7 @@ def two_apps(log):
 def main():
     b = K.Buttons()
     time.sleep(4)
-    was = os.path.exists(STATE) and open(STATE).read() or None
+    was = K.state()
     log = K.Tail(K.LLOG, r'(switcher|menu sw.|open sw.|keys|park|unpark|close sw.).*')
     front = K.Tail(SLOG, r'(FG response sent|BG request)')
     car = K.Tail(K.LOG, r'KEY P\[\w+\]')
@@ -165,11 +137,7 @@ def main():
     check('switcher: swb' in got and front.new()[-1:] == ['FG response sent'], 'from the car\'s screen a push goes back to the last app: %r' % got)
 
     # as it was
-    kill()
-    if was is None:
-        os.unlink(STATE)
-    else:
-        open(STATE, 'w').write(was)
+    K.put_back(was)
     out('RESULT %d passed, %d failed' % tuple(K.RES))
     return 1 if K.RES[1] else 0
 

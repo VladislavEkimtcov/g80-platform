@@ -28,7 +28,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.17.1"
+#define L_VERSION      "1.18.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -389,6 +389,8 @@ int  keys_line(int slot, const char *rest);
 int  keys_shell(const keyev *k);
 /* The service ended or closed its line. */
 void keys_gone(int slot);
+/* One of the two settings that decide about the helper (G.seek_apps, G.hold_menu) was changed. */
+void keys_setting(void);
 /* 1 if the pid was the helper's. */
 int  keys_reaped(pid_t pid, int status);
 uint64_t keys_timers(uint64_t now);
@@ -490,6 +492,7 @@ typedef struct lstate {
     int screen, focus;               /* focus = tile index on the grid */
     int set_focus, set_scroll;
     int hold_menu;                   /* setting: hold MENU on the car's own screens, too (spec 30 §5.6) */
+    int seek_apps;                   /* setting: SEEK and `keys on` go through our button helper (spec 30 §12); off by default */
     int confirm, confirm_focus;      /* dialog: CONFIRM_*, 0 = none; focus 0 = do it, 1 = Cancel */
     int app_menu, app_menu_focus;    /* app action menu on SCR_GRID */
     char app_menu_id[33];

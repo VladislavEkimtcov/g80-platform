@@ -492,11 +492,11 @@ run_case turn_off_touch 0 "tap 470 230
 expect-state screen=settings
 tap 640 151
 expect-state confirm=0
-tap 640 551
+tap 640 651
 expect-state confirm=1
 tap 800 548
 expect-state confirm=0
-tap 640 551
+tap 640 651
 tap 460 548
 expect-sent off
 check test -s $ROOT/disabled"
@@ -2680,6 +2680,13 @@ fi
 
 # ------------------------------------------------------------------ SEEK and the wheel's other buttons (spec 30 §12, launcher 1.13.0)
 # aa and bb play and take SEEK, cc plays and does not, dd wants the voice button; "say.sh KEYS <line>" = the button helper
+# The setting "SEEK controls app music" (launcher 1.18.0) is off by default: seekmode turns it on (and hold_menu) for a case
+seekmode() { mkdir -p "$ROOT/state"; printf '{"focus": "aa", "hold_menu": %s, "seek_apps": %s}\n' "${2:-false}" "$1" > "$ROOT/state/launcher.json"; }
+# the row in Settings, from the grid: down to the last one, and up again
+SEEKROW="key jog press 100
+key push press
+key jog press 100
+key jog press -1"
 if command -v python3 >/dev/null; then
 check_ok keys_buttons "what each button does (--keys --sim)" python3 "$L/testapps/test_keydev.py" "$B/g80launcher"
 ROOT="$W/rkeys"; mksay aa Alpha 1; mksay bb Bravo 2; mksay cc Charlie 3; mksay dd Delta 4
@@ -2687,7 +2694,9 @@ for i in aa bb; do
     sed 's|"exec":"bin/svc"|"exec":"bin/svc","keys":["later","seek"]|' "$ROOT/sd/g80apps/$i/app.json" > "$W/aj"; mv "$W/aj" "$ROOT/sd/g80apps/$i/app.json"
 done
 export G80_KEYS_CMD="exec python3 $L/testapps/tkeys.py"
-run_case keys_seek 0 "wait 1000
+seekmode true
+run_case keys_seek 0 "expect-state seekapps=1
+wait 1000
 await trace svc-spawn dd
 expect-state keys=off:-
 check $SAY aa 'audio want music driver'
@@ -2829,6 +2838,220 @@ mark
 wait 60000
 expect-not keys-spawn"
 unset KEYS_MODE
+
+# off, which is the default: no helper, whatever the apps do; an app that asks is told so, at once
+OFF="expect-state seekapps=0
+wait 1000
+await trace svc-spawn dd
+check $SAY aa 'audio want music driver'
+await trace V> aa audio yes music
+wait 10000
+key seek+ press
+key seek+ release
+key seek- press
+key seek- release
+check $SAY dd 'keys on 400'
+await trace V> dd keys no off
+check $SAY dd 'keys voice 1'
+await trace V< dd keys voice 1
+check $SAY dd 'keys on'
+await trace V< dd keys on
+await trace V> dd keys no off
+wait 60000
+expect-state keys=off:-"
+rm -rf "$ROOT/state"; run_case keys_off_default 0 "$OFF"
+check_ok keys_off_default "no helper, no SEEK for the app" sh -c '! grep -qE "keys-spawn|audio key|keys ready" "$1"' _ "$W/keys_off_default/trace.txt"
+n=0
+for t in '{"focus": "aa", "seek_apps": tr' '{"focus": "aa", "seek_apps": "true"}' '{"focus": "aa", "seek_apps": 1}' '{"focus": "aa", "hold_menu": false}' ''; do
+    n=$((n + 1)); mkdir -p "$ROOT/state"; printf '%s' "$t" > "$ROOT/state/launcher.json"
+    run_case keys_off_bad_state$n 0 "$OFF"
+    check_ok keys_off_bad_state$n "no helper" sh -c '! grep -q keys-spawn "$1"' _ "$W/keys_off_bad_state$n/trace.txt"
+done
+# with no app that has the music SEEK is the open app's, as before 1.13.0; and with music, too, while the setting is off
+seekmode false; run_case keys_off_open_app 0 "wait 1000
+await trace svc-spawn dd
+key push press
+await ready
+check $SAY bb 'audio want music driver'
+await trace V> bb audio yes music
+key seek+ press
+expect-trace A> aa key seek+ press
+expect-not V> bb audio key"
+
+# the switch in Settings: kept, and off looks different from on
+rm -rf "$ROOT/state"; run_case keys_setting 0 "$SEEKROW
+shot off
+key push press
+expect-state seekapps=1
+expect-state holdmenu=0
+expect-state confirm=0
+shot on
+wait 60000
+expect-not keys-spawn"
+check_ok keys_setting "on looks different from off" differ "$W/keys_setting/off.png" "$W/keys_setting/on.png"
+check_ok keys_setting "kept" grep -q '"hold_menu": false, "seek_apps": true' "$ROOT/state/launcher.json"
+run_case keys_setting_kept 0 "expect-state seekapps=1
+$SEEKROW
+key push press
+expect-state seekapps=0"
+check_ok keys_setting_kept "off kept" grep -q '"seek_apps": false' "$ROOT/state/launcher.json"
+
+# live, while music plays and an app has the voice button. Off: "keys no" only when the helper is gone and the device free
+export KEYS_MODE=held
+seekmode true; run_case keys_live_off 0 "$SEEKROW
+wait 1000
+await trace svc-spawn dd
+check $SAY aa 'audio want music driver'
+await trace K> media 1
+check $SAY dd 'keys on'
+await trace V> dd keys ready
+check $SAY dd 'keys voice 1'
+await trace K> voice 1
+mark
+key push press
+expect-state seekapps=0
+wait 1
+expect-trace K> media 0
+expect-trace K> quit
+wait 1000
+expect-not V> dd keys no
+expect-state keys=ending:dd
+check $SAY KEYS 'EXIT 0'
+await trace keys-end
+await trace V> dd keys no off
+expect-state keys=off:-
+mark
+key seek+ press
+wait 60000
+expect-not audio key
+expect-not keys-spawn
+expect-state music=aa:on"
+unset KEYS_MODE
+# On: the helper starts at once, and the app that was refused hears that it may ask again
+seekmode false; run_case keys_live_on 0 "$SEEKROW
+wait 1000
+await trace svc-spawn dd
+check $SAY aa 'audio want music driver'
+await trace V> aa audio yes music
+check $SAY dd 'keys on'
+await trace V> dd keys no off
+mark
+key push press
+expect-state seekapps=1
+await trace keys-spawn
+await trace K> media 1
+expect-not V> aa keys again
+check $SAY KEYS 'next 1'
+await trace V> aa audio key next 1
+check $SAY KEYS 'next 0'
+await trace V> aa audio key next 0
+check $SAY dd 'keys on'
+await trace V> dd keys ready
+expect-state keys=ready:dd"
+check_ok keys_live_on "told once to ask again" sh -c '[ "$(grep -c "V> dd keys again" "$1")" = 1 ]' _ "$W/keys_live_on/trace.txt"
+# off and on again before the helper is gone: nobody is refused
+export KEYS_MODE=held
+seekmode true; run_case keys_live_twice 0 "$SEEKROW
+wait 1000
+await trace svc-spawn dd
+check $SAY dd 'keys on'
+await trace V> dd keys ready
+mark
+key push press
+wait 1
+expect-trace K> quit
+key push press
+wait 1
+check $SAY KEYS 'EXIT 0'
+await trace keys-end
+await trace keys-spawn
+await trace V> dd keys ready
+expect-state keys=ready:dd"
+check_ok keys_live_twice "never refused" sh -c '! grep -q "keys no" "$1"' _ "$W/keys_live_twice/trace.txt"
+unset KEYS_MODE
+# buttons held down when the helper ends: their releases come, before the "no"
+seekmode true; run_case keys_live_held 0 "$SEEKROW
+wait 1000
+await trace svc-spawn dd
+check $SAY aa 'audio want music driver'
+await trace K> media 1
+check $SAY dd 'keys on'
+await trace V> dd keys ready
+check $SAY KEYS 'next 1'
+await trace V> aa audio key next 1
+check $SAY KEYS hold
+await trace V> dd keys hold
+check $SAY KEYS 'call 1'
+await trace V> dd keys call 1
+check $SAY KEYS 'end 1'
+await trace V> dd keys end 1
+check $SAY KEYS 'end 0'
+await trace V> dd keys end 0
+mark
+key push press
+await trace V> aa audio key next 0
+await trace V> dd keys up
+await trace V> dd keys call 0
+await trace keys-end
+await trace V> dd keys no off"
+check_ok keys_live_held "one release for each press" sh -c '[ "$(grep -v " # " "$1" | grep -c "V> dd keys end 0")" = 1 ] && [ "$(grep -v " # " "$1" | grep -c "V> dd keys up")" = 1 ]' _ "$W/keys_live_held/trace.txt"
+
+# "Hold Menu" on, SEEK off: the one helper serves MENU and the app's buttons, and SEEK is the car's
+seekmode false true; run_case keys_menu_only 0 "$SEEKROW
+await trace K> menu 1
+wait 1000
+await trace svc-spawn dd
+check $SAY aa 'audio want music driver'
+await trace V> aa audio yes music
+check $SAY dd 'keys on'
+await trace V> dd keys ready
+check $SAY dd 'keys voice 1'
+await trace K> voice 1
+check $SAY dd 'keys call 1'
+await trace K> call 1
+check $SAY KEYS hold
+await trace V> dd keys hold
+check $SAY KEYS up
+await trace V> dd keys up
+key seek+ press
+expect-state keys=ready:dd
+mark
+key push press
+expect-state seekapps=1
+await trace K> media 1
+expect-not keys-spawn
+expect-not keys again
+mark
+key push press
+expect-state seekapps=0
+await trace K> media 0
+wait 60000
+expect-not K> quit
+expect-not keys no
+expect-state keys=ready:dd
+mark
+key jog press -1
+key push press
+expect-state holdmenu=0
+wait 1
+expect-trace K> menu 0
+expect-trace K> quit
+await trace keys-end
+await trace V> dd keys no off
+expect-state keys=off:-"
+check_ok keys_menu_only "SEEK never came to an app, and the helper heard media 0 first" sh -c \
+    '! grep -q "audio key" "$1" && [ "$(grep -m1 -o "K> media ." "$1")" = "K> media 0" ]' _ "$W/keys_menu_only/trace.txt"
+# "Hold Menu" switched on while an app uses its own helper: it may ask here again
+seekmode false; run_case keys_menu_on 0 "wait 1000
+await trace svc-spawn dd
+check $SAY dd 'keys on'
+await trace V> dd keys no off
+$SEEKROW
+key jog press -1
+key push press
+expect-state holdmenu=1
+expect-trace V> dd keys again
+await trace K> menu 1"
 unset G80_KEYS_CMD
 fi
 
@@ -3032,7 +3255,7 @@ expect-state keys=off:-
 key jog press 100
 key push press
 key jog press 100
-key jog press -1
+key jog press -2
 shot off
 key push press
 expect-state holdmenu=1

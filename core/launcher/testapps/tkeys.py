@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tkeys.py: stands in for "g80launcher --keys" (G80_KEYS_CMD) in test.sh. Says "ready", then what say.sh KEYS tells it;
-recv.txt: every line received. KEYS_MODE=busy: the button device is taken. "EXIT n" ends it."""
+recv.txt: every line received. KEYS_MODE=busy: the button device is taken; held: a button is down, "quit" waits for "EXIT 0". "EXIT n" ends it."""
 import os, select, sys, time
 d = os.environ['G80_HEADLESS'] + '/svc-KEYS'
 os.makedirs(d, exist_ok=True)
@@ -20,7 +20,7 @@ while True:
         rest = lines.pop()
         with open(d + '/recv.txt', 'ab') as f:
             f.write(b''.join(x + b'\n' for x in lines))
-        if b'quit' in lines:
+        if b'quit' in lines and os.environ.get('KEYS_MODE') != 'held':
             sys.exit(0)
     p = '%s/c%d' % (d, n)
     if os.path.exists(p):

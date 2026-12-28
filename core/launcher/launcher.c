@@ -104,7 +104,8 @@ static void settings_text(char *out, size_t n, const char *focus)
 {
     char q[80] = "";
     g80j_quote(q, sizeof q, focus);
-    snprintf(out, n, "{\"focus\": %s, \"hold_menu\": %s}\n", q, G.hold_menu ? "true" : "false");
+    snprintf(out, n, "{\"focus\": %s, \"hold_menu\": %s, \"seek_apps\": %s}\n", q, G.hold_menu ? "true" : "false",
+             G.seek_apps ? "true" : "false");
 }
 
 void settings_save(void)
@@ -135,6 +136,7 @@ static void settings_load(char *id, size_t n)
     s = g80j_gets(j, "focus", "");
     if (s && strlen(s) < n && strlen(s) <= 32 && line_valid(s)) snprintf(id, n, "%s", s);
     G.hold_menu = g80j_getb(j, "hold_menu", 0);
+    G.seek_apps = g80j_getb(j, "seek_apps", 0);
     settings_text(saved, sizeof saved, id);
     g80j_free(j);
     free(text);
@@ -558,6 +560,7 @@ static void state_value(const char *k, char *out, size_t n)
     else if (!strcmp(k, "focus")) snprintf(out, n, "%s", ui_focused_id());
     else if (!strcmp(k, "switch")) snprintf(out, n, "%s", switch_selected());
     else if (!strcmp(k, "holdmenu")) snprintf(out, n, "%d", G.hold_menu);
+    else if (!strcmp(k, "seekapps")) snprintf(out, n, "%d", G.seek_apps);
     else if (!strcmp(k, "page")) snprintf(out, n, "%d", G.focus / 8);
     else if (!strcmp(k, "open")) snprintf(out, n, "%s", G.app.active ? G.app.m.id : "none");
     else if (!strcmp(k, "ready")) snprintf(out, n, "%d", G.app.active && G.app.ready);

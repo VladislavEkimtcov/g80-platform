@@ -8,7 +8,12 @@
  * CALL and END during the phone's call) asks here too ("keys ...", one app at a time). keydev.c does the holding, in a
  * process of its own that runs only while there is a use for it: with the car's own source on and no such app, nothing
  * of ours stands between a button and the car. The setting "Hold Menu for app switch" (spec 30 §5.6; off unless the driver
- * turns it on) is such a use, and an all-time one. */
+ * turns it on) is such a use, and an all-time one.
+ *
+ * The setting "SEEK controls app music" (launcher 1.18.0; off unless the driver turns it on) stands before all this until it has
+ * been proven in a car. Off: SEEK is the car's, and no helper runs for an app: "keys on" is answered "keys no off" and the app
+ * uses a helper of its own. Only one process can hold the device, so while "Hold Menu" has ours running anyway, it serves the apps'
+ * buttons, too, but never SEEK. */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -41,7 +46,14 @@ static struct {
     int hold_ms;
     int want[F_N], told[F_N];         /* told: -1 = not yet */
     int seek_to[2];                   /* who got the press of next / prev and gets its release; -1 */
+    int down[3];                      /* the owner was told of this press (DOWN[]) and gets its release */
+    int refused[L_MAX_SVC];           /* was told "keys no off" */
 } K = { .ch = { .fd = -1 }, .owner = -1, .seek_to = { -1, -1 } };
+
+static const struct { const char *press, *release; } DOWN[3] = { { "hold", "up" }, { "call 1", "call 0" }, { "end 1", "end 0" } };
+
+/* May our helper run at all? */
+static int allowed(void) { return G.seek_apps || G.hold_menu; }
 
 static const char *name(int slot) { return slot < 0 ? "-" : svc_id(slot); }
 
@@ -62,7 +74,7 @@ int keys_shell(const keyev *k)
     int prev = k->key == G80_KEY_SEEK_PREV;
     if (!prev && k->key != G80_KEY_SEEK_NEXT) return 0;
     if (k->status == G80_PRESS) {
-        if (audio_seek() < 0) return 0;
+        if (!G.seek_apps || audio_seek() < 0) return 0;
         seek(prev, 1);
         return 1;
     }
@@ -75,6 +87,41 @@ static void lose_owner(void)
 {
     K.owner = -1;
     memset(K.want, 0, sizeof K.want);
+    memset(K.down, 0, sizeof K.down);
+}
+
+/* The helper is gone, maybe with a button down: whoever got the press gets its release. */
+static void let_up(void)
+{
+    char b[32];
+    int i;
+    for (i = 0; i < 2; i++) seek(i, 0);
+    for (i = 0; i < 3; i++) {
+        if (!K.down[i]) continue;
+        K.down[i] = 0;
+        snprintf(b, sizeof b, "keys %s", DOWN[i].release);
+        svc_say(K.owner, b);
+    }
+}
+
+static void refuse(void)
+{
+    g80_log("keys: %s: switched off in Settings, it may use its own helper", name(K.owner));
+    svc_say(K.owner, "keys no off");
+    K.refused[K.owner] = 1;
+    lose_owner();
+}
+
+void keys_setting(void)
+{
+    int i;
+    K.t_start = now_ms();             /* now, not at the end of a wait after a failure */
+    K.fails = 0;
+    if (!allowed()) return;           /* keys_timers does the rest */
+    for (i = 0; i < L_MAX_SVC; i++) {
+        if (K.refused[i]) svc_say(i, "keys again");
+        K.refused[i] = 0;
+    }
 }
 
 static void on_line(void *ud, const char *line)
@@ -83,6 +130,7 @@ static void on_line(void *ud, const char *line)
     (void)ud;
     trace("K< %s", line);
     if (!strcmp(line, "ready")) {
+        if (K.quitting) return;       /* it was told to quit while it was starting */
         K.ready = 1;
         K.fails = K.busy = 0;
         g80_log("keys: ready");
@@ -95,6 +143,11 @@ static void on_line(void *ud, const char *line)
         return;
     }
     if (K.owner >= 0 && strlen(line) < 16) {
+        int i;
+        for (i = 0; i < 3; i++) {
+            if (!strcmp(line, DOWN[i].press)) K.down[i] = 1;
+            if (!strcmp(line, DOWN[i].release)) K.down[i] = 0;
+        }
         snprintf(b, sizeof b, "keys %s", line);
         svc_say(K.owner, b);
     }
@@ -152,7 +205,7 @@ static void tell(uint64_t now)
     char b[32];
     int i, beat = now >= K.t_beat;
     if (beat) K.t_beat = now + T_BEAT_MS;
-    K.want[F_MEDIA] = audio_seek() >= 0;
+    K.want[F_MEDIA] = G.seek_apps && audio_seek() >= 0;
     K.want[F_MENU] = G.hold_menu;
     if (K.told[F_MEDIA] < 0 && K.owner >= 0) { snprintf(b, sizeof b, "holdms %d", K.hold_ms); say(b); }
     for (i = 0; i < F_N; i++) {
@@ -172,8 +225,9 @@ uint64_t keys_timers(uint64_t now)
         g80_log("keys: %s is silent: its buttons are the car's", name(K.owner));
         memset(K.want, 0, sizeof K.want);
     }
-    use = !G.quitting && (K.owner >= 0 || audio_seek() >= 0 || G.hold_menu);
+    use = !G.quitting && allowed() && (K.owner >= 0 || audio_seek() >= 0 || G.hold_menu);
     if (K.pid <= 0) {
+        if (K.owner >= 0 && !allowed()) refuse();     /* only now: the device is free for the app's own helper */
         if (!use) return next;
         if (now >= K.t_start) start(now);
         if (K.pid <= 0) return K.t_start;
@@ -184,7 +238,8 @@ uint64_t keys_timers(uint64_t now)
     }
     if (!use && !K.t_idle) K.t_idle = now + T_LINGER_MS;
     if (use) K.t_idle = 0;
-    if (K.t_idle && (now >= K.t_idle || G.quitting)) {
+    if (K.t_idle && (now >= K.t_idle || G.quitting || !allowed())) {
+        if (K.ready && !G.quitting) tell(now);
         say("quit");
         K.quitting = 1;
         K.ready = 0;
@@ -208,7 +263,7 @@ int keys_reaped(pid_t p, int st)
     chan_read(&K.ch, on_line, NULL);  /* its last words say why */
     chan_close(&K.ch);
     K.pid = 0;
-    K.seek_to[0] = K.seek_to[1] = -1;
+    let_up();
     trace("keys-end");
     if (K.quitting) { K.quitting = K.ready = 0; K.t_start = now; return 1; }
     K.ready = 0;
@@ -235,6 +290,7 @@ int keys_line(int s, const char *p)
         if (K.owner >= 0 && K.owner != s) { svc_say(s, "keys no busy"); return 0; }
         if (K.owner < 0) g80_log("keys: %s wants buttons of its own", name(s));
         K.owner = s;
+        K.refused[s] = 0;
         K.t_owner = now;
         K.hold_ms = (int)ms;
         if (K.pid <= 0) K.t_start = now;
@@ -261,6 +317,7 @@ void keys_gone(int s)
 {
     int i;
     if (K.owner == s) lose_owner();
+    K.refused[s] = 0;
     for (i = 0; i < 2; i++) if (K.seek_to[i] == s) K.seek_to[i] = -1;
 }
 

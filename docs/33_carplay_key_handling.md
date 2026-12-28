@@ -73,7 +73,8 @@ push) are measured on the car. The app/system tables are in `x15_keys.py` (`APP_
    home screen under the window; MAP opens navigation. That is intended.
 3. **Tune knob / rear jog are blocked while the picture shows** (same device as the CCP jog).
 4. **SEEK does two things** (phone track change + car action, e.g. radio station if the car is on radio). Solved for the apps: the launcher
-   gives it to who is heard, and to nobody else (launcher 1.13.0, `specs/30_launcher.md` §12).
+   gives it to who is heard, and to nobody else (launcher 1.13.0, `specs/30_launcher.md` §12), once "SEEK controls app music" is on in Settings
+   (off by default since 1.18.0).
 5. **Minimize while the phone shows something time-critical** (a call): audio is not routed through the card
    at all (no live audio), so nothing is lost, but the phone keeps running its CarPlay session.
 6. **Touch while minimized** goes to the car's screen (the pointer grab is released).
