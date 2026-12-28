@@ -138,6 +138,13 @@ static void send_to(hosted *a, const char *line)
 }
 static void app_send(const char *line) { send_to(&G.app, line); }
 
+void host_say(pid_t pid, const char *line)
+{
+    if (pid <= 0) return;
+    if (G.app.active && G.app.pid == pid) send_to(&G.app, line);
+    else if (G.side.active && G.side.pid == pid) send_to(&G.side, line);
+}
+
 static void close_one(hosted *a, const char *why, int kill_now, unsigned term_ms, unsigned kill_ms, int toast_on_crash);
 
 /* ---- the side (spec 30 §5.5). The record moves by copying; nothing keeps a pointer into it, and it never moves
@@ -321,7 +328,7 @@ int host_spawn(const manifest *m)
     snprintf(e_home, sizeof e_home, "HOME=%s", datadir);
     snprintf(e_tmp, sizeof e_tmp, "TMPDIR=%s", datadir);
     envp[ne++] = e_id; envp[ne++] = e_dir; envp[ne++] = e_data; envp[ne++] = e_lang; envp[ne++] = e_log;
-    envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_AUDIO=1"; envp[ne++] = "G80_KEYS=1";      /* spec 30 §11, §12 */
+    envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_AUDIO=1"; envp[ne++] = "G80_KEYS=1"; envp[ne++] = "G80_BT=1";      /* spec 30 §11, §12, §13 */
     if (G.font_dir[0]) { snprintf(e_font, sizeof e_font, "G80_FONT_DIR=%s", G.font_dir); envp[ne++] = e_font; }
     for (i = 0; i < m->nenv; i++) {
         char *kv;
@@ -777,6 +784,8 @@ static void on_app_line(void *ud, const char *line)
     } else if (!strcmp(line, "back-unhandled")) {
         a->back_wait = 0;
         host_close("back-unhandled", 0, 2000, 4000);
+    } else if (!strncmp(line, "bt ", 3)) {
+        bt_line(a, line + 3);
     } else if (!strncmp(line, "notice ", 7)) {   /* only while its owner looks at it or its menu */
         const char *t = line + 7;
         if (G.fg && !a->parked && *t && utf8_len(t) <= 200 && line_valid(t)) popup_notice(a->m.name, t);
@@ -968,7 +977,7 @@ void host_reap(void)
             c->used = 0;
             break;
         }
-        if (i == L_MAX_CLOSING && !svc_reaped(p, st) && !keys_reaped(p, st) && !media_reaped(p, st) && !appop_reaped(p, st))
+        if (i == L_MAX_CLOSING && !svc_reaped(p, st) && !keys_reaped(p, st) && !bt_reaped(p, st) && !media_reaped(p, st) && !appop_reaped(p, st))
             g80_log("reaped unknown pid %d (%s)", (int)p, d);
     }
 }

@@ -178,8 +178,9 @@ def t_no_script():
 
 # ------------------------------------------------------------------ fd 3 protocol
 class App:
-    def __init__(self, name):
+    def __init__(self, name, exe=None, **more):
         d, e = env_for(name)
+        e.update(more)
         self.dir = d
         self.sock, child = socket.socketpair()
         cfd = child.fileno()
@@ -187,7 +188,7 @@ class App:
         def pre():
             os.dup2(cfd, 3)
 
-        self.p = subprocess.Popen([DEMO], env=e, pass_fds=(3,), preexec_fn=pre)
+        self.p = subprocess.Popen([exe or DEMO], env=e, pass_fds=(3,), preexec_fn=pre)
         child.close()
         self.buf = b""
         self.lines = []
@@ -289,7 +290,44 @@ def t_fd3():
     check(os.path.exists(os.path.join(b.dir, "save", "demo.json")), "fd3 eof: on_quit ran")
 
 
-for t in (t_demo_script, t_demo_bg, t_timer_order, t_script_errors, t_no_script, t_fd3):
+def t_bt():
+    exe = os.path.join(os.path.dirname(DEMO), "t_bt")
+    a = App("bt", exe, G80_BT="1")
+    ln, _ = a.expect(lambda s: s.startswith("bt "), 15)
+    check(ln == "bt on", "bt: asks (%r)" % ln)
+    a.send("bt ready")
+    ln, _ = a.expect(lambda s: s.startswith("bt "), 2)
+    check(ln == "bt search 20", "bt: on_bt gets the answer (%r)" % ln)
+    a.send("bt found 00197D0A1B2C 001F00 OBDII")
+    a.send("bt done search ok")
+    ln, _ = a.expect(lambda s: s.startswith("bt "), 2)
+    check(ln == "bt pair 00197D0A1B2C auto", "bt: pair (%r)" % ln)
+    a.send("bt done pair ok")
+    ln, _ = a.expect(lambda s: s.startswith("bt "), 2)
+    path = "/tmp/g80sdk%d" % os.getpid()
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen(1)
+    a.send("bt done connect ok " + path)
+    c, _ = srv.accept()
+    os.unlink(path)
+    got = c.recv(10)
+    c.sendall(got + b"!")
+    ln, _ = a.expect(lambda s: s.startswith("title "), 5)
+    check(ln == "title got ATI", "bt: g80_bt_open (%r)" % ln)
+    a.send("bt gone screen")
+    ln, _ = a.expect(lambda s: s.startswith("title gone"), 2)
+    check(ln == "title gone screen", "bt: words are passed on whole (%r)" % ln)
+    a.send("quit")
+    check(a.wait_exit(3) == 0, "bt: ends")
+    b = App("bt0", exe)
+    ln, _ = b.expect(lambda s: s == "ready", 15)
+    check(ln and not [x for x in b.lines if x.startswith("bt")], "bt: an older launcher is not asked")
+    b.send("quit")
+    b.wait_exit(3)
+
+
+for t in (t_demo_script, t_demo_bg, t_timer_order, t_script_errors, t_no_script, t_fd3, t_bt):
     t()
 print("test_sdk.py: %d checks, %d failures" % (checks, fails))
 sys.exit(1 if fails else 0)

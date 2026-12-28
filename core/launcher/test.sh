@@ -3091,6 +3091,129 @@ unset G80_KEYS_CMD
 fi
 unset MEMINFO
 
+# ------------------------------------------------------------------ the car's Bluetooth (spec 30 §13, launcher 1.16.0)
+# aa may use it, bb does not say so; the real helper on a stand-in module (emulator/bt_sim.py) with a stand-in phone app.
+if command -v python3 >/dev/null; then
+if [ -z "$FILTER" ] || [[ bt_helper == *"$FILTER"* ]]; then check_ok bt_helper "the helper on its own (--bt)" python3 "$L/testapps/test_btdev.py" "$B/g80launcher"; fi
+ROOT="$W/rbt"; mkapp "$ROOT" aa Alpha 1 ',"bluetooth":true'; mkapp "$ROOT" bb Bravo 2
+for i in aa bb; do cp "$L/testapps/tsvc_say.py" "$ROOT/sd/g80apps/$i/bin/tapp"; done
+sed 's|d="svc-|d="app-|' "$W/say.sh" > "$W/asay.sh"; ASAY="sh $W/asay.sh"; OBD=00197D0A1B2C
+# bt_case <name> <script>: with a module of its own; afterwards the phone app must run and no helper be left
+bt_case() {
+    if [ -n "$FILTER" ] && [[ "$1" != *"$FILTER"* ]]; then return; fi
+    local d="$W/$1.mod" u p sim; mkdir -p "$d"
+    python3 "$REPO/emulator/bt_sim.py" "$d" echo & sim=$!
+    for _ in $(seq 100); do [ -f "$d/uart" ] && break; sleep 0.05; done
+    read -r u p < "$d/uart"
+    G80_BT_CMD="exec '$B/g80launcher' --bt --uart $u --phone $p" run_case "$1" 0 "$2"
+    sleep 0.6
+    check_ok "$1" "the phone app runs afterwards" bash -c 'case "$(ps -o state= -p "$1")" in [SRI]*) ! pgrep -f -- "--bt --uart $2 " >/dev/null ;; *) false ;; esac' _ "$p" "$u"
+    check_ok "$1" "it lost nothing it should have, and no other link was touched" bash -c '! grep -q "!!" "$1/log" && ! grep -q SPRX "$1/stolen" 2>/dev/null' _ "$d"
+    kill $sim; wait $sim 2>/dev/null
+}
+bt_case bt_session "key push press
+await trace A> aa parked
+shot before
+check $ASAY aa 'bt on'
+await trace A> aa bt ready
+expect-state bt=ready
+shot paused
+check $ASAY aa 'bt search 20'
+await trace A> aa bt found $OBD 001F00 OBDII
+await trace A> aa bt done search ok
+wait 2000
+expect-trace B> hb
+check $ASAY aa 'bt pair $OBD auto'
+await trace A> aa bt done pair ok
+check $ASAY aa 'bt connect $OBD'
+await trace A> aa bt done connect ok /tmp/g80bt.
+mark
+bg
+expect-trace A> aa bg
+expect-trace B> quit
+await trace A> aa bt gone screen
+await trace bt-end
+expect-state bt=off
+fg
+expect-trace A> aa fg
+check $ASAY aa 'bt paired'
+await trace A> aa bt done paired off
+check $ASAY aa 'bt on'
+await trace A> aa bt ready
+check $ASAY aa 'bt off'
+check $ASAY aa 'bt on'
+await trace A> aa bt gone off
+await trace A> aa bt ready
+check $ASAY aa 'bt dance'
+await trace A< aa bt dance
+expect-not B> dance
+mark
+key back press
+wait 200
+expect-trace B> quit
+await trace bt-end
+expect-state bt=off"
+if [ -z "$FILTER" ] || [[ bt_session == *"$FILTER"* ]]; then
+    check_ok bt_session "the header says that the phone is paused" differ "$W/bt_session/before.png" "$W/bt_session/paused.png"; fi
+bt_case bt_covered "key push press
+await trace A> aa parked
+check $ASAY aa 'bt on'
+await trace A> aa bt ready
+check $ASAY aa 'notice Something to read'
+await trace A> aa bg
+wait 10000
+key push press
+expect-trace A> aa fg
+wait 9000
+expect-not B> quit
+expect-state bt=ready
+check $ASAY aa 'notice Something more'
+await trace A> aa bg
+wait 14000
+expect-not B> quit
+wait 1500
+expect-trace B> quit
+await trace A> aa bt gone screen"
+bt_case bt_app_dies "key push press
+await trace A> aa parked
+check $ASAY aa 'bt on'
+await trace A> aa bt ready
+check $ASAY aa 'EXIT 3'
+await trace B> quit
+await trace bt-end"
+bt_case bt_helper_killed "key push press
+await trace A> aa parked
+check $ASAY aa 'bt on'
+await trace A> aa bt ready
+check pkill -KILL -f -- \"--bt --uart \$(cut -d' ' -f1 $W/bt_helper_killed.mod/uart)\"
+await trace A> aa bt gone error
+await trace bt-end
+expect-state bt=off"
+bt_case bt_launcher_ends "key push press
+await trace A> aa parked
+check $ASAY aa 'bt on'
+await trace A> aa bt ready"
+run_case bt_refused 0 "key jog press 1
+key push press
+await trace A> bb parked
+check $ASAY bb 'bt on'
+await trace A> bb bt no manifest
+check $ASAY bb 'bt search 20'
+await trace A> bb bt done search off
+check $ASAY bb 'bt off'
+await trace A> bb bt gone off
+key back press
+wait 200
+key jog press -1
+key push press
+await trace A> aa parked
+check $ASAY aa 'bt on'
+await trace A> aa bt no device
+expect-state bt=off"
+ROOT="$W/rbt2"; mkapp "$ROOT" aa Alpha 1 ',"bluetooth":"yes"'
+run_case bt_manifest 0 "expect-state apps=0"
+fi
+
 # ------------------------------------------------------------------ the real SDK demo app (if built)
 DEMO="$REPO/build/host/sdk/demo"
 if [ -x "$DEMO" ]; then

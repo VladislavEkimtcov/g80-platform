@@ -359,8 +359,8 @@ static void try_window(void)
  * Returns 1 if anything happened. */
 static int pump(int timeout_ms)
 {
-    struct pollfd p[6 + L_MAX_SVC];
-    int n = 0, i_sig = -1, i_sh = -1, i_x = -1, i_app, n_app, i_svc = -1, n_svc = 0, i_keys, n_keys, r, act = 0;
+    struct pollfd p[7 + L_MAX_SVC];
+    int n = 0, i_sig = -1, i_sh = -1, i_x = -1, i_app, n_app, i_svc = -1, n_svc = 0, i_keys, n_keys, i_bt, n_bt, r, act = 0;
     if (sigpipe_fd[0] >= 0) { p[n].fd = sigpipe_fd[0]; p[n].events = POLLIN; i_sig = n++; }
     if (G.shell.fd >= 0) {
         p[n].fd = G.shell.fd; p[n].events = POLLIN | (chan_pending(&G.shell) ? POLLOUT : 0); i_sh = n++;
@@ -375,6 +375,9 @@ static int pump(int timeout_ms)
     i_keys = n;
     n_keys = keys_pollfds(&p[n]);
     n += n_keys;
+    i_bt = n;
+    n_bt = bt_pollfds(&p[n]);
+    n += n_bt;
     for (r = 0; r < n; r++) p[r].revents = 0;
     /* Xlib may already hold queued events: do not sleep on them */
     if (G.w && i_x >= 0) {
@@ -433,6 +436,7 @@ static int pump(int timeout_ms)
         svc_io(&p[i_svc], n_svc);
     }
     if (n_keys && p[i_keys].revents) { act = 1; keys_io(&p[i_keys]); }
+    if (n_bt && p[i_bt].revents) { act = 1; bt_io(&p[i_bt]); }
     return act;
 }
 
@@ -450,6 +454,8 @@ static uint64_t timers(uint64_t now)
     t = audio_timers(now);
     if (t < next) next = t;
     t = keys_timers(now);
+    if (t < next) next = t;
+    t = bt_timers(now);
     if (t < next) next = t;
     if (!G.quitting) {
         t = appop_timers(now); if (t < next) next = t;
@@ -581,6 +587,7 @@ static void state_value(const char *k, char *out, size_t n)
     else if (!strncmp(k, "svcrw:", 6)) snprintf(out, n, "%d", svc_rw(k + 6));
     else if (!strcmp(k, "music") || !strcmp(k, "voice")) audio_state(k, out, n);
     else if (!strcmp(k, "keys")) keys_state(out, n);
+    else if (!strcmp(k, "bt")) bt_state(out, n);
     else if (!strcmp(k, "toast")) snprintf(out, n, "%s", G.toast[0] && now_ms() < G.toast_until ? G.toast : "");
     else if (!strcmp(k, "idle")) snprintf(out, n, "%d", host_idle());
     else if (!strcmp(k, "pending")) snprintf(out, n, "%d", media_pending());
@@ -767,6 +774,7 @@ int main(int argc, char **argv)
 
     if (argc > 1 && !strcmp(argv[1], "--version")) { printf("g80launcher %s\n", L_VERSION); return 0; }
     if (argc > 1 && !strcmp(argv[1], "--keys")) return keydev_main(argc - 2, argv + 2);
+    if (argc > 1 && !strcmp(argv[1], "--bt")) return btdev_main(argc - 2, argv + 2);
     memset(&G, 0, sizeof G);
     G.parked = -1;
     G.shell.fd = -1;

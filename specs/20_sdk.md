@@ -37,6 +37,7 @@ components' build scripts can do `$(apps/sdk/flags.sh host-cflags)` etc.
 | `G80_APP_DIR` | app folder (`<medium>/g80apps/<id>`, spec 70) | the current directory |
 | `G80_AUDIO` | `1`: the launcher shares out the car's sound (launcher 1.11.0, spec 30 §11; an app asks through its service, no SDK call yet) | unset: play without asking |
 | `G80_KEYS` | `1`: SEEK goes to the app that has the music, and a service may ask for buttons of the wheel (launcher 1.13.0, spec 30 §12) | unset: they are the car's |
+| `G80_BT` | `1`: `g80_bt()` works, the app on the screen can use the car's Bluetooth (launcher 1.16.0, spec 30 §13) | unset: `g80_bt_there()` = 0 |
 | `G80_DATA_DIR` | the app's data folder `<medium>/Documents/<id>` (created if missing); `g80_save_path` lives here | `<app dir>/save` (dev runs only) |
 | `G80_FONT_DIR` | HDR.ttf / HDB.ttf | `/usr/share/fonts` |
 | `G80_LOG_DIR` | log ring dir (the launcher sets it to `G80_DATA_DIR`: app logs go to the card) | `/usr_data/g80/log` |
@@ -76,6 +77,8 @@ Incoming lines: `hello g80app/1 <lang> <w> <h>`, `fg`, `bg`, `key <name> <status
   `back-unhandled`, else send `back-handled` (the launcher waits ≤ 150 ms for one of the two).
 * `bg`: set bg state, call on_bg, stop drawing, suspend timers without `G80_TIMER_BG`. `fg`: resume, on_fg,
   redraw. Start state: foreground (the launcher only starts an app when it opens it).
+* `bt <line>`: `on_bt` with the line, without its `bt `. `g80_bt(a, "search 20")` sends one, `g80_bt_there(a)` says whether this launcher has it, and
+  `g80_bt_open(path)` connects to the socket of `done connect ok <path>` (non-blocking). What the lines mean: spec 30 §13.
 * `quit` or EOF on fd 3: on_quit, then exit(0). A launcher that disappears must not leave the app running.
 * Lines ≤ 4096 bytes; longer ones are dropped (logged). Writes are non-blocking with a 64 KB buffer.
 
@@ -97,6 +100,8 @@ expect-title <text>       fail (exit 3) if the last g80_set_title differs
 Without a script: draw one frame, write `<dir>/initial.png`, run on_quit, exit 0. Script errors exit 2 with
 the line number. Protocol lines the app sends (`ready`, `title …`, `back-unhandled`, …) are appended to
 `<dir>/proto.txt`, so tests can check them. `g80_now_ms()` returns the virtual clock.
+
+With a script and a socket on fd 3, both work: the socket is read between the steps of the script (SDK of 1.16.0; before, fd 3 was ignored then).
 
 ## 7. Drawing helpers (g80_draw.c)
 

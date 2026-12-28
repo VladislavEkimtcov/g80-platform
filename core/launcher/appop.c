@@ -306,7 +306,7 @@ int appop_info_rows(const manifest *m, char out[][L_PROBLEM_LEN + 8], int max)
     struct stat st;
     int n = 0, fd;
 
-    if (max < 9 + LOG_LINES) return 0;
+    if (max < 10 + LOG_LINES) return 0;
     snprintf(out[n++], w, "ID: %s", m->id);
     snprintf(out[n++], w, "App file version: %ld", m->version);
     snprintf(out[n++], w, "On the %s: %s", md && md->usb ? "USB stick" : "SD card", m->dir);
@@ -320,6 +320,7 @@ int appop_info_rows(const manifest *m, char out[][L_PROBLEM_LEN + 8], int max)
     if (mb >= 0) snprintf(out[n++], w, "Memory: needs %d MB, %ld MB free now", m->min_free_mb, mb);
     else snprintf(out[n++], w, "Memory: needs %d MB", m->min_free_mb);
     snprintf(out[n++], w, "Runs in the background: %s", m->resident ? "yes" : "no");
+    if (m->bluetooth) snprintf(out[n++], w, "Uses the car's Bluetooth: the phone pauses meanwhile");
     if (m->svc_exec[0])
         snprintf(out[n++], w, "Service: %s", !strcmp(svc, "run") ? "running" : !strcmp(svc, "wait") ? "starting" : svc);
 

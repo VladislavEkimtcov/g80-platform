@@ -18,6 +18,8 @@ apps/launcher/svc.c          services: start at boot, restart cap, card pull, fd
 apps/launcher/audio.c        which app may use the car's sound (§11)
 apps/launcher/keys.c         SEEK for the app that has the music, the wheel's other buttons for who asks (§12)
 apps/launcher/keydev.c       "g80launcher --keys": the process that holds the car's button device for keys.c (§12)
+apps/launcher/bt.c           the car's Bluetooth for the app on the screen (§13)
+apps/launcher/btdev.c        "g80launcher --bt": the process that has the Bluetooth module for bt.c (§13)
 apps/launcher/switcher.c     hold MENU: switch between the apps used last (§5.6)
 apps/launcher/ui.c           header, grid, settings screen, confirm dialog, toasts (cairo)
 apps/launcher/win.h + win_x11.c + win_headless.c   window/surface backend (X target, image host)
@@ -75,7 +77,8 @@ Rules: `id` must equal the folder name and match `[a-z0-9_-]{1,32}`; `name` 1-40
 no `..`, must be a regular executable file; `icon` optional (relative PNG); `protocol` `g80app/1` or `none`;
 `resident` default false; `fullscreen` default false (§5.2); `close_label` optional, 1-30 characters (§5.2);
 `min_free_mb` default 16, clamp 0-400; `order` default 100; `args` ≤ 16 strings;
-`env` ≤ 16 string pairs (names `[A-Z0-9_]+`, not `G80_*`, `DISPLAY`, `LD_*`); `service` optional (§10).
+`env` ≤ 16 string pairs (names `[A-Z0-9_]+`, not `G80_*`, `DISPLAY`, `LD_*`); `service` optional (§10);
+`bluetooth` default false: the app may ask for the car's Bluetooth (§13).
 Invalid manifest = app skipped +
 a problem line ("<folder>: <reason>"). Rescan on every shell `fg` (cheap: ≤ 64 folders, file ≤ 64 KB).
 
@@ -117,7 +120,7 @@ Open (tap / push on a tile):
 Lines L→A: `hello …`, `fg`, `bg`, `key <name> <status> [n]`, `lang <code>`, `parked <0|1|?>` (launcher 1.8.0: `1` = in P, `0` = not in P, `?` = unknown; sent right after `hello` and on change, and resent on `fg`), `ping <n>`, `quit`, `menu <id>` (§5.2,
 launcher 1.5.0; only to an app whose `app.json` declares that item).
 Lines A→L: `ready`, `back-handled`, `back-unhandled`, `title <text>` (≤ 60 chars), `want-fg`, `log <text>`,
-`pong <n>`, `park` (§5.1, launcher 1.2.0).
+`pong <n>`, `park` (§5.1, launcher 1.2.0). Both ways: `bt …` (§13, launcher 1.16.0).
 
 Keys while an app is open: forward every key line from the shell. BACK: forward `key back press`, then wait
 ≤ 150 ms for `back-handled` / `back-unhandled`; unhandled or no answer → **close** the app. The header BACK
@@ -552,3 +555,58 @@ Key codes (evdev): panel SEEK 16, 17 and voice 59, 76 seen on the car; wheel SEE
 **Log**: `keys: ready`, `keys: carplay wants buttons of its own`, `keys: ended by itself (exit 3): …`. State key: `keys` (`ready:carplay`). Tests: `test.sh keys_`
 (a stand-in for the helper, `testapps/tkeys.py`; each button's logic with random keys, `testapps/test_keydev.py`); `tests/emulator_keys.sh` (the real
 Xorg and UISM).
+
+## 13. The car's Bluetooth (launcher 1.16.0, 2026-12-28; `bt.c`, `btdev.c`)
+
+**An app on the screen can find, pair and connect a Bluetooth device with a serial port** (an OBD dongle, a sensor) and gets a socket that is
+the serial line. It needs to know nothing about the module, and it cannot leave the driver without a phone.
+
+The unit has one Bluetooth module with one command line, and the factory phone app lives on it (docs/62). While an app has it **the phone is
+paused**: no calls, no Bluetooth music. So:
+
+* Only the app the driver sees can have it. Its manifest says `"bluetooth": true` (shown in App info), and a service cannot ask.
+* The header says "Phone paused" under the clock. A fullscreen app covers the header and has to say it itself.
+* HOME, park, close, a crash of the app: given back at once. Under a car pop-up, the app menu or the switcher the app keeps it for 15 s.
+* It does not start during a call, and a call that comes in ends it.
+* Nobody does anything for 90 s, or for 10 min with a device connected: given back.
+* A phone is never listed and never touched, not even by its address. No setting of the module is changed.
+
+**`bt` lines** (app line, §5; the launcher sets **`G80_BT=1`** for apps, older ones do not and do not answer). `<addr>` is 12 hex digits, `<class>` the
+class of device in hex:
+
+| Dir | Line | Meaning |
+|---|---|---|
+| A→L | `bt on` | I want it. Answer: `bt ready` or `bt no <why>` |
+| A→L | `bt off` | I am done. Answer: `bt gone off` |
+| A→L | `bt search [s]` | look around for 5 to 60 s (20): `bt found <addr> <class> <name>` for each, then `done` |
+| A→L | `bt paired` | what the car knows, without phones: `bt device <addr> <class> <name>` each, then `done paired ok <places in use, phones too>` (of 5) |
+| A→L | `bt pair <addr> <pin>\|auto` | `auto` tries 1234, then 0000. `bt code <6 digits>` when the device shows a code to compare |
+| A→L | `bt serial <addr>` | has this paired device a serial port? `ok` or `none` |
+| A→L | `bt connect <addr>` | `bt done connect ok <path>`: connect to this unix socket; its bytes are the device's |
+| A→L | `bt disconnect`, `bt forget <addr>`, `bt cancel` | end the link; delete the pairing; stop what is running |
+| L→A | `bt done <command> ok\|<why> [more]` | exactly one for each command |
+| L→A | `bt lost` | the device is gone; the module is still yours |
+| L→A | `bt gone <why>` | it is over: `off`, `screen`, `call`, `idle`, `launcher`, `error` |
+| L→A | `bt log <text>` | the talk with the module, without names, numbers and PINs, for the app's own log |
+
+`no`: `manifest`, `screen` (not in front), `call`, `phone` (the car's phone app is not up yet), `module` (silent), `device` (cannot be had here).
+`done`: `busy` (another command runs), `off` (you do not have it), `bad` (not a command I understand), `failed`, `canceled`, `unknown` (not paired), `full` (all five
+places taken), `pin` (wrong), `none`, `refused <n>` (the module's error number), `timeout`.
+
+The link and the socket live and die together: close the socket and the device is disconnected; the device goes and the socket ends.
+In C: `g80_bt_there`, `g80_bt`, `on_bt`, `g80_bt_open` (spec 20 §5); `sdk/c/tests/t_bt.c` is a whole example.
+
+**The helper**, `g80launcher --bt`: one process for each `bt on`, the launcher's own binary. The phone app must go on, as the same process, however
+this one ends:
+
+* It holds every thread of the phone app with `ptrace` and lets go without a signal. SIGSTOP would do for the holding, but the phone app takes the
+  SIGCONT after it for a crash and starts again (docs/62 §3). When the helper dies, the kernel lets go.
+* No line from the launcher for 6 s (it sends one every 2 s), or its input closes: it gives back and ends. Its own loop hangs: `alarm()` ends it.
+* `quit` not done in 4 s: the launcher kills it. A phone app that is found stopped after that is woken with SIGCONT, the last resort.
+
+**Log**: `bt: tbt wants the car's Bluetooth`, `bt: ready`, `bt: the phone app goes on (screen)`. State key: `bt` (`off`, `starting`, `ready`, `ending`).
+Tests: `test.sh bt_`; `testapps/test_btdev.py` (the helper against a stand-in module, `emulator/bt_sim.py`); `tests/emulator_bt.sh` (the unit's real phone
+app). On the Mac the helper holds with SIGSTOP, so **only the emulator tests the ptrace part**: run it after a change to `btdev.c`.
+
+**Not known yet** (needs a car): whether the module takes a serial link beside a connected phone, how fast the link is, what the phone app makes of a phone
+that came or went while it was paused (the helper logs how many such lines there were), and whether another factory program waits for it.

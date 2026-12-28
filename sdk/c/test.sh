@@ -16,6 +16,9 @@ hcc -o "$OUT/t_unit" "$SDK/tests/t_unit.c" $("$SDK/flags.sh" host-cflags) $("$SD
 # shellcheck disable=SC2046
 hcc -o "$OUT/t_timers" "$SDK/tests/t_timers.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs)
 
+# shellcheck disable=SC2046
+hcc -o "$OUT/t_bt" "$SDK/tests/t_bt.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs)
+
 SCR="$(mktemp -d "${TMPDIR:-/tmp}/g80sdk.XXXXXX")"
 trap 'rm -rf "$SCR"' EXIT
 export G80_FONT_DIR="${G80_FONT_DIR:-$G80_R/usr/share/fonts}"

@@ -67,6 +67,8 @@ typedef struct g80_callbacks {
     void (*on_lang)(g80_app *a, const char *lang, void *ud);
     /* Vehicle Park state changed: 1 = in P, 0 = not in P, -1 = unknown. */
     void (*on_parked)(g80_app *a, int parked, void *ud);
+    /* The car's Bluetooth (below): one answer or event, without its "bt ": "ready", "found 00197D0A1B2C 001F00 OBDII", "lost" ... */
+    void (*on_bt)(g80_app *a, const char *line, void *ud);
 } g80_callbacks;
 
 /* ---------------------------------------------------------------- lifecycle */
@@ -86,6 +88,15 @@ int      g80_headless(const g80_app *a);       /* 1 in G80_HEADLESS mode */
 void g80_back_unhandled(g80_app *a);           /* "back-unhandled": close me, back to the grid */
 void g80_set_title(g80_app *a, const char *t); /* "title <t>": state line under the app's tile */
 void g80_want_fg(g80_app *a);                  /* "want-fg": bring me to the front (CarPlay) */
+
+/* ---------------------------------------------------------------- the car's Bluetooth (launcher 1.16.0, spec 30 section 13) */
+/* For apps with "bluetooth": true in app.json: find, pair and connect a serial Bluetooth device. While an app has the module the
+ * phone is paused (no calls, no Bluetooth music), so it is for the app on the screen only and ends by itself when the driver leaves
+ * it ("gone screen"). Order: "on" -> on_bt "ready"; "search 20" -> "found ..." and "done search ok"; "pair <addr> auto" -> "done pair ok";
+ * "connect <addr>" -> "done connect ok <path>"; then g80_bt_open(path) is the serial line; "off". */
+int  g80_bt_there(const g80_app *a);           /* 1 if this launcher has it */
+void g80_bt(g80_app *a, const char *cmd);      /* "on", "search 20", ...; the answers come to on_bt */
+int  g80_bt_open(const char *path);            /* a non-blocking socket, bytes in and out; its end = the link is gone. -1 on error */
 
 /* ---------------------------------------------------------------- time and timers */
 uint64_t g80_now_ms(const g80_app *a);         /* monotonic ms; virtual clock in headless mode */

@@ -208,6 +208,16 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 * **The questions** time out to `no-answer`: nobody taps.
 * Differences from the car: the HUD itself is not emulated, so what it draws is untested here; the card only checks the frames on the host's `can0`. AppNavi does not guide past `02` (H14), so phase C sees no heading changes.
 
+### 5.13 `emulator/bt_sim.py`: the Bluetooth module (`tests/emulator_bt.sh`) · pending
+
+- **OEM:** the LGIT module on `/dev/ttyPCH0` (docs/62), used by `AppBtPhone`.
+- **Ours:** a Python script that plays the module and the devices around it: a phone that must not be touched, and a dongle whose serial line is a program.
+  Scenario `unit`: `/dev/ttyPCH0` is a symlink to its pty, and every command it does not know gets `OK`. It must be there within about 30 s of the boot, or
+  the phone app has ended.
+- **Not faithful:** no phone ever connects, so nothing here tests calls or music of the real phone app; the times are made up; the answers
+  are the ones the factory code can read, not recorded ones, except `&CLCC`.
+- **Close the gap:** a run on a car (docs/62 §5).
+
 ## 6. Per-overlay drift (manual, not reproducible from the repo)
 
 | Overlay | Change | Fix |
@@ -253,3 +263,4 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 | 2026-12-09 | pending | 5.12: `tools/excursion20/emulator_e2e.sh`, the Excursion 20 card (docs/48) with host-injected `0x56E` motion and the 5.11 route tools |
 | 2026-12-22 | pending | 5.3: `g80emu wait` / `logfix` set the guest's syslogd to nice 0 (a starved syslogd froze the car's apps under load) |
 | 2026-12-22 | pending | R5: `g80-jogd-wait` (inittab `Jw`): runlevel 5 waits for the rotary encoder; the dead jog dial of some boots |
+| 2026-12-28 | pending | 5.13 `emulator/bt_sim.py`: stand-in Bluetooth module on `/dev/ttyPCH0`, for the launcher's Bluetooth (spec 30 §13) |

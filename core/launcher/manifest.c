@@ -190,6 +190,8 @@ int manifest_parse(const char *dir, const char *folder, const char *text, size_t
     v = g80j_get(root, "pinned");
     if (v) { if (g80j_kind(v) != G80J_BOOL) FAIL("pinned must be true or false"); m->pinned = g80j_bool(v, 0); }
 
+    v = g80j_get(root, "bluetooth");
+    if (v) { if (g80j_kind(v) != G80J_BOOL) FAIL("bluetooth must be true or false"); m->bluetooth = g80j_bool(v, 0); }
     v = g80j_get(root, "fullscreen");
     if (v) { if (g80j_kind(v) != G80J_BOOL) FAIL("fullscreen must be true or false"); m->fullscreen = g80j_bool(v, 0); }
 

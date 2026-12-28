@@ -10,6 +10,8 @@
  *   audio.c       which app may use the car's sound: music, speech, a talk (spec 30 §11)
  *   keys.c        SEEK for the app that has the music, the wheel's other buttons for who asks (spec 30 §12)
  *   keydev.c      "g80launcher --keys": the process that holds the button device for keys.c
+ *   bt.c          the car's Bluetooth for the app on the screen (spec 30 §13)
+ *   btdev.c       "g80launcher --bt": the process that has the Bluetooth module for bt.c
  *   ui.c          drawing and input on the launcher's own screens
  *   switcher.c    hold MENU: switch between the apps used last (spec 30 §5.6)
  *   popup.c       the car's own pop-ups, drawn over whatever is open (spec 30 §5.3)
@@ -26,7 +28,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.15.0"
+#define L_VERSION      "1.16.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -134,6 +136,7 @@ typedef struct manifest {
     int menu_range[M_MAX_MENU][3];   /* "range": min, max, step of an item that sets a number (step 0 = it does not) */
     char svc_exec[256];              /* app.json "service": {"exec": ...} ("" = no service; spec 30 §10) */
     int svc_seek;                    /* "service": {"keys": ["seek"]}: it takes "audio key ..." (spec 30 §12) */
+    int bluetooth;                   /* app.json "bluetooth": true: it may use the car's Bluetooth (spec 30 §13) */
     int min_free_mb;
     long order;
     char env_k[M_MAX_ENV][64];
@@ -237,6 +240,8 @@ int  host_coverable(void);
 /* Close an app wherever it is (open, parked, on the side); host_close_all: both of them. */
 void host_close_app(const char *id, const char *root, const char *why);
 void host_close_all(const char *why, unsigned term_ms, unsigned kill_ms);
+/* A line to the app with this process id, wherever it is; nothing if it is gone. */
+void host_say(pid_t pid, const char *line);
 /* Forward a key to the open app (BACK starts the 150 ms answer wait). */
 void host_key(const keyev *k);
 /* Lifecycle from the shell. */
@@ -393,6 +398,20 @@ void keys_io(struct pollfd *p);
 void keys_state(char *out, size_t n);
 /* keydev.c: the helper process ("g80launcher --keys"). */
 int  keydev_main(int argc, char **argv);
+
+/* ---------------------------------------------------------------- the car's Bluetooth (bt.c, spec 30 §13) */
+/* An app's line after "bt ". */
+void bt_line(const hosted *a, const char *rest);
+/* 1 if the pid was the helper's. */
+int  bt_reaped(pid_t pid, int status);
+uint64_t bt_timers(uint64_t now);
+int  bt_pollfds(struct pollfd *p);
+void bt_io(struct pollfd *p);
+int  bt_on(void);                    /* an app has the module: the phone is paused */
+void bt_state(char *out, size_t n);  /* test state: off, starting, ready, ending */
+/* btdev.c: the helper process ("g80launcher --bt"); wake a phone app that it left stopped. */
+int  btdev_main(int argc, char **argv);
+void btdev_rescue(long pid);
 
 /* ---------------------------------------------------------------- UI (ui.c) */
 enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU, SCR_INFO, SCR_SWITCH };

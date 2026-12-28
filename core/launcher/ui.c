@@ -504,7 +504,11 @@ static void draw_header(cairo_t *cr)
     fit_line(cr, G80_FONT_BOLD, 40, 28, L_W / 2.0, 61, 760, 1, G80_COL_TEXT, title);
     clock_text(clk, sizeof clk);
     w = g80_text_width(cr, G80_FONT_REGULAR, 36, clk);
-    g80_text(cr, G80_FONT_REGULAR, 36, L_W - 28 - w, 60, G80_COL_TEXT, clk);
+    g80_text(cr, G80_FONT_REGULAR, 36, L_W - 28 - w, bt_on() ? 48 : 60, G80_COL_TEXT, clk);
+    if (bt_on()) {      /* an app has the car's Bluetooth (spec 30 §13): no calls until it is left */
+        w = g80_text_width(cr, G80_FONT_REGULAR, 22, "Phone paused");
+        g80_text(cr, G80_FONT_REGULAR, 22, L_W - 28 - w, 78, G80_COL_WARN, "Phone paused");
+    }
     cairo_rectangle(cr, 0, L_HDR_H - 1, L_W, 1);
     g80_set_color(cr, 0x1d3a55ffu);
     cairo_fill(cr);

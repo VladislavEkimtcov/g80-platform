@@ -4,7 +4,7 @@
  * Modes:
  *   X           (target, no G80_HEADLESS): draw into G80_WID or an own 1280x627 toplevel at (0,93).
  *   headless    G80_HEADLESS=<dir>: ARGB32 image surface, PNGs and proto.txt in <dir>.
- *     + G80_SCRIPT   virtual clock driven by the script (§6); fd 3 is ignored in this mode.
+ *     + G80_SCRIPT   virtual clock driven by the script (§6); fd 3 (a socket) is read between the steps.
  *     + fd 3 socket  real clock, real poll loop (the launcher's host tests); <dir>/last.png after each frame.
  *     neither        one frame -> <dir>/initial.png, on_quit, exit 0.
  * Robustness: nothing blocks (fd 3 is non-blocking with a 64 KB output buffer), lines > 4096 bytes are
@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/un.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -528,6 +529,10 @@ static int parse_int(const char *s, long *out)
 static int handle_proto(g80_app *a, char *line)
 {
     char *save = NULL;
+    if (strncmp(line, "bt ", 3) == 0) {
+        if (a->cb && a->cb->on_bt) a->cb->on_bt(a, line + 3, a->ud);
+        return 0;
+    }
     char *cmd = strtok_r(line, " ", &save);
     if (!cmd) return 0;
     if (strcmp(cmd, "hello") == 0) {
@@ -851,14 +856,10 @@ g80_app *g80_init(int *argc, char **argv, const char *app_id)
     if (sc && *sc) copy_str(a->script, sizeof a->script, sc);
 
     if (have_fd3) {
-        if (h && *h && a->script[0]) {
-            g80_log("fd 3 ignored: headless script mode");
-        } else {
-            a->fd3 = 3;
-            (void)fcntl(3, F_SETFD, FD_CLOEXEC);
-            int fl = fcntl(3, F_GETFL);
-            if (fl != -1) (void)fcntl(3, F_SETFL, fl | O_NONBLOCK);
-        }
+        a->fd3 = 3;
+        (void)fcntl(3, F_SETFD, FD_CLOEXEC);
+        int fl = fcntl(3, F_GETFL);
+        if (fl != -1) (void)fcntl(3, F_SETFL, fl | O_NONBLOCK);
     }
 
     if (h && *h) {
@@ -895,6 +896,37 @@ g80_app *g80_init(int *argc, char **argv, const char *app_id)
     return a;
 }
 
+/* ---------------------------------------------------------------- the car's Bluetooth */
+
+int g80_bt_there(const g80_app *a)
+{
+    const char *e = getenv("G80_BT");
+    return a && a->fd3 >= 0 && e && strcmp(e, "1") == 0;
+}
+
+void g80_bt(g80_app *a, const char *cmd)
+{
+    char b[160];
+    if (!a || !cmd) return;
+    snprintf(b, sizeof b, "bt %s", cmd);
+    send_line(a, b);
+}
+
+int g80_bt_open(const char *path)
+{
+    struct sockaddr_un u;
+    memset(&u, 0, sizeof u);
+    u.sun_family = AF_UNIX;
+    if (!path || strlen(path) >= sizeof u.sun_path) return -1;
+    strcpy(u.sun_path, path);
+    int f = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (f < 0) return -1;
+    if (connect(f, (struct sockaddr *)&u, sizeof u) != 0) { close(f); return -1; }
+    fcntl(f, F_SETFD, FD_CLOEXEC);
+    fcntl(f, F_SETFL, fcntl(f, F_GETFL) | O_NONBLOCK);
+    return f;
+}
+
 /* ---------------------------------------------------------------- headless script (virtual clock) */
 
 static void script_fail(g80_app *a, int lineno, const char *msg, int code)
@@ -908,6 +940,8 @@ static void script_fail(g80_app *a, int lineno, const char *msg, int code)
 /* Process everything due at the current virtual time. */
 static void settle(g80_app *a)
 {
+    struct pollfd p = { a->fd3, POLLIN, 0 };
+    if (a->fd3 >= 0 && poll(&p, 1, 0) > 0) read_fd3(a);     /* a test may run a script and speak on fd 3 as well */
     fire_timers(a, a->vclock);
     maybe_draw(a, a->vclock);
 }
