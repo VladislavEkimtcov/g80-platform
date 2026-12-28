@@ -7,7 +7,8 @@
  * The button device can be held by one process only, so whoever wants another of its buttons (CarPlay: the voice button held,
  * CALL and END during the phone's call) asks here too ("keys ...", one app at a time). keydev.c does the holding, in a
  * process of its own that runs only while there is a use for it: with the car's own source on and no such app, nothing
- * of ours stands between a button and the car. */
+ * of ours stands between a button and the car. The setting "Hold Menu for app switch" (spec 30 §5.6; off unless the driver
+ * turns it on) is such a use, and an all-time one. */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -27,8 +28,8 @@
 #define T_OWNER_MS   6000             /* an app that says nothing for this long has lost its wishes */
 #define MAX_FAILS    20               /* log lines about failed starts per launcher run */
 
-enum { F_VOICE = 0, F_SIRI, F_CALL, F_PASS, F_MEDIA, F_N };
-static const char *const FN[F_N] = { "voice", "siri", "call", "pass", "media" };
+enum { F_VOICE = 0, F_SIRI, F_CALL, F_PASS, F_MEDIA, F_MENU, F_N };   /* the last two are not an app's to ask for */
+static const char *const FN[F_N] = { "voice", "siri", "call", "pass", "media", "menu" };
 
 static struct {
     pid_t pid;
@@ -87,6 +88,7 @@ static void on_line(void *ud, const char *line)
         g80_log("keys: ready");
     } else if (!strcmp(line, "next 1") || !strcmp(line, "next 0")) { seek(0, line[5] == '1'); return; }
     else if (!strcmp(line, "prev 1") || !strcmp(line, "prev 0")) { seek(1, line[5] == '1'); return; }
+    else if (!strcmp(line, "menu hold")) { switch_open("held on a screen of the car's or ours"); return; }
     else if (!strncmp(line, "error ", 6)) {
         K.busy = strstr(line, "in use") != NULL;
         if (K.fails < MAX_FAILS) g80_log("keys: %.120s", line + 6);
@@ -151,6 +153,7 @@ static void tell(uint64_t now)
     int i, beat = now >= K.t_beat;
     if (beat) K.t_beat = now + T_BEAT_MS;
     K.want[F_MEDIA] = audio_seek() >= 0;
+    K.want[F_MENU] = G.hold_menu;
     if (K.told[F_MEDIA] < 0 && K.owner >= 0) { snprintf(b, sizeof b, "holdms %d", K.hold_ms); say(b); }
     for (i = 0; i < F_N; i++) {
         if (K.told[i] == K.want[i]) continue;
@@ -169,7 +172,7 @@ uint64_t keys_timers(uint64_t now)
         g80_log("keys: %s is silent: its buttons are the car's", name(K.owner));
         memset(K.want, 0, sizeof K.want);
     }
-    use = !G.quitting && (K.owner >= 0 || audio_seek() >= 0);
+    use = !G.quitting && (K.owner >= 0 || audio_seek() >= 0 || G.hold_menu);
     if (K.pid <= 0) {
         if (!use) return next;
         if (now >= K.t_start) start(now);

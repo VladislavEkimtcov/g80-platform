@@ -11,6 +11,7 @@
  *   keys.c        SEEK for the app that has the music, the wheel's other buttons for who asks (spec 30 §12)
  *   keydev.c      "g80launcher --keys": the process that holds the button device for keys.c
  *   ui.c          drawing and input on the launcher's own screens
+ *   switcher.c    hold MENU: switch between the apps used last (spec 30 §5.6)
  *   popup.c       the car's own pop-ups, drawn over whatever is open (spec 30 §5.3)
  *   launcher.c    main, the poll loop, timers, modes, the headless script
  */
@@ -25,7 +26,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.13.0"
+#define L_VERSION      "1.14.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -218,6 +219,7 @@ void host_unpark(const char *why);
 /* App menu (spec 30 §5.2, launcher 1.4.0): MENU on a fullscreen app hides it (window unmapped, "bg") under
  * the launcher's menu: Minimize (resident: park) or Back to <name> (not resident) / Close (the app's close_label). */
 void host_menu_open(void);
+void host_cover(void);                       /* hide the open app as its menu does, for another screen of ours */
 void host_menu_back(const char *why);
 void host_menu_minimize(void);
 void host_menu_close(void);
@@ -393,7 +395,7 @@ void keys_state(char *out, size_t n);
 int  keydev_main(int argc, char **argv);
 
 /* ---------------------------------------------------------------- UI (ui.c) */
-enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU, SCR_INFO };
+enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU, SCR_INFO, SCR_SWITCH };
 
 enum { CONFIRM_OFF = 1, CONFIRM_WIPE, CONFIRM_UNINSTALL };   /* G.confirm; the last two on the grid, for app_menu_id */
 
@@ -410,6 +412,24 @@ void ui_icons_reload(void);
 void ui_icons_free(void);
 void ui_pointer_drop(void);                  /* forget a finger that is down (something came over the screen) */
 uint64_t ui_timers(uint64_t now);            /* toast expiry, clock minute; returns next deadline */
+
+/* ---------------------------------------------------------------- hold MENU: the app switcher (switcher.c, spec 30 §5.6) */
+/* A key on its way to the screen or the app: MENU waits for its release or for the hold. 1 = it goes no further. */
+int  switch_key(const keyev *k);
+void switch_open(const char *why);           /* also from a screen of the car's: asks for the front */
+void switch_used(const char *id);            /* this app is in front now */
+/* The apps offered, the last used first: indexes of G.apps; which of them is chosen. */
+int  switch_list(int *idx, int max);
+int  switch_sel(const int *idx, int n);
+int  switch_running(const manifest *m);      /* its screen or its service */
+void switch_move(int d);
+void switch_push(void);
+void switch_pick(int k);                     /* index of G.apps */
+void switch_back(const char *why);
+void switch_drop(void);                      /* forget a MENU that is down */
+void switch_bg(void);                        /* Apps left the screen */
+uint64_t switch_timers(uint64_t now);
+const char *switch_selected(void);           /* test state */
 
 /* ---------------------------------------------------------------- the car's pop-ups (popup.c, spec 30 §5.3) */
 /* The shell's lines "popup", "popup-data", "popup-show"; popup_hide = "popup-hide" and every other end. */
@@ -448,6 +468,7 @@ typedef struct lstate {
     int key_swallow;                 /* a pop-up was up: drop key releases until the next press */
     int screen, focus;               /* focus = tile index on the grid */
     int set_focus, set_scroll;
+    int hold_menu;                   /* setting: hold MENU on the car's own screens, too (spec 30 §5.6) */
     int confirm, confirm_focus;      /* dialog: CONFIRM_*, 0 = none; focus 0 = do it, 1 = Cancel */
     int app_menu, app_menu_focus;    /* app action menu on SCR_GRID */
     int app_menu_top;                /* first row shown of a menu longer than MENU_VIS (ui.c) */
@@ -488,6 +509,7 @@ void request_redraw(void);
 void app_title_set(const char *id, const char *t);
 const char *app_title_get(const char *id);
 void settings_save(void);
+void deliver_key(const keyev *k);    /* to the open app or our own screen */
 void do_rescan(void);                /* re-read the media and rescan the apps (shell fg) */
 void apps_rescan(void);              /* rescan the apps on the media known now (media.c calls it) */
 int  turn_off(void);                 /* write the disabled file, send off; 0 on success */

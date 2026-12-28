@@ -3,6 +3,7 @@
 # raw g80app/1 so it can misbehave; plus the SDK demo app when it is built). Exit 0 = all pass.
 #   apps/launcher/test.sh            build (host + target) and run every case
 #   apps/launcher/test.sh <case>     run cases whose name contains <case> (host build only)
+#   G80_NO_BUILD=1                   use the host build as it is (several filtered runs at the same time)
 set -uo pipefail
 L="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$L/../.." && pwd)"
@@ -12,7 +13,7 @@ export G80_FONT_DIR="$FW/rootfs/usr/share/fonts"
 export ASAN_OPTIONS="detect_leaks=0:abort_on_error=0"
 FILTER="${1:-}"
 
-"$L/build.sh" host >/dev/null || { echo "FAIL: host build"; exit 1; }
+[ -n "${G80_NO_BUILD:-}" ] || "$L/build.sh" host >/dev/null || { echo "FAIL: host build"; exit 1; }
 if [ -z "$FILTER" ]; then "$L/build.sh" target >/dev/null || { echo "FAIL: target build / symcheck"; exit 1; }; fi
 
 W="$(mktemp -d "${TMPDIR:-/tmp}/g80launcher-test.XXXXXX")"
@@ -288,6 +289,7 @@ ROOT="$W/rcrash"; mkapp "$ROOT" aa Alpha 1 ',"env":{"TAPP_MODE":"crashmenu"}'
 run_case crash 0 "key push press
 await ready
 key menu press
+key menu release
 await exit
 expect-trace reap aa signal=6
 expect-state screen=grid
@@ -489,11 +491,11 @@ run_case turn_off_touch 0 "tap 470 230
 expect-state screen=settings
 tap 640 151
 expect-state confirm=0
-tap 640 451
+tap 640 551
 expect-state confirm=1
 tap 800 548
 expect-state confirm=0
-tap 640 451
+tap 640 551
 tap 460 548
 expect-sent off
 check test -s $ROOT/disabled"
@@ -870,6 +872,7 @@ expect-state screen=app
 expect-state parked=0
 expect-state mapped=1
 key menu press
+key menu release
 expect-trace A> aa key menu press"
 run_case park_header_back 0 "key push press
 await ready
@@ -1040,6 +1043,7 @@ key back press
 await app park
 key jog press -1
 key menu press
+key menu release
 key jog press 3
 key push press
 key jog press -1
@@ -1068,6 +1072,10 @@ await ready
 expect-trace map aa
 mark
 key menu press
+wait 300
+expect-not appmenu
+expect-state screen=app
+key menu release
 expect-trace appmenu aa
 expect-trace unmap aa
 expect-trace A> aa bg
@@ -1076,7 +1084,6 @@ expect-state screen=menu
 expect-state appmenu=1
 expect-state mapped=0
 shot full_menu
-key menu release
 expect-state screen=menu
 wait 500
 expect-not signal aa STOP
@@ -1093,6 +1100,7 @@ expect-state screen=app
 expect-state appmenu=0
 key back release
 key menu press
+key menu release
 expect-state menufocus=0
 key push press
 expect-trace appmenu-pick Minimize
@@ -1104,6 +1112,7 @@ expect-trace unpark aa tile
 expect-state screen=app
 expect-state mapped=1
 key menu press
+key menu release
 key jog press 5
 key push press
 expect-trace appmenu-pick Stop Alpha
@@ -1119,6 +1128,7 @@ tap 50 40
 expect-trace ptr->app 50 40
 expect-not tap back
 key menu press
+key menu release
 expect-state screen=menu
 tap 640 380
 expect-trace appmenu-pick Minimize
@@ -1128,10 +1138,12 @@ key push press
 expect-trace unpark aa tile
 expect-state screen=app
 key menu press
+key menu release
 tap 640 700
 expect-trace appmenu-back aa tap outside
 expect-state screen=app
 key menu press
+key menu release
 down 50 40
 up 50 40
 expect-trace appmenu-back aa back
@@ -1151,6 +1163,7 @@ await ready
 expect-trace map aa
 mark
 key menu press
+key menu release
 expect-state screen=menu
 shot full_menu_item
 key jog press 1
@@ -1163,6 +1176,7 @@ expect-trace A> aa fg
 expect-state screen=app
 expect-state appmenu=0
 key menu press
+key menu release
 key jog press 5
 key push press
 expect-trace appmenu-pick Stop Alpha
@@ -1181,6 +1195,7 @@ key push press
 await ready
 expect-trace map aa
 key menu press
+key menu release
 expect-state screen=menu
 shot full_menu_items
 key jog press 2
@@ -1213,6 +1228,7 @@ expect-trace problem badmore: menu_more[0] duplicate id i3
 key push press
 await ready
 key menu press
+key menu release
 expect-state menutop=0
 shot scroll_top
 key jog press 6
@@ -1275,6 +1291,7 @@ key push press
 await ready
 expect-trace appmenu-value aa vol 0
 key menu press
+key menu release
 expect-state menuedit=none
 shot range_menu
 key jog press 2
@@ -1329,6 +1346,7 @@ expect-trace appmenu-adjust vol close tap outside
 expect-state screen=menu
 key push press
 key menu press
+key menu release
 expect-trace appmenu-adjust vol close menu
 expect-state screen=menu
 key push press
@@ -1343,6 +1361,7 @@ ROOT="$W/rrange2"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,
 run_case menu_range_unsaid 0 "key push press
 await ready
 key menu press
+key menu release
 key jog press 2
 key push press
 expect-trace appmenu-item aa vol
@@ -1352,6 +1371,7 @@ ROOT="$W/rrange3"; mkapp "$ROOT" aa Alpha 1 ',"fullscreen":true,"menu_items":['"
 run_case menu_range_not_resident 0 "key push press
 await ready
 key menu press
+key menu release
 key jog press 2
 key push press
 expect-trace appmenu-item aa vol
@@ -1361,6 +1381,7 @@ ROOT="$W/rfull2"; mkapp "$ROOT" aa Alpha 1 ',"fullscreen":true'
 run_case fullscreen_not_resident 0 "key push press
 await ready
 key menu press
+key menu release
 expect-state screen=menu
 wait 300
 expect-trace signal aa STOP
@@ -1373,13 +1394,16 @@ expect-state open=none"
 run_case fullscreen_not_resident_back 0 "key push press
 await ready
 key menu press
+key menu release
 wait 300
 expect-trace signal aa STOP
 key menu press
+key menu release
 expect-trace signal aa CONT
 expect-trace A> aa fg
 expect-state screen=app
 key menu press
+key menu release
 key push press
 expect-trace appmenu-pick Back to Alpha
 expect-trace appmenu-back aa picked
@@ -1403,6 +1427,7 @@ key push press
 expect-not popup-answer
 wait 500
 key menu press
+key menu release
 key jog press 1
 expect-state focus=bb
 key push press
@@ -1506,6 +1531,7 @@ expect-state mapped=0
 tap 1038 424
 expect-state mapped=1
 key menu press
+key menu release
 expect-state screen=menu
 key jog press 1
 $P41
@@ -1651,6 +1677,7 @@ ROOT="$W/rnotice"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,
 run_case popup_notice 0 "key push press
 await ready
 key menu press
+key menu release
 expect-state screen=menu
 key jog press 1
 key push press
@@ -1685,6 +1712,7 @@ run_case pin 0 "expect-state focus=aa
 key jog press 2
 expect-state focus=cc
 key menu press
+key menu release
 expect-state menu=1
 shot pin_menu
 key push press
@@ -1704,6 +1732,7 @@ check_ok pin "the menu was drawn over the grid" png_ok "$W/pin/pin_menu.png"
 
 run_case unpin 0 "expect-state focus=cc
 key menu press
+key menu release
 key push press
 await trace scan
 expect-state pinned:cc=0
@@ -1712,20 +1741,24 @@ expect-state focus=aa"
 check_ok unpin "app.json says pinned:false" grep -q '"pinned":false' "$ROOT/sd/g80apps/cc/app.json"
 
 run_case pin_menu_close 0 "key menu press
+key menu release
 expect-state menu=1
 key back press
 expect-state menu=0
 expect-state screen=grid
 key menu press
+key menu release
 tap 40 700
 expect-state menu=0
 key jog press 9
 expect-state focus=settings
 key menu press
+key menu release
 expect-state menu=0"
 
 ROOT="$W/rpinfail"; mkapp "$ROOT" aa Alpha 1; touch "$ROOT/sd.fail_rw"
 run_case pin_ro_card 0 "key menu press
+key menu release
 key push press
 wait 2000
 expect-state pinned:aa=0
@@ -1745,6 +1778,7 @@ mkops() { ROOT="$1"; mkapp "$ROOT" aa Alpha 1 "${2:-}"; mkapp "$ROOT" bb Bravo 2
 
 mkops "$W/rinfo"
 run_case ops_info 0 "key menu press
+key menu release
 shot menu
 key jog press 1
 key push press
@@ -1757,6 +1791,7 @@ expect-state screen=info
 key back press
 expect-state screen=grid
 key menu press
+key menu release
 tap 640 386
 expect-state screen=info
 tap 50 50
@@ -1765,6 +1800,7 @@ check_ok ops_info "the page is drawn and scrolls" differ "$W/ops_info/info.png" 
 check_ok ops_info "looking changes nothing" test ! -e "$ROOT/mount.log"
 
 run_case ops_cancel 0 "key menu press
+key menu release
 key jog press 2
 key push press
 expect-state confirm=2
@@ -1772,6 +1808,7 @@ shot wipe
 key push press
 expect-state confirm=0
 key menu press
+key menu release
 key jog press 3
 key push press
 expect-state confirm=3
@@ -1779,6 +1816,7 @@ shot uninstall
 key back press
 expect-state confirm=0
 key menu press
+key menu release
 key jog press 3
 key push press
 tap 820 548
@@ -1789,6 +1827,7 @@ check_ok ops_cancel "Cancel (the focused button) changes nothing" test -e "$ROOT
 check_ok ops_cancel "the two dialogs differ" differ "$W/ops_cancel/wipe.png" "$W/ops_cancel/uninstall.png"
 
 run_case ops_wipe 0 "key menu press
+key menu release
 key jog press 2
 key push press
 key jog press -1
@@ -1800,6 +1839,7 @@ wait 6000
 expect-state rw:sd=0
 expect-state refs:sd=0
 key menu press
+key menu release
 key jog press 2
 key push press
 expect-state confirm=0
@@ -1814,6 +1854,7 @@ mkops "$W/runin"; mkdir -p "$ROOT/sd/g80apps/.trash-old/x"; touch "$ROOT/sd/g80a
 mkdir -p "$ROOT/sd/g80apps/.installer"; touch "$ROOT/sd/g80apps/.installer/STATE"
 run_case ops_uninstall 0 "expect-state apps=2
 key menu press
+key menu release
 key jog press 3
 key push press
 tap 460 548
@@ -1834,6 +1875,7 @@ await ready
 key back press
 await trace park aa
 key menu press
+key menu release
 key jog press 3
 key push press
 key jog press -1
@@ -1852,6 +1894,7 @@ expect-state apps=1"
 
 ROOT="$W/ropsro"; mkops "$ROOT"; touch "$ROOT/sd.fail_rw"
 run_case ops_ro_card 0 "key menu press
+key menu release
 key jog press 3
 key push press
 key jog press -1
@@ -1864,6 +1907,7 @@ expect-state refs:sd=0"
 
 mkops "$W/ropsfail"; chmod 555 "$ROOT/sd/g80apps"
 run_case ops_fail 0 "key menu press
+key menu release
 key jog press 3
 key push press
 key jog press -1
@@ -1880,6 +1924,7 @@ await ready
 key back press
 await trace park aa
 key menu press
+key menu release
 key jog press 3
 key push press
 key jog press -1
@@ -2192,6 +2237,7 @@ ROOT="$W/rsvcops"; mksvc "$ROOT" aa Alpha 1; mkdir -p "$ROOT/sd/Documents/aa"; e
 run_case svc_ops 0 "wait 1000
 expect-trace svc-spawn aa 1
 key menu press
+key menu release
 key jog press 2
 key push press
 key jog press -1
@@ -2203,6 +2249,7 @@ await trace appop-end aa ok
 wait 100
 expect-trace svc-spawn aa 2
 key menu press
+key menu release
 key jog press 3
 key push press
 key jog press -1
@@ -2761,6 +2808,277 @@ expect-not keys-spawn"
 unset KEYS_MODE
 unset G80_KEYS_CMD
 fi
+
+# ------------------------------------------------------------------ hold MENU: the app switcher (spec 30 §5.6, launcher 1.14.0)
+HOLD='key menu press
+wait 500
+key menu release'
+MEMINFO="$W/mem_big"
+ROOT="$W/rsw"; mkapp "$ROOT" aa Alpha 1 ',"resident":true,"fullscreen":true,"env":{"TAPP_MODE":"park"}'; mkapp "$ROOT" bb Beta 2; mkapp "$ROOT" cc Gamma 3 ',"env":{"TAPP_TITLE":"Your turn"}'
+fresh() { rm -rf "$ROOT/state"; }
+TWO="key push press
+await ready
+key back press
+await app park
+key jog press 1
+key push press
+expect-trace spawn bb
+await ready"
+run_case switch_two 0 "$TWO
+mark
+key menu press
+wait 499
+expect-not switch-open
+wait 1
+expect-trace unmap bb
+expect-trace A> bb bg
+expect-state screen=switch
+expect-state switch=aa
+shot switch
+key menu long
+key menu release
+expect-not A> bb key menu
+expect-state screen=switch
+key push press
+expect-trace close bb switched to another app
+expect-trace side-back aa
+expect-trace unpark aa tile
+expect-state open=aa
+expect-state mapped=1
+expect-state focus=aa
+$HOLD
+expect-state switch=bb
+key push press
+expect-trace park aa switched
+expect-trace spawn bb
+await ready
+expect-state side=aa
+expect-state screen=app"
+check_ok switch_two "a picture of the switcher" png_ok "$W/switch_two/switch.png"
+fresh; run_case switch_short 0 "$TWO
+mark
+key menu press
+expect-not A> bb key menu
+wait 200
+key menu release
+expect-trace A> bb key menu press
+expect-trace A> bb key menu release
+wait 1000
+expect-state screen=app
+mark
+key menu press
+key down press
+expect-trace A> bb key menu press
+expect-trace A> bb key down press
+key menu release
+wait 1000
+expect-state screen=app
+key menu press
+key menu cancel
+wait 1000
+expect-state screen=app"
+fresh; run_case switch_cancel 0 "$TWO
+$HOLD
+mark
+key back press
+expect-trace map bb
+expect-trace A> bb fg
+expect-state screen=app
+expect-state open=bb
+$HOLD
+key menu press
+key menu release
+expect-state screen=app
+$HOLD
+tap 640 680
+expect-state screen=app
+$HOLD
+tap 50 40
+expect-state screen=app
+$HOLD
+key jog press -5
+expect-state switch=bb
+key push press
+expect-state open=bb
+expect-state screen=app
+$HOLD
+tap 790 350
+expect-trace unpark aa tile
+expect-state open=aa"
+fresh; run_case switch_menu_then_hold 0 "key push press
+await ready
+key menu press
+key menu release
+expect-state screen=menu
+$HOLD
+expect-state screen=switch
+expect-state switch=aa
+key back press
+expect-state screen=app
+expect-state mapped=1"
+fresh; run_case switch_grid 0 "$HOLD
+expect-state screen=grid
+expect-state toast=No app to switch to yet
+key push press
+await ready
+key back press
+await app park
+$HOLD
+expect-state screen=switch
+expect-state switch=aa
+key back press
+expect-state screen=grid
+key jog press 2
+key push press
+await ready
+$HOLD
+expect-state switch=aa
+shot title
+check sh -c 'kill -9 \$(cat app-cc/pid.txt)'
+await trace reap cc
+expect-state screen=grid
+$HOLD
+expect-state switch=cc
+key jog press 1
+expect-state switch=aa
+key jog press 1
+expect-state switch=aa"
+fresh; run_case switch_home 0 "$TWO
+$HOLD
+shell bg
+expect-state screen=app
+mark
+shell fg
+expect-trace A> bb fg
+expect-state mapped=1
+key menu press
+shell bg
+shell fg
+wait 1000
+expect-state screen=app
+key menu press
+key menu release
+expect-trace A> bb key menu press"
+fresh; run_case switch_deaf 0 "$TWO
+key menu press
+wait 600
+expect-state screen=switch
+key menu press
+expect-state screen=app
+mark
+key menu press
+expect-trace A> bb key menu press
+wait 1000
+expect-state screen=app"
+cp "$W/mem_big" "$W/mem_now"; fresh; MEMINFO="$W/mem_now" run_case switch_memory 0 "$TWO
+key back press
+$HOLD
+check cp $W/mem_ok $W/mem_now
+shell bg
+shell fg
+expect-state screen=app
+check sed -i.bak s/40000/1000/ $W/mem_now
+check sed -i.bak s/20480/1000/ $W/mem_now
+$HOLD
+key push press
+expect-trace unpark aa tile
+$HOLD
+expect-state switch=bb
+key push press
+expect-state toast=Not enough memory for Beta
+expect-state screen=switch
+expect-state open=aa
+key back press
+expect-state screen=app"
+fresh; run_case switch_card_pulled 0 "$TWO
+$HOLD
+check sh -c 'grep -v \" $ROOT/sd \" $ROOT/mounts > $ROOT/mounts.new; cp $ROOT/mounts $ROOT/mounts.was; mv $ROOT/mounts.new $ROOT/mounts'
+poll-mounts
+expect-state open=none
+expect-state screen=grid
+key push press
+wait 1000"
+[ -f "$ROOT/mounts.was" ] && mv "$ROOT/mounts.was" "$ROOT/mounts"
+# the setting: off = the button helper is not started for it; on = it is, always, and a hold on a screen of the car's opens the switcher
+if command -v python3 >/dev/null; then
+export G80_KEYS_CMD="exec python3 $L/testapps/tkeys.py"
+SAYK="sh $W/say.sh KEYS"
+fresh; run_case switch_setting 0 "expect-state holdmenu=0
+wait 60000
+expect-state keys=off:-
+key jog press 100
+key push press
+key jog press 100
+key jog press -1
+shot off
+key push press
+expect-state holdmenu=1
+expect-state confirm=0
+shot on
+await trace K> menu 1
+expect-state keys=ready:-
+wait 60000
+expect-state keys=ready:-
+expect-not K> quit
+key push press
+expect-state holdmenu=0
+expect-trace K> menu 0
+wait 5000
+expect-trace K> quit
+await trace keys-end
+expect-state keys=off:-
+key push press
+expect-state holdmenu=1"
+check_ok switch_setting "on looks different from off" differ "$W/switch_setting/off.png" "$W/switch_setting/on.png"
+check_ok switch_setting "kept" grep -q '"hold_menu": true' "$ROOT/state/launcher.json"
+run_case switch_setting_kept 0 "expect-state holdmenu=1
+await trace K> menu 1"
+fresh; mkdir -p "$ROOT/state"; echo '{"focus": "aa", "hold_menu": true}' > "$ROOT/state/launcher.json"
+run_case switch_from_car 0 "await trace K> menu 1
+$TWO
+shell bg
+wait 1000
+mark
+check $SAYK 'menu hold'
+await trace switch-open
+expect-state screen=switch
+expect-state switch=bb
+expect-sent want-fg
+shell fg
+expect-not A> bb fg
+expect-sent drawn
+key back press
+expect-sent back
+expect-state screen=switch
+expect-not A> bb fg
+shell bg
+expect-state screen=app
+expect-not A> bb fg
+check $SAYK 'menu hold'
+await trace switch-open
+shell fg
+key jog press 1
+key push press
+expect-trace unpark aa tile
+expect-trace A> aa fg
+shell bg
+check $SAYK 'menu hold'
+await trace switch-open
+wait 3000
+expect-state screen=app
+check $SAYK 'menu hold'
+await trace switch-open
+shell fg
+key back press
+wait 1000
+expect-state screen=app
+expect-state mapped=1
+check $SAYK 'menu hold'
+await trace switch-open
+expect-state screen=switch"
+unset G80_KEYS_CMD
+fi
+unset MEMINFO
 
 # ------------------------------------------------------------------ the real SDK demo app (if built)
 DEMO="$REPO/build/host/sdk/demo"

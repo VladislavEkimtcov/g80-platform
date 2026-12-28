@@ -18,6 +18,7 @@ apps/launcher/svc.c          services: start at boot, restart cap, card pull, fd
 apps/launcher/audio.c        which app may use the car's sound (§11)
 apps/launcher/keys.c         SEEK for the app that has the music, the wheel's other buttons for who asks (§12)
 apps/launcher/keydev.c       "g80launcher --keys": the process that holds the car's button device for keys.c (§12)
+apps/launcher/switcher.c     hold MENU: switch between the apps used last (§5.6)
 apps/launcher/ui.c           header, grid, settings screen, confirm dialog, toasts (cairo)
 apps/launcher/win.h + win_x11.c + win_headless.c   window/surface backend (X target, image host)
 apps/launcher/build.sh       target -> apps/build/launcher/g80launcher
@@ -55,7 +56,7 @@ apps/launcher/testapps/      tiny host test apps speaking g80app/1 (built with t
 * **Settings screen**: rows (96 px high, jog list): "Apps <version>" (info), "Free memory: <n> MB" (info,
   refreshed on open), one row per medium with apps ("SD card: <n> apps", "USB stick: <n> apps", "(in use)"), or
   "Insert the apps card" when no medium has a `g80apps/` folder (spec 70), problems from manifest loading (one row each, warning
-  colour), "Turn Apps off" (action). Turn off → confirm dialog: "Turn Apps off?" / "SiriusXM Data comes back
+  colour), "Hold Menu for app switch" (on/off, §5.6), "Turn Apps off" (action). Turn off → confirm dialog: "Turn Apps off?" / "SiriusXM Data comes back
   after a restart." / [Turn off] [Cancel] (Cancel focused). Turn off: write `/usr_data/g80/disabled`
   (atomic), send `off` to the shell, show "Apps is off. Restart the car." until the shell quits us.
 * **Starting overlay**: while an opened app has not sent `ready` (max 5 s), the content area shows
@@ -163,7 +164,7 @@ The app declares it: `"fullscreen": true` in its `app.json`. The launcher then g
 itself: MENU is never forwarded to a fullscreen app. Apps without the flag keep the header, the 1280x627 area
 and MENU (forwarded as before).
 
-MENU press on an open fullscreen app opens the **app menu**: the app is hidden as for a park (window unmapped,
+MENU (from launcher 1.14.0 on its release, §5.6; before, on its press) on an open fullscreen app opens the **app menu**: the app is hidden as for a park (window unmapped,
 `bg`; a non-resident app is SIGSTOPped 100 ms later as for any `bg`), so nothing of it, a video overlay
 included, stays over the menu; the screen is the header (title = the app's name) and a box titled with the
 app's name (`expect-state screen=menu`, `appmenu=1`):
@@ -287,10 +288,37 @@ the load average into `launcher.log` (`side: carplay runs on beside the next app
 
 The Apps icon still opens what was in front last. Tests: `test.sh side`.
 
+### 5.6 Hold MENU: the app switcher (launcher 1.14.0, 2026-12-28; `switcher.c`)
+
+Going from one app to another took MENU, Minimize, turning and a push. Holding **MENU for 0.5 s** shows the apps used last as a row of cards, the
+last used first, with the one before the open app chosen: hold, push = the other app. Jog and LEFT / RIGHT choose, push or a tap opens, BACK,
+MENU, the header BACK or a tap beside the cards goes back. Why MENU: docs/33 §9.
+
+* **Which apps.** Those that were in front since the launcher started: the last 6, and any older one that still runs. Under the name: its `title`, else "Running"
+  (its screen or its service is alive) or "Starts again".
+* **While it is up** the open app is hidden as under its app menu (§5.2). Screen `switch`; an app opened by a plugged-in phone still comes to the front.
+* **Choosing** is the same as leaving the open app and opening the tile of the other: a `resident` app is parked and may run on at the side (§5.5), any other one is
+  closed (`quit`: it saves). Too little memory for the chosen app is said before anything is closed.
+* **MENU waits.** To tell a press from a hold, the launcher acts on MENU's **release**: an app gets `key menu press` and `release` together then. Another key pressed
+  meanwhile makes it a press at once. Should MENU ever arrive without its releases, the launcher notices at the second press and acts on the press again, without the hold.
+* **HOME** or anything else that takes Apps off the screen closes it.
+
+**The setting "Hold Menu for app switch"** (Settings; **off** by default) adds the hold on **the car's own screens**: radio, map, home. MENU does not come to the
+launcher there, so the button helper (§12) must hold the car's buttons all the time, not only while an app plays. That is why it is a choice. Off: the helper runs exactly as
+without this section, and the hold works inside Apps. On:
+
+* The helper keeps MENU back until it is released (sent on then, 60 ms long) or 0.5 s have passed (`menu hold`; the car sees nothing of that press). It keeps
+  the MICOM's "held" pulses of that press back, too: UISM would take them for the last key it saw, and a held BACK is HOME.
+* The launcher shows the switcher and asks for the front (`want-fg`). The app used last is the chosen one. BACK leaves Apps (`back`): the car then shows
+  its **home** screen, also when the driver came from the radio (docs/33 §9). If the front does not come within 3 s, the switcher closes.
+* In a call (`keys pass 1`), or if the helper or the launcher hangs, MENU is the car's as every other key.
+
+Tests: `test.sh switch_`, `testapps/test_keydev.py`; `tests/emulator_switch.sh` (the real shell, Xorg and UISM). State keys: `switch` (the chosen app), `holdmenu`.
+
 ## 6. Settings state
 
-`/usr_data/g80/state/launcher.json` (atomic write): last focused tile id. Read at start; missing/corrupt =
-defaults.
+`/usr_data/g80/state/launcher.json` (atomic write): `focus` = last focused tile id, `hold_menu` = "Hold Menu for app switch" (§5.6,
+default false). Read at start; missing/corrupt = defaults.
 
 ## 7. Build
 
@@ -507,7 +535,7 @@ keys. Only one process can hold the device, so apps that need another of its but
 All start at 0. The app repeats its settings about once a second: 6 s without any of them and they are 0 again.
 
 **The helper**, `g80launcher --keys`: the launcher's own binary as a process of its own, so nothing more is installed. It runs only while an app has the music
-and takes SEEK, or while an app has `keys on`, and 5 s longer. It must never cost the driver a button:
+and takes SEEK, while an app has `keys on`, or while "Hold Menu for app switch" is on (§5.6), and 5 s longer. It must never cost the driver a button:
 
 * It takes the device only when Xorg has the stand-in (asked from Xorg's device list by libXi; only root may look into Xorg's `/proc`) and no
   button is down, and gives it back only when none is (3 s at most).
@@ -517,7 +545,7 @@ and takes SEEK, or while an app has `keys on`, and 5 s longer. It must never cos
 * It ends by itself: logged, `keys no device`, started again after 2, 10, then every 60 s while there is a use. Until then SEEK is the car's.
 * It runs as the launcher does (`meego`): the factory's udev rules give group `video` the event devices, and `meego` `/dev/uinput`.
 
-Key codes (evdev): panel SEEK 16, 17 and voice 59, 76 seen on the car; wheel SEEK 64, 65, CALL 61, END 62 follow from the factory's table.
+Key codes (evdev): panel SEEK 16, 17 and voice 59, 76 seen on the car; wheel SEEK 64, 65, CALL 61, END 62 and MENU 38 follow from the factory's table.
 
 **Log**: `keys: ready`, `keys: carplay wants buttons of its own`, `keys: ended by itself (exit 3): …`. State key: `keys` (`ready:carplay`). Tests: `test.sh keys_`
 (a stand-in for the helper, `testapps/tkeys.py`; each button's logic with random keys, `testapps/test_keydev.py`); `tests/emulator_keys.sh` (the real

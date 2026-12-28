@@ -26,7 +26,7 @@ static FILE *trace_fp;
 static char **trace_lines;
 static size_t trace_n, trace_cap, trace_cursor;
 static char last_sent[L_MAX_LINE + 1];
-static char saved_focus[40];
+static char saved[160];              /* launcher.json as it is on the disk */
 static uint64_t t_win_retry;
 
 /* ---------------------------------------------------------------- clock, trace, small helpers */
@@ -100,16 +100,22 @@ static void mkdirs_for(const char *file)
 
 /* ---------------------------------------------------------------- settings state (§6) */
 
+static void settings_text(char *out, size_t n, const char *focus)
+{
+    char q[80] = "";
+    g80j_quote(q, sizeof q, focus);
+    snprintf(out, n, "{\"focus\": %s, \"hold_menu\": %s}\n", q, G.hold_menu ? "true" : "false");
+}
+
 void settings_save(void)
 {
-    char buf[128], q[80] = "";
+    char buf[sizeof saved];
     const char *id = ui_focused_id();
-    if (!strcmp(id, saved_focus)) return;
-    g80j_quote(q, sizeof q, id);
-    snprintf(buf, sizeof buf, "{\"focus\": %s}\n", q);
+    settings_text(buf, sizeof buf, id);
+    if (!strcmp(buf, saved)) return;
     mkdirs_for(G.state_path);
     if (g80_write_atomic(G.state_path, buf, strlen(buf)) == 0) {
-        snprintf(saved_focus, sizeof saved_focus, "%s", id);
+        memcpy(saved, buf, sizeof saved);
         trace("write state %s", id);
     } else {
         g80_log("could not write %s", G.state_path);
@@ -128,7 +134,8 @@ static void settings_load(char *id, size_t n)
     j = g80j_parse(text, len, err, sizeof err);
     s = g80j_gets(j, "focus", "");
     if (s && strlen(s) < n && strlen(s) <= 32 && line_valid(s)) snprintf(id, n, "%s", s);
-    snprintf(saved_focus, sizeof saved_focus, "%s", id);
+    G.hold_menu = g80j_getb(j, "hold_menu", 0);
+    settings_text(saved, sizeof saved, id);
     g80j_free(j);
     free(text);
 }
@@ -214,11 +221,16 @@ static void begin_quit(const char *why)
 static void dispatch_key(const keyev *k)
 {
     if (G.quitting || keys_shell(k)) return;
-    if (G.popup) { popup_key(k); return; }
+    if (G.popup) { switch_drop(); popup_key(k); return; }
     /* after a pop-up: the release of a key that was pressed on it (or of the BACK the car took to close it)
      * is not the app's */
     if (k->status == G80_PRESS) G.key_swallow = 0;
-    else if (G.key_swallow) return;
+    else if (G.key_swallow) { switch_drop(); return; }
+    if (!switch_key(k)) deliver_key(k);
+}
+
+void deliver_key(const keyev *k)
+{
     if (G.app.active && G.screen == SCR_APP) host_key(k);
     else ui_key(k);
 }
@@ -248,6 +260,7 @@ static void on_shell_line(void *ud, const char *line)
     case SH_BG:
         G.fg = 0;
         host_bg();
+        switch_bg();
         settings_save();
         break;
     case SH_KEY:
@@ -378,7 +391,9 @@ static int pump(int timeout_ms)
                 k.key = g80_key_from_name(e.key);
                 k.status = G80_PRESS;
                 if (!strcmp(e.key, "jog")) { k.n = e.n; k.has_n = 1; }
-                if (k.key != G80_KEY_NONE) dispatch_key(&k);
+                /* the window's keys have no release, so no hold either */
+                if (k.key == G80_KEY_MENU && !G.popup && !G.quitting) deliver_key(&k);
+                else if (k.key != G80_KEY_NONE) dispatch_key(&k);
                 break;
             }
             case WEV_DEAD: g80_log("our window was destroyed"); finish(1);
@@ -425,6 +440,8 @@ static int pump(int timeout_ms)
 static uint64_t timers(uint64_t now)
 {
     uint64_t next = host_timers(now), t = ui_timers(now);
+    if (t < next) next = t;
+    t = switch_timers(now);
     if (t < next) next = t;
     t = popup_timers(now);
     if (t < next) next = t;
@@ -529,10 +546,12 @@ static int trace_contains_from(size_t from, const char *text, size_t *at)
 /* state_value: the value of a state key for expect-state. */
 static void state_value(const char *k, char *out, size_t n)
 {
-    static const char *scr[] = { "grid", "app", "settings", "off", "menu", "info" };
+    static const char *scr[] = { "grid", "app", "settings", "off", "menu", "info", "switch" };
     out[0] = 0;
     if (!strcmp(k, "screen")) snprintf(out, n, "%s", scr[G.screen]);
     else if (!strcmp(k, "focus")) snprintf(out, n, "%s", ui_focused_id());
+    else if (!strcmp(k, "switch")) snprintf(out, n, "%s", switch_selected());
+    else if (!strcmp(k, "holdmenu")) snprintf(out, n, "%d", G.hold_menu);
     else if (!strcmp(k, "page")) snprintf(out, n, "%d", G.focus / 8);
     else if (!strcmp(k, "open")) snprintf(out, n, "%s", G.app.active ? G.app.m.id : "none");
     else if (!strcmp(k, "ready")) snprintf(out, n, "%d", G.app.active && G.app.ready);

@@ -56,7 +56,7 @@ R7 notes:
 
 * Touch reaches X as an evdev **absolute mouse** (single point, left button), not the factory `mtev` multi-touch driver (`micom_touchscreen` tag). Multi-touch gestures and the `ts_*` calibration parameters are untested.
 * Hard keys come from a USB keyboard, not the `micom_buttons` device, so the `MatchTag micom_buttons` Xorg class is not exercised. The keysyms are identical.
-  `tests/keys_e2e_guest.py` (`tests/emulator_keys.sh`) puts a uinput device with the car's ids (016e:0002) in its place while it runs;
+  `tests/keys_e2e_guest.py` (`tests/emulator_keys.sh`, `tests/emulator_switch.sh`) puts a uinput device with the car's ids (016e:0002) in its place while it runs;
   udev then names it `/dev/input/micom/buttons` with the factory's rights, and the launcher's `--keys` helper holds it as `meego`. Its
   one difference: the kernel driver behind it is uinput, not the MICOM driver, so holding the real device is unproven until a car run.
 

@@ -38,6 +38,7 @@
 #define T_ADJ_PLUS     2011
 #define T_ADJ_BAR      2012
 #define T_ADJ_OK       2013
+#define T_SWITCH       2500     /* + index of G.apps: a card of the switcher (spec 30 §5.6) */
 #define T_MENU_DISMISS 2999
 #define T_MENU_ITEM    3000     /* + app menu action index */
 
@@ -63,11 +64,12 @@ enum { MENU_ACT_PIN = 0, MENU_ACT_INFO, MENU_ACT_WIPE, MENU_ACT_UNINSTALL, MENU_
 #define ADJ_BAR_X0     (ADJ_X + 40 + ADJ_BTN + 60)          /* the bar's ends = min and max */
 #define ADJ_BAR_X1     (ADJ_X + ADJ_W - 40 - ADJ_BTN - 60)
 
-#define MAX_ROWS (4 + L_MAX_MEDIA + L_MAX_SVC + L_MAX_PROBLEMS)
-enum { R_INFO, R_WARN, R_ACTION };
+#define MAX_ROWS (5 + L_MAX_MEDIA + L_MAX_SVC + L_MAX_PROBLEMS)
+enum { R_INFO, R_WARN, R_ACTION, R_HOLD };
 static struct { char text[L_PROBLEM_LEN + 8]; int kind; } rows[MAX_ROWS];
 static int nrows;
 static int ptr_pressed = -1000;   /* target under a held finger (pressed look) */
+static int sw_top;                /* the first card shown by the switcher */
 static int drag_y, drag_top, dragging;   /* a finger on a menu that scrolls: where it began, the first row then */
 
 int ui_tile_count(void) { return G.napps + 1; }
@@ -268,10 +270,11 @@ static void build_rows(void)
             rows[nrows++].kind = warn[k] ? R_WARN : R_INFO;
         }
     }
-    for (i = 0; i < G.prob.n && nrows < MAX_ROWS - 1; i++) {
+    for (i = 0; i < G.prob.n && nrows < MAX_ROWS - 2; i++) {
         snprintf(rows[nrows].text, sizeof rows[0].text, "%s", G.prob.line[i]);
         rows[nrows++].kind = R_WARN;
     }
+    snprintf(rows[nrows].text, sizeof rows[0].text, "Hold Menu for app switch"); rows[nrows++].kind = R_HOLD;
     snprintf(rows[nrows].text, sizeof rows[0].text, "Turn Apps off"); rows[nrows++].kind = R_ACTION;
 }
 
@@ -290,7 +293,7 @@ static void build_info(void)
 
 void ui_set_screen(int scr)
 {
-    static const char *names[] = { "grid", "app", "settings", "off", "menu", "info" };
+    static const char *names[] = { "grid", "app", "settings", "off", "menu", "info", "switch" };
     if (scr != SCR_GRID) G.confirm = 0;
     if (scr == SCR_SETTINGS || scr == SCR_INFO) {
         if (scr == SCR_INFO) build_info();
@@ -301,6 +304,8 @@ void ui_set_screen(int scr)
     if (scr != SCR_GRID) G.app_menu = 0;
     G.menu_edit = 0;
     if (scr == SCR_MENU && G.screen != SCR_MENU) G.app_menu_focus = G.app_menu_top = 0;
+    if (scr == SCR_APP && G.app.active) switch_used(G.app.m.id);
+    if (scr == SCR_SWITCH) sw_top = 0;
     if (G.screen != scr) trace("screen %s", names[scr]);
     G.screen = scr;
     ptr_pressed = -1000;
@@ -406,15 +411,12 @@ static void draw_pin_badge(cairo_t *cr, double cx, double cy)
     cairo_restore(cr);
 }
 
-static void draw_tile(cairo_t *cr, int i)
+static void draw_tile_at(cairo_t *cr, int i, double x, double y, const char *state, int target, int focused)
 {
-    double x, y;
     int settings = i >= G.napps;
     const char *name = settings ? "Settings" : G.apps[i].name;
-    const char *state = settings ? "" : app_title_get(G.apps[i].id);
-    tile_rect(i, &x, &y);
     g80_round_rect(cr, x, y, TILE_W, TILE_H, 18);
-    g80_set_color(cr, ptr_pressed == T_TILE + i ? G80_COL_PRESSED : G80_COL_PANEL);
+    g80_set_color(cr, ptr_pressed == target ? G80_COL_PRESSED : G80_COL_PANEL);
     cairo_fill(cr);
     if (settings) draw_gear(cr, x + TILE_W / 2.0, y + 16 + 70);
     else if (G.icons[i]) draw_icon(cr, G.icons[i], x + (TILE_W - 140) / 2.0, y + 16);
@@ -422,7 +424,47 @@ static void draw_tile(cairo_t *cr, int i)
     if (!settings && G.apps[i].pinned) draw_pin_badge(cr, x + TILE_W - 28, y + 28);
     fit_line(cr, G80_FONT_REGULAR, 30, 22, x + TILE_W / 2.0, y + 196, TILE_W - 20, 1, G80_COL_TEXT, name);
     if (state && *state) fit_line(cr, G80_FONT_REGULAR, 22, 22, x + TILE_W / 2.0, y + 230, TILE_W - 20, 1, G80_COL_TEXT2, state);
-    if (i == G.focus) g80_focus_ring(cr, x, y, TILE_W, TILE_H, 18);
+    if (focused) g80_focus_ring(cr, x, y, TILE_W, TILE_H, 18);
+}
+
+static void draw_tile(cairo_t *cr, int i)
+{
+    double x, y;
+    tile_rect(i, &x, &y);
+    draw_tile_at(cr, i, x, y, i >= G.napps ? "" : app_title_get(G.apps[i].id), T_TILE + i, i == G.focus);
+}
+
+static void draw_dots(cairo_t *cr, int n, int at, double y)
+{
+    double x0 = L_W / 2.0 - (n - 1) * 14.0;
+    int i;
+    for (i = 0; i < n; i++) {
+        cairo_new_path(cr);
+        cairo_arc(cr, x0 + i * 28.0, y, 6, 0, 2 * M_PI);
+        g80_set_color(cr, i == at ? G80_COL_FOCUS : G80_COL_TEXT2);
+        cairo_fill(cr);
+    }
+}
+
+/* The switcher (spec 30 §5.6): one row of cards, COLS at a time. sw_card: the i-th card shown. */
+#define SW_Y (L_HDR_H + 150)
+static double sw_card(int i, int vis) { return (L_W - (vis * TILE_W + (vis - 1) * GAP_X)) / 2.0 + i * (TILE_W + GAP_X); }
+
+static void draw_switch(cairo_t *cr)
+{
+    int idx[L_MAX_APPS], n = switch_list(idx, L_MAX_APPS), sel = switch_sel(idx, n), vis = n < COLS ? n : COLS, i;
+    if (sel < sw_top) sw_top = sel;
+    if (sel >= sw_top + vis) sw_top = sel - vis + 1;
+    if (sw_top > n - vis) sw_top = n - vis;
+    for (i = 0; i < vis; i++) {
+        const manifest *m = &G.apps[idx[sw_top + i]];
+        const char *t = app_title_get(m->id);
+        draw_tile_at(cr, idx[sw_top + i], sw_card(i, vis), SW_Y, *t ? t : switch_running(m) ? "Running" : "Starts again",
+                     T_SWITCH + idx[sw_top + i], sw_top + i == sel);
+    }
+    if (n > vis) draw_dots(cr, n, sel, SW_Y + TILE_H + 36);
+    fit_line(cr, G80_FONT_REGULAR, 28, 22, L_W / 2.0, SW_Y + TILE_H + 110, 1100, 1, G80_COL_TEXT2,
+             "Turn to choose, push to switch, BACK to cancel");
 }
 
 static void draw_grid(cairo_t *cr)
@@ -434,15 +476,7 @@ static void draw_grid(cairo_t *cr)
         double w = g80_text_width(cr, G80_FONT_REGULAR, 36, t);
         g80_text(cr, G80_FONT_REGULAR, 36, (L_W - w) / 2, 520, G80_COL_TEXT2, t);
     }
-    if (pages > 1) {
-        double x0 = L_W / 2.0 - (pages - 1) * 14.0;
-        for (i = 0; i < pages; i++) {
-            cairo_new_path(cr);
-            cairo_arc(cr, x0 + i * 28.0, DOTS_Y, 6, 0, 2 * M_PI);
-            g80_set_color(cr, i == page ? G80_COL_FOCUS : G80_COL_TEXT2);
-            cairo_fill(cr);
-        }
-    }
+    if (pages > 1) draw_dots(cr, pages, page, DOTS_Y);
 }
 
 static void clock_text(char *out, size_t n)
@@ -470,6 +504,7 @@ static void draw_header(cairo_t *cr)
     char clk[16];
     double w;
     if (G.screen == SCR_SETTINGS) title = "Settings";
+    else if (G.screen == SCR_SWITCH) title = "Switch app";
     else if (G.screen == SCR_INFO && menu_app() >= 0) title = G.apps[menu_app()].name;
     else if ((G.screen == SCR_APP || G.screen == SCR_MENU) && G.app.active) title = G.app.m.name;
     /* BACK button: rounded panel + a chevron drawn with lines */
@@ -503,6 +538,11 @@ static void draw_settings(cairo_t *cr)
         g80_set_color(cr, ptr_pressed == T_ROW + i ? G80_COL_PRESSED : G80_COL_PANEL);
         cairo_fill(cr);
         fit_line(cr, G80_FONT_REGULAR, 30, 22, ROW_X + 28, y + 59, ROW_W - 100, 0, col, rows[i].text);
+        if (rows[i].kind == R_HOLD) {     /* off, the hold still works inside Apps */
+            const char *v = G.hold_menu ? "On: everywhere" : "Off: only inside Apps";
+            g80_text(cr, G80_FONT_REGULAR, 28, ROW_X + ROW_W - 32 - g80_text_width(cr, G80_FONT_REGULAR, 28, v), y + 58,
+                     G.hold_menu ? G80_COL_FOCUS : G80_COL_TEXT2, v);
+        }
         if (rows[i].kind == R_ACTION) {   /* chevron ">" */
             g80_set_color(cr, G80_COL_TEXT2);
             cairo_set_line_width(cr, 5);
@@ -713,6 +753,7 @@ void ui_draw(cairo_t *cr)
     case SCR_GRID: draw_grid(cr); if (G.app_menu) draw_app_menu(cr); if (G.confirm) draw_confirm(cr); break;
     case SCR_SETTINGS: draw_settings(cr); if (G.confirm) draw_confirm(cr); break;
     case SCR_INFO: draw_settings(cr); break;
+    case SCR_SWITCH: draw_switch(cr); break;
     case SCR_MENU: draw_open_menu(cr); if (G.menu_edit) draw_adjuster(cr); break;
     case SCR_APP:
         if (G.app.active && !G.app.ready && now_ms() < G.app.t_open + 5000) {
@@ -792,6 +833,18 @@ static void settings_move(int d)
     G.set_focus = f;
     if (G.set_focus < G.set_scroll) G.set_scroll = G.set_focus;
     if (G.set_focus >= G.set_scroll + ROWS_VIS) G.set_scroll = G.set_focus - ROWS_VIS + 1;
+    request_redraw();
+}
+
+static void settings_push(void)
+{
+    if (G.set_focus >= nrows) return;
+    if (rows[G.set_focus].kind == R_ACTION) { G.confirm = CONFIRM_OFF; G.confirm_focus = 1; trace("confirm"); }
+    if (rows[G.set_focus].kind == R_HOLD) {
+        G.hold_menu = !G.hold_menu;
+        g80_log("settings: hold MENU on the car's screens %s", G.hold_menu ? "on" : "off");
+        settings_save();
+    }
     request_redraw();
 }
 
@@ -905,6 +958,18 @@ void ui_key(const keyev *k)
     int n = ui_tile_count(), page, slot;
     if (k->status != G80_PRESS) return;
     if (G.screen == SCR_OFF) { if (k->key == G80_KEY_BACK) shell_send("back"); return; }
+    if (G.screen == SCR_SWITCH) {
+        switch (k->key) {
+        case G80_KEY_JOG: switch_move(k->n); break;
+        case G80_KEY_LEFT: switch_move(-1); break;
+        case G80_KEY_RIGHT: switch_move(1); break;
+        case G80_KEY_PUSH: case G80_KEY_TUNE_PUSH: switch_push(); break;
+        case G80_KEY_BACK: switch_back("back"); break;
+        case G80_KEY_MENU: switch_back("menu"); break;
+        default: break;
+        }
+        return;
+    }
     if (G.screen == SCR_MENU && G.menu_edit) {
         switch (k->key) {
         case G80_KEY_JOG: adj_step(k->n); break;
@@ -950,9 +1015,7 @@ void ui_key(const keyev *k)
         case G80_KEY_JOG: settings_move(k->n); break;
         case G80_KEY_UP: settings_move(-1); break;
         case G80_KEY_DOWN: settings_move(1); break;
-        case G80_KEY_PUSH:
-            if (G.set_focus < nrows && rows[G.set_focus].kind == R_ACTION) { G.confirm = CONFIRM_OFF; G.confirm_focus = 1; trace("confirm"); request_redraw(); }
-            break;
+        case G80_KEY_PUSH: settings_push(); break;
         case G80_KEY_BACK: ui_set_screen(SCR_GRID); break;
         default: break;
         }
@@ -1021,6 +1084,14 @@ static int hit(int x, int y)
 {
     int i, n, page;
     if (x >= 8 && x < 104 && y >= 8 && y < 85) return T_BACKBTN;
+    if (G.screen == SCR_SWITCH) {
+        int idx[L_MAX_APPS], vis;
+        n = switch_list(idx, L_MAX_APPS);
+        vis = n < COLS ? n : COLS;
+        for (i = 0; i < vis && sw_top + i < n; i++)
+            if (x >= sw_card(i, vis) && x < sw_card(i, vis) + TILE_W && y >= SW_Y && y < SW_Y + TILE_H) return T_SWITCH + idx[sw_top + i];
+        return y >= L_HDR_H ? T_MENU_DISMISS : -1000;
+    }
     if (G.screen == SCR_MENU && G.menu_edit) {
         g80_button b[3];
         adj_buttons(b);
@@ -1088,14 +1159,16 @@ static void activate(int t)
         if (G.screen == SCR_MENU) open_menu_activate(t - T_MENU_ITEM);
         else app_menu_activate(t - T_MENU_ITEM);
     } else if (t == T_MENU_DISMISS) {
-        if (G.screen == SCR_MENU) host_menu_back("tap outside");
+        if (G.screen == SCR_SWITCH) switch_back("tap outside");
+        else if (G.screen == SCR_MENU) host_menu_back("tap outside");
         else app_menu_close();
+    } else if (t >= T_SWITCH) {
+        if (G.screen == SCR_SWITCH && t - T_SWITCH < G.napps) switch_pick(t - T_SWITCH);
     } else if (t >= T_DLG_OFF) {
         confirm_choose(t == T_DLG_OFF ? 0 : 1);
     } else if (t >= T_ROW) {
         G.set_focus = t - T_ROW;
-        if (rows[G.set_focus].kind == R_ACTION) { G.confirm = CONFIRM_OFF; G.confirm_focus = 1; trace("confirm"); }
-        request_redraw();
+        settings_push();
     } else if (t >= T_TILE && G.screen == SCR_GRID) {
         move_focus(t - T_TILE);
         open_tile(t - T_TILE);

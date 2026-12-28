@@ -200,7 +200,8 @@ Consequences:
 ## 9. Holding a key: what the factory does with it (2026-12-28)
 
 Asked for an app switcher on a held button. Read from the disassembly of `UIStateManagerDaemon` (9.2 firmware) **[V]** and
-the key lines of the car logs of excursions 2, 3, 4, 6 and 17 **[M]**. Not run in the emulator or on the car yet.
+the key lines of the car logs of excursions 2, 3, 4, 6 and 17 **[M]**; MENU run in the emulator with the real UISM and Xorg **[E]** (`tests/emulator_switch.sh`). No held
+MENU on the car yet.
 
 **How a hold is told.** MICOM sends a second key while the first is down: `KP_Begin` (evdev 76) = "the last key is held",
 `KP_Subtract` (74) = "held very long". UISM then sends the last key's event again with `keyStatus` 2 or 3. It is not special
@@ -210,7 +211,7 @@ to the voice button, but that is the only key it was measured on (0.91-1.01 s, g
 |---|---|---|
 | BACK (CCP, head unit) | release (`late KEY P`) [M] | **UISM turns it into HOME** (`home KEY P`, event 82) |
 | HOME | press, in the same millisecond [M] | no function of its own |
-| MENU | goes to the app in front | no function of its own |
+| MENU | goes to the app in front | no function of its own: **the app switcher**, launcher 1.14.0 (`specs/30_launcher.md` §5.6) |
 | voice, RADIO, MEDIA, NAVI / DEST, SETUP, DISPLAY | - | have their own `OnHandle...LongKey` |
 | MODE (steering wheel) | release | has a branch of its own (not followed to its end) |
 | jog push | press, to the app in front [M] | passed on to the app in front |
@@ -219,5 +220,12 @@ So BACK, MODE and the source keys are taken. **MENU and HOME are free.** Of thes
 the launcher can time press to release alone (no evdev, no grab). HOME has already gone to the home screen when a hold is
 recognised, and works from factory screens too, but needs a passive evdev reader (key 37) and `want-fg`.
 
-To check before relying on it: that MENU's release reaches app 25 (seen for BACK, HOME, tilts and push); and, for HOME, whether
-MICOM's held mark makes UISM go home a second time (its HOME case does not look at `keyStatus`), which would cover the switcher.
+**MENU, in the emulator [E]:** app 25 gets its press and its release (event 83 twice). Held for 3 s it gets nothing in between that looks like a new press: UISM
+turns X's key repeat off at its start (`XAutoRepeatOff`). On the home and radio screens a held MENU reaches the car as `KEY P[l]`, then `KEY P[KP_Begin]`; with
+"Hold Menu for app switch" on, neither does. Open until a car run: its evdev code on the car (38, KEY_L, by the factory's table, which was right for five other keys).
+
+**Coming to the front loses the driver's screen [E].** From the radio, `want-fg` (event 136) makes UISM file app 25 as opened from home: its log goes from
+`SetGuiStatesHistory(1)[7][121]` (radio) to `[112][121]` (app 25). `EVT_KEY_SOFT_BACK` then leads to the home screen, not to the radio (seen on
+the screen; the radio's sound was not looked at). Going back to the radio would need its own key event, and nobody tells app 25 what was in front.
+
+To check before using HOME: whether MICOM's held mark makes UISM go home a second time (its HOME case does not look at `keyStatus`), which would cover the switcher.

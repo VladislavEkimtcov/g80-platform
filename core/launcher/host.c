@@ -467,7 +467,7 @@ static void close_one(hosted *a, const char *why, int kill_now, unsigned term_ms
     a->pid = 0;
     a->back_wait = 0;
     a->t_stop = 0;
-    if (a == &G.app && (G.screen == SCR_APP || G.screen == SCR_MENU)) ui_set_screen(SCR_GRID);   /* a parked app closes behind the grid/settings */
+    if (a == &G.app && (G.screen == SCR_APP || G.screen == SCR_MENU || (G.screen == SCR_SWITCH && !a->parked))) ui_set_screen(SCR_GRID);   /* a parked app closes behind the grid/settings */
     a->parked = 0;
     a->menu = 0;
     a->pop = 0;
@@ -547,12 +547,10 @@ void host_unpark(const char *why)
 /* host_menu_*: the launcher's app menu over a fullscreen app (spec 30 §5.2). The app is hidden as for a
  * park (window unmapped, "bg"; a non-resident app is SIGSTOPped as for any "bg"), so nothing of it (a
  * video overlay included) is in front of the menu. */
-void host_menu_open(void)
+void host_cover(void)
 {
     hosted *a = &G.app;
     if (!a->active || a->parked || a->menu) return;
-    g80_log("menu %s: open", a->m.id);
-    trace("appmenu %s", a->m.id);
     if (a->mapped && a->wid) { G.w->ops->child_unmap(G.w, a->wid); trace("unmap %s", a->m.id); }
     a->mapped = 0;
     a->back_wait = 0;
@@ -562,6 +560,15 @@ void host_menu_open(void)
         if (!a->m.resident) a->t_stop = now_ms() + T_STOP_MS;
     }
     a->menu = 1;
+}
+
+void host_menu_open(void)
+{
+    hosted *a = &G.app;
+    if (!a->active || a->parked || a->menu) return;
+    g80_log("menu %s: open", a->m.id);
+    trace("appmenu %s", a->m.id);
+    host_cover();
     ui_set_screen(SCR_MENU);
 }
 

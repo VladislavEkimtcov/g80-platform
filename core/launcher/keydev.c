@@ -14,16 +14,17 @@
  *   voice 1|0    the voice button, held, is an app's (from the start: 0, it is the car's alone)
  *   siri 1|0     that app listens: every voice press is its, from its down edge
  *   call 1|0     CALL and END are an app's
+ *   menu 1|0     MENU, held for 500 ms, is the app switcher (spec 30 §5.6); a short press is sent on when it is released
  *   pass 1|0     the car is using its microphone (call, own voice command): every key goes to the car
  *   holdms N     from when on a voice press is a hold (200 to 900, 500)
  *   hb           the launcher lives (every line says so; none for 6 s: every key goes to the car until the next one)
  *   quit
- * stdout: ready | pre | hold | up | tap | next 1|0 | prev 1|0 | call 1|0 | end 1|0 | error TEXT
+ * stdout: ready | pre | hold | up | tap | next 1|0 | prev 1|0 | call 1|0 | end 1|0 | menu hold | error TEXT
  *   pre = held for 250 ms, hold = this press is the app's (now down), up = its release, tap = a short press, sent on
  *   A release always goes the way its press went.
  *
  * Codes: 16 and 17 (panel) and 59 and 76 (voice) were seen on the car; 61 to 65 (wheel) follow from the factory's table, whose
- * 59 was right. A wrong one costs nothing: that key keeps doing what the car does with it.
+ * 59 was right; so does MENU, 38, next to BACK, 36, and HOME, 37. A wrong one costs nothing: that key keeps doing what the car does with it.
  *
  * It must never cost the driver a button: the grab is taken only when Xorg has the stand-in and no key is held; it
  * is given back only when no key is held (3 s at most); alarm() ends the process if its loop hangs, and the kernel
@@ -52,6 +53,9 @@ enum { V_IDLE, V_WAIT, V_SIRI, V_PASS };
 #define TAP_GAP_MS 60                   /* a sent-on press is this long (the car's own: 102 ms) */
 
 #define K_CALL 61
+#define K_MENU 38
+#define K_LONGER 74
+#define MENU_HOLD_MS 500
 #define K_END 62
 
 /* the keys that are ours or the car's as a whole: from their press to their release */
@@ -66,7 +70,9 @@ static const struct { int code, group; const char *down, *up; } PLAIN[] = {
 typedef struct logic {
     int voice, longk, hold_ms, pre_ms;
     int siri, pass, voice_on, media, call;
-    int v, pre_said, long_down;
+    int v, pre_said, long_down[2];
+    int menu, m;                        /* MENU: wanted; V_*, V_SIRI = this press is the switcher's */
+    int64_t m_t0, m_up_at;
     int64_t t0, up_at;                  /* up_at: when a sent-on press is released, 0 = none */
     int taken[N_PLAIN];
 } logic;
@@ -79,6 +85,51 @@ static void tap_end(logic *g)
     if (g->up_at) {
         g->up_at = 0;
         emit(g->voice, 0);
+    }
+}
+
+static void menu_tap_end(logic *g)
+{
+    if (g->m_up_at) {
+        g->m_up_at = 0;
+        emit(K_MENU, 0);
+    }
+}
+
+static void menu_tick(logic *g, int64_t now)
+{
+    if (g->m_up_at && now >= g->m_up_at)
+        menu_tap_end(g);
+    if (g->m != V_WAIT)
+        return;
+    if (g->pass || !g->menu) {
+        g->m = V_PASS;
+        emit(K_MENU, 1);
+    } else if (now - g->m_t0 >= MENU_HOLD_MS) {
+        g->m = V_SIRI;
+        say("menu hold");
+    }
+}
+
+static void on_menu(logic *g, int val, int64_t now)
+{
+    int was = g->m;
+    if (val == 1) {
+        menu_tap_end(g);
+        g->m = g->pass || !g->menu ? V_PASS : V_WAIT;
+        g->m_t0 = now;
+        if (g->m == V_PASS)
+            emit(K_MENU, 1);
+    } else if (val == 0) {
+        g->m = V_IDLE;
+        if (was == V_WAIT) {
+            emit(K_MENU, 1);
+            g->m_up_at = now + TAP_GAP_MS;
+        } else if (was == V_PASS) {
+            emit(K_MENU, 0);
+        }
+    } else if (was == V_PASS) {
+        emit(K_MENU, val);
     }
 }
 
@@ -104,6 +155,7 @@ static void on_tick(logic *g, int64_t now)
 {
     if (g->up_at && now >= g->up_at)
         tap_end(g);
+    menu_tick(g, now);
     if (g->v != V_WAIT)
         return;
     if (g->pass || !g->voice_on) {      /* a call came in: the press is the car's after all */
@@ -124,12 +176,19 @@ static void on_tick(logic *g, int64_t now)
 static void on_key(logic *g, int code, int val, int64_t now)
 {
     on_tick(g, now);
-    if (code == g->longk) {             /* the MICOM's "held" pulse: it opens Bluetooth Siri in the car */
-        int ours = g->v == V_SIRI || g->v == V_WAIT || (g->siri && !g->pass && g->voice_on);
-        if (val ? ours : !g->long_down)
+    if (code == g->longk || code == K_LONGER) {
+        /* the MICOM's "held" and "held very long" pulses: the first opens Bluetooth Siri in the car. UISM takes them for the last
+         * key IT saw: after a MENU we kept that may be BACK, and a held BACK is HOME (docs/33 §9) */
+        int ours = g->v == V_SIRI || g->v == V_WAIT || (g->siri && !g->pass && g->voice_on) || g->m == V_SIRI || g->m == V_WAIT;
+        int *down = &g->long_down[code == K_LONGER];
+        if (val ? ours : !*down)
             return;                     /* and a release goes the way its press went */
-        g->long_down = val != 0;
+        *down = val != 0;
         emit(code, val);
+        return;
+    }
+    if (code == K_MENU) {
+        on_menu(g, val, now);
         return;
     }
     if (code != g->voice) {
@@ -177,7 +236,8 @@ static int setting(logic *g, const char *name, int n)
         return 1;
     }
     int *to = !strcmp(name, "siri") ? &g->siri : !strcmp(name, "pass") ? &g->pass : !strcmp(name, "voice") ? &g->voice_on :
-              !strcmp(name, "media") ? &g->media : !strcmp(name, "call") ? &g->call : NULL;
+              !strcmp(name, "media") ? &g->media : !strcmp(name, "call") ? &g->call :
+              !strcmp(name, "menu") ? &g->menu : NULL;
     if (!to || n < 0 || n > 1)
         return 0;
     *to = n;
@@ -251,7 +311,12 @@ static int64_t next_ms(const logic *g, int64_t now)       /* until on_tick has s
         w = g->t0 + (g->pre_said ? g->hold_ms : g->pre_ms) - now;
     if (g->up_at && (w < 0 || g->up_at - now < w))
         w = g->up_at - now;
-    return (g->v == V_WAIT || g->up_at) && w < 0 ? 0 : w;
+    if ((g->v == V_WAIT || g->up_at) && w < 0)
+        w = 0;
+    int64_t m = g->m_up_at ? g->m_up_at - now : g->m == V_WAIT ? g->m_t0 + MENU_HOLD_MS - now : -1;
+    if ((g->m_up_at || g->m == V_WAIT) && m < 0)
+        m = 0;
+    return w < 0 || (m >= 0 && m < w) ? m : w;
 }
 
 static void put(int type, int code, int val)
@@ -453,7 +518,7 @@ static int run(logic *g, const char *buttons, const char *uinput)
         if (alone)
             g->pass = 1;                /* nobody to answer: the car gets every key */
         on_tick(g, now);
-        if (end && ((!any_down() && !g->up_at) || now >= end))
+        if (end && ((!any_down() && !g->up_at && !g->m_up_at) || now >= end))
             break;
         int64_t w = next_ms(g, now);
         if (w < 0 || w > 500)
