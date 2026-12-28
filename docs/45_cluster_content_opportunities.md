@@ -192,7 +192,7 @@ Q3: whether the cluster shows a text whose TP id does not match the current sour
 | :--- | :--- | :--- |
 | Q1 | Does this car's cluster show the Bluetooth song title today? (`variant.AdvancedCluster`, doc 41 §7) | **Ask the owner**: they have seen it or not |
 | Q2 | How many characters does the cluster show, does it scroll, which glyphs does it draw (`·`, `–`, accents)? | car, parked: send test strings, ask Yes/No |
-| Q3 | Is a text shown when its TP id does not match the current OpState in `0x114`? | car, same run |
+| Q3 | Is a text shown when its TP id does not match the current OpState in `0x114`? **No** (car, drives up to 2026-12-27: `0x4E2` texts without the Jukebox state, the cluster stayed on the old input) | answered |
 | Q4 | Does a second send right after the factory's replace it cleanly, without flicker? | car, same run |
 | Q5 | Field offsets of `BTMUSIC_CURRENT_PLAY_INFO` | no car: disassemble `AppMediaPlayer` around the `EngineAudio.cpp:745-755` code (`QString::fromUtf8` on three pointers into the payload), then check against an eavesdropped event in the car run |
 | Q6 | What `AppBtPhone` receives from the cluster (§1.4) | eavesdrop `LgeDBus_EventCANTPMicomSend` during the same car run |

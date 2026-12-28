@@ -63,6 +63,12 @@ Facts worth knowing before synthesizing anything:
 
 * The frame is only sent while cluster update is enabled and no call is in
   progress (`IsClusterUpdate() && !IsCalling()`).
+* `AppBtPhone` sends it, too, from a table of call states: `0x74`, `0x72`, and `0x73` when the call is over
+  **[disasm]**; on the car `0x71` to `0x74` came as `7x FF FF FF FF FF FF FF`, and the radio's own state
+  0.1 s after `0x73` **[car, 2026-12-23]**. Never write over `0x71`, `0x72` or `0x74`.
+* It is sent on a change only (with a song's time: once a second). Who starts later has not heard it.
+* Event 6025 `EVT_UPDATE_CLUSTER` from UISM (command 5, display 5) makes `AppRadio`, `AppXMAudio` or
+  `AppMediaPlayer` send its state and text again **[source, disasm]**.
 * Pandora's progress variant sends **placeholder values** for every field it
   does not have (tuner area `0x7`, preset `0x1F`, track `0xFFFF`, frequency
   `0x1FF`, disc `0xF`; only OpState and play time are real,
