@@ -737,6 +737,51 @@ class TestCoreAndCardInstall(unittest.TestCase):
         self.assertTrue((usb / "2017_G80_9_2_in_touch_USA.ver").is_file())
         self.assertIn("<version>XX.TST.SOP.10.011</version>", (usb / ".lge.upgrade.xml").read_text())
 
+    def _update_dir(self, name, *vers):
+        upd = self.tmp / name
+        upd.mkdir()
+        (upd / ".lge.upgrade.xml").write_bytes(b"<upgrade>\r\n<version>XX.TST.SOP.10.010</version>\r\n</upgrade>\r\n")
+        for v in vers:
+            (upd / v).write_text("%s|AppUpgrade|1|0|0|0\n%s|.lge.upgrade.xml|2|0|0|0\n" % (v[:-4], v[:-4]))
+        return upd
+
+    def test_update_dir_of_another_car(self):
+        """The .ver is named after the car's package: the update folder says which, not a name in our code."""
+        name = "2016_Genesis_9_2_in_touch_USA.ver"
+        upd = self._update_dir("update_2016", name)
+        usb = self.tmp / "usb_2016"
+        usb.mkdir()
+        install_card(usb, core_pkg=self.core_pkg, arm="install", update_dir=upd, app_pkgs=[self.app1_pkg])
+        self.assertEqual([p.name for p in usb.glob("*.ver")], [name])
+        state = (usb / "g80apps" / ".installer" / "STATE").read_text()
+        self.assertIn("root %s " % name, state)
+        self.assertIn("|AppUpgrade|1|", (usb / name).read_text())
+        self.assertNotIn("|AppUpgrade|1|0|0|", (usb / name).read_text())      # CRC and size of ours filled in
+
+        # armed again from another folder: still one .ver, or the arm after that would refuse the card
+        for upd2 in (self._update_dir("update_2017", "2017_G80_9_2_in_touch_USA.ver"), upd):
+            install_card(usb, core_pkg=self.core_pkg, arm="install", update_dir=upd2, app_pkgs=[self.app1_pkg])
+            self.assertEqual([p.name for p in usb.glob("*.ver")], [name])
+
+    def test_own_ver_of_another_car_is_kept(self):
+        """A 2016 card has its own .ver: stashed under its own name, the update folder is not asked."""
+        name = "2016_Genesis_9_2_in_touch_USA.ver"
+        src = self._update_dir("card_2016", name)
+        (src / "AppUpgrade").write_bytes(b"factory updater")
+        own = (src / name).read_bytes()
+        install_card(src, core_pkg=self.core_pkg, arm="install", app_pkgs=[self.app1_pkg])
+        self.assertEqual((src / "g80apps" / ".installer" / "stash" / name).read_bytes(), own)
+        self.assertEqual([p.name for p in src.glob("*.ver")], [name])
+
+    def test_update_dir_without_one_clear_ver(self):
+        for i, (vers, why) in enumerate((((), "no .ver file"), (("a.ver", "b.ver"), "more than one .ver"))):
+            upd = self._update_dir("update_bad%d" % i, *vers)
+            usb = self.tmp / ("usb_bad%d" % i)
+            usb.mkdir()
+            with self.assertRaisesRegex(CardError, why):
+                install_card(usb, core_pkg=self.core_pkg, arm="install", update_dir=upd, app_pkgs=[self.app1_pkg])
+            self.assertEqual(snapshot_tree(usb), {})      # nothing written
+
     def test_refusals(self):
         # 1. Magic card (AppUpgrade.oem)
         c1 = self.tmp / "magic1"

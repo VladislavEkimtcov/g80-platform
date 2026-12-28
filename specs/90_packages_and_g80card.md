@@ -94,7 +94,9 @@ same functions).
     `AppUpgrade` at the root comes from `payload/AppUpgrade`;
   * without `--arm`, an earlier arm's `.installer/` payload is carried across unchanged (frozen §4);
   * root files when the card has nothing to stash (a blank USB stick): from `--update-dir` or
-    `$G80_UPDATE_DIR` when given (the frozen builder's way); otherwise from our own templates
+    `$G80_UPDATE_DIR` when given (the `.ver` is the folder's only one, whatever car it is named after: none or
+    several is refused before anything is written; the frozen builder knows only the 2017 G80 name; a card armed
+    again keeps the `.ver` name it has); otherwise from our own templates
     (`g80card/templates.py`, T1.3): a minimal `.lge.upgrade.xml` (`upgrade-mode`, `build-date`, `version`,
     `versionCountry`, CRLF) with the core package's SUPPORTED build and date, and a minimal `.ver` in the
     factory line format; the arm step bumps the version and fills in the CRCs as for any card. Emulator

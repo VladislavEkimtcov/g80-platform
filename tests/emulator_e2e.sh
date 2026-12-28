@@ -89,7 +89,12 @@ SCALE=1; [ -n "$FAST" ] && SCALE=0.25
 OEM=${G80_OEM_STOCK:-$HOME/Downloads/NaU/magic_sd/g80mod/oem_stock}
 LIST=${G80_OEM_LIST:-$HOME/Downloads/NaU/oem_sd_card_backup_20261120/files_sha256.txt}
 NAVI=${G80_NAVI_APPS_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked/navi_apps}
-VER=2017_G80_9_2_in_touch_USA.ver
+# the package's own .ver, named after the car it is for (2017_G80_..., 2016_Genesis_...): the only one in $OEM
+VER=$(cd "$OEM" 2>/dev/null && ls -- *.ver 2>/dev/null)
+case "$VER" in
+    '') echo "no .ver file in $OEM (G80_OEM_STOCK: the factory update's root files)" >&2; exit 1 ;;
+    *[[:space:]]*) echo "more than one .ver in $OEM (or a space in its name): $VER" >&2; exit 1 ;;
+esac
 PKG="AppUpgrade .lge.upgrade.xml .lge.upgrade_enc.xml $VER"
 
 PASS=0; FAIL=0
@@ -527,6 +532,9 @@ if gx '[ -e /usr_data/g80 ] && echo Y' | grep -q Y; then
     gx 'rm -rf /usr_data/g80; if [ -e /app/g80cp ]; then mount -n -o remount,rw /; rm -rf /app/g80cp; sync; mount -n -o remount,ro /; fi; sync' 30 >/dev/null
     echo "       removed a stale /usr_data/g80 (and /app/g80cp) left in the snapshot by an older run"
 fi
+# a new unit has no font cache; a snapshot taken after any GTK program ran as root has one, and hides an install that does
+# not make it (that is how the slow first text stayed unseen until 2026-12-28)
+gx 'rm -rf /var/cache/fontconfig; sync' 30 >/dev/null
 gx '[ -e /usr_data/g80 ] || [ -e /app/g80cp ] || echo Y' | grep -q Y && ok "unpatched DIS: no /usr_data/g80, no /app/g80cp" || bad "stale Apps state on the unit"
 armed_in_slot && ok "the armed cartridge is in the SD slot" || { bad "card not armed at /navi" "$(card_state)"; exit 1; }
 gx 'cat /proc/mounts' > "$EV/E0_mounts.txt"; echo "       /navi options: $(navi_opts)"
@@ -622,6 +630,10 @@ for S in $SCEN; do
         fin=$(gx "tail -n +$((n0 + 1)) /log_data/log/log.log | grep -a 'OnUpgradeAppFinished' | tail -1")
         { [ -z "$fin" ] || printf '%s' "$fin" | grep -q 'exitCode=0'; } \
             && ok "UISM: upgrade app ran until the reset (${fin:+exitCode=0}${fin:-no OnUpgradeAppFinished})" || bad "upgrade app exit" "$fin"
+        grep -q 'system font cache is up to date' "$EV/E3/REPORT.txt" 2>/dev/null && ok "the installer ran fc-cache" || bad "no font cache line in the report" "$(grep -i font "$EV/E3/REPORT.txt" 2>/dev/null)"
+        gx 'printf "import time, cairo\nc = cairo.Context(cairo.ImageSurface(0, 9, 9)); t = time.time()\nc.select_font_face(\"Sans\"); c.text_extents(\"x\")\nprint(int((time.time() - t) * 1000))\n" > /tmp/first_text.py' >/dev/null
+        ft=$(gx "su meego -c 'HOME=/nonexistent python /tmp/first_text.py'" 60 | tr -dc 0-9)
+        [ -n "$ft" ] && [ "$ft" -lt 3000 ] && ok "an app's first text takes $ft ms (without the font cache: 18 s and more)" || bad "first text of an app: '${ft:-no answer}' ms"
         [ "$(code)" = installed ] && ok "install: INSTALLED, ended by itself after $T_RUN s" || bad "install result '$(code)'" "$(gx "tail -40 $R/REPORT.txt")"
         gx "tail -n +$((n0 + 1)) /log_data/log/log.log | grep -a -c 'Launch XMDATA'" | grep -q '^[1-9]' \
             && ok "UISM relaunched app 25 itself" || bad "no relaunch by UISM" "$(gx "sed -n '/Live swap/,\$p' $R/REPORT.txt")"

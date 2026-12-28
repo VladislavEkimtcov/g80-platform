@@ -28,6 +28,7 @@ The package is also importable directly (`import g80card`) for use by the deskto
 - `pack-core`: Packs `g80.core` from a built `g80-platform` tree (`build/`, `core/install/`, `sdk/python/g80guide/`, `tools/`), running host ELF/NEEDED/lint/listing checks and optional rootfs firmware checks when `G80_FW_DIR/rootfs` exists.
 - `check`: Validates a `.g80pkg` against every rule in spec 90 section 1.
 - `install`: Replaces `g80apps/` on `<card-root>` with the given app packages, preserving `Documents/` and `.installer/` state, and optionally arms the card (`--arm install|restore|stock`) using `--core`.
+  `--update-dir` (or `$G80_UPDATE_DIR`) is a factory update folder of any car on this platform, for a card without update files of its own: its single `.ver` is used under its own name (`2017_G80_…`, `2016_Genesis_…`); none or several is an error.
 - `state`: Prints `state`, `action`, `apps`, `stash`, `root`, and `g80cp_off` lines for `<card-root>`.
 - `index-check`: Validates `index.json` against [specs/91_source_index.md](../specs/91_source_index.md) section 2, and when `--sig` and `--pub` are given, verifies the minisign signature (both `ED` prehashed BLAKE2b-512 and `Ed` raw) first.
 - `index-sign`: Signs `index.json` using the 64-hex Ed25519 seed from `--seed-env` (default `G80_INDEX_SEED`) and writes `index.json.minisig` next to it.

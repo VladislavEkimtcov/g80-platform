@@ -398,6 +398,24 @@ programs still had the device open. **An overlay made before this date needs it 
 `g80emu wait`, `g80emu fixup`, `g80emu stop`; then take again any snapshot that your tests revert to
 (`tests/emulator_e2e.sh` refuses an overlay without it).
 
+### The first text of an app takes 10 seconds and more: no font cache (found 2026-12-28)
+
+Reported by [stevegf3675](https://github.com/VladislavEkimtcov/g80-platform/issues/1) on 2016 Genesis firmware.
+
+Symptom: on a fresh overlay CarPlay (any app that draws text through GTK or cairo's "Sans") stays blank for 10 to 30 s at
+**every** start. It does not answer the launcher meanwhile, so a BACK closes it.
+
+Cause: fontconfig 2.8 looks for its cache in `/var/cache/fontconfig` and `~/.fontconfig`. A new unit has neither. Apps run as
+`meego`, who cannot write the first; their home is on the FAT card, where fontconfig cannot make its lock (a hard link). So
+each start reads all fonts again. Measured in the emulator, first text as `meego`: 18 to 29 s without the cache, 0.1 s with it.
+fontconfig 2.8 knows neither `XDG_CACHE_HOME` nor a variable for the cache folder, so an environment variable does not help.
+
+Fix: the installer (v9, system 1.17.1) runs the unit's own `fc-cache` as root. On a unit installed before that:
+`emulator/g80emu exec 'umask 022; fc-cache' 60`, once.
+
+Not seen on a car: the install card's own screens are GTK as root, which makes the cache as a side effect. For the same reason
+a snapshot taken after such a run hides the problem; `tests/emulator_e2e.sh` therefore removes the cache first.
+
 | Symptom | Fix |
 | :--- | :--- |
 | `wait` times out but `shot` shows a booted console | Run `wait` again. Each connection sends Ctrl-C to clear half-typed input left over from boot. |

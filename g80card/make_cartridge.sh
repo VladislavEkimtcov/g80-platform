@@ -1,4 +1,12 @@
 #!/bin/bash
+# FROZEN: do not build cards with this script and do not improve it. It is kept only as the reference that
+# g80card/tests/parity.sh compares the Python g80card with (AGENTS.md "Versions"). Build cards with
+# `python3 -m g80card install` or the desktop installer; fix things in g80card/g80card/.
+#
+# Known limit, left as it is on purpose: VER below names the 2017 G80 package. It is used only for a card that has
+# no .ver of its own (a card's own .ver is found by *.ver, whatever its name). g80card takes the name from the
+# update folder instead (card.py find_ver_file), so a 2016 Genesis or another car's package works there.
+#
 # Build the Apps cartridge (apps/specs/70_cartridge.md sections 2-4, 6):
 #
 #   apps/tools/make_cartridge.sh <card root> [--arm install|restore|stock] [--no-build] [--no-eject]
@@ -35,7 +43,7 @@ apps=$(cd "$here/.." && pwd)        # g80-platform root (was apps/ in the monore
 repo=$apps
 src=${G80_UPDATE_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA}
 FW=${G80_FW_DIR:-$HOME/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked}/rootfs
-VER=2017_G80_9_2_in_touch_USA.ver
+VER=2017_G80_9_2_in_touch_USA.ver      # the reference is 2017-only on purpose, see FROZEN at the top
 inst=$apps/core/install
 x15=$apps/sdk/python/g80guide
 QMP=$apps/tools/qm_patch.py

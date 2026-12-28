@@ -27,7 +27,6 @@ class ReadBackError(CardError):
 
 
 DEFAULT_UPDATE_DIR = "~/Downloads/NaU/2017_G80_9_2_in_touch_USA"
-DEFAULT_VER_NAME = "2017_G80_9_2_in_touch_USA.ver"
 OURS_MARKER = b"G80 Apps: checked installer"
 G80CP_OFF_TEXT = "Apps off: with this card in, the factory SiriusXM Data app runs (spec 10 section 2)\n"
 INSTALLER_KEEP_CARRY = ("stash", "STATE", "armed")
@@ -311,6 +310,20 @@ def _root_ver_files(root: Path) -> List[str]:
     )
 
 
+def find_ver_file(update_dir: Union[str, Path]) -> Path:
+    """The .ver of a factory update folder, whatever the car it is for.
+
+    Hyundai names it after the package (2017_G80_9_2_in_touch_USA.ver, 2016_Genesis_9_2_in_touch_USA.ver, ...) and
+    ships exactly one, so the folder says which name is right. None or several is refused, never guessed."""
+    d = Path(update_dir)
+    vers = _root_ver_files(d) if d.is_dir() else []
+    if not vers:
+        raise CardError(f"no .ver file in the update folder {d}")
+    if len(vers) > 1:
+        raise CardError(f"more than one .ver in the update folder {d} ({', '.join(vers)}): keep only this car's")
+    return d / vers[0]
+
+
 def _root_install_files(root: Path) -> List[str]:
     names: List[str] = []
     for candidate in ("AppUpgrade", ".lge.upgrade.xml"):
@@ -555,6 +568,7 @@ def install_card(
     # frozen builder does; otherwise our own templates (T1.3, templates.py), made from the core's SUPPORTED line.
     explicit_update = update_dir if update_dir is not None else os.environ.get("G80_UPDATE_DIR")
     template_tmp: Optional[str] = None
+    fallback_ver: Optional[Path] = None      # the update folder's .ver, for a card that has none of its own
     resolved_update_dir = Path(os.path.expanduser(str(explicit_update) if explicit_update else DEFAULT_UPDATE_DIR))
     if arm is not None:
         if card_st in ("", "disarmed"):
@@ -607,8 +621,8 @@ def install_card(
                 raise CardError(f"no root-file templates from the core package: {exc}") from exc
         if not will_have_xml and not (resolved_update_dir / ".lge.upgrade.xml").is_file():
             raise CardError(f"missing {resolved_update_dir / '.lge.upgrade.xml'}")
-        if not will_have_ver and not (resolved_update_dir / DEFAULT_VER_NAME).is_file():
-            raise CardError(f"missing {resolved_update_dir / DEFAULT_VER_NAME}")
+        if not will_have_ver:
+            fallback_ver = find_ver_file(resolved_update_dir)
 
     if not validated_apps:
         _warn("no app is on the card (the launcher shows only Settings)")
@@ -715,7 +729,12 @@ def install_card(
                 stash_records.append((fname, expected_sha))
             print("re-arm: stash kept")
 
-        sv = next((fn for fn, _ in stash_records if fn.endswith(".ver")), DEFAULT_VER_NAME)
+        # The card's own .ver keeps its name. A card without one gets the update folder's; armed again, it keeps the name
+        # it got the first time (a second .ver beside it would make the next arm refuse the card).
+        sv = next((fn for fn, _ in stash_records if fn.endswith(".ver")), None)
+        if sv is None:
+            assert fallback_ver is not None      # looked up before anything was written
+            sv = root_vers[0] if root_vers else fallback_ver.name
         stashed_xml = stash_dir / ".lge.upgrade.xml"
         if stashed_xml.is_file():
             _copy_file_plain(stashed_xml, root / ".lge.upgrade.xml", mode=0o644)
@@ -726,7 +745,8 @@ def install_card(
         if stashed_ver.is_file():
             _copy_file_plain(stashed_ver, root / sv, mode=0o644)
         else:
-            _copy_file_plain(resolved_update_dir / DEFAULT_VER_NAME, root / sv, mode=0o644)
+            assert fallback_ver is not None
+            _copy_file_plain(fallback_ver, root / sv, mode=0o644)
 
         _old_v, new_v = bump_upgrade_version_file(root / ".lge.upgrade.xml")
         _write_file_plain(root / "AppUpgrade", app_upgrade_bytes, mode=0o755)

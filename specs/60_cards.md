@@ -66,6 +66,11 @@ Amendments (ultrareview 2026-11-30, installer v3):
 * **Lock** `/tmp/g80cp.lock` is a symlink whose target is the owner's pid (`ln -sn`: created with its content
   in one step). A lock whose pid is gone is renamed away (atomic; only one run wins) and re-checked before it
   is replaced. A lock without a pid, a directory, or a lost race = `busy`, no change. Only the owner removes it.
+* **Font cache** (installer v9, 2026-12-28): after the files are in place, an install runs the unit's own
+  `/usr/bin/fc-cache` as root (umask 022, stopped after 60 s). It makes `/var/cache/fontconfig` on `/rw_data`, which
+  only root can (docs/10 §8, "The first text of an app takes 10 seconds and more"). It never fails an install: any
+  trouble is a NOTE in the report. Restore leaves the cache: the factory system makes the same files whenever a
+  GTK program runs as root.
 
 ## 3. Start the new app 25 without a restart (install) / the factory one (restore)
 

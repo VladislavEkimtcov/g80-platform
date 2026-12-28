@@ -73,9 +73,9 @@
 # write UISM's relaunch lines (=silent: only a new app 25 process appears), G80_TEST_START=<cmd> stands in for the fallback start,
 # G80_TEST_FAIL_TREE=<dest> makes that tree's install fail (rollback test), G80_TEST_CUT=disarm<n> kills
 # this run right after disarm step n (1-3: a power cut), G80_TEST_DAMAGE_STASH=<name> damages that stash
-# file just before the disarm.
+# file just before the disarm, G80_TEST_FC_LIMIT=<half seconds> shortens the wait for fc-cache.
 
-INSTALLER_VERSION=8
+INSTALLER_VERSION=9
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export LANG=C LC_ALL=C
 umask 022
@@ -986,6 +986,29 @@ if [ "$ACTION" = stock ]; then
 fi
 
 
+# font_cache: have the unit's own fc-cache make the system font cache (/var/cache/fontconfig, on /rw_data).
+# Only root can: apps run as meego and their other place for it, ~/.fontconfig, is on the FAT card, where
+# fontconfig 2.8 cannot make its lock (a hard link). Without the cache every start of an app that draws text through
+# fontconfig (GTK, cairo's "Sans") reads all fonts again: 18-29 s in the emulator instead of 0.1 s, and a BACK pressed
+# meanwhile closes the app. The guide's screens make the cache as a side effect (GTK as root); this does not rely on it.
+# Nice to have, never a reason to fail: a time limit, and nothing but a line in the report.
+font_cache() {
+    local fc=$R/usr/bin/fc-cache pid n=0 rc
+    [ -x "$fc" ] || { note "font cache: no fc-cache on this unit (apps may start slowly)"; return 0; }
+    ( umask 022; exec "$fc" ) >/dev/null 2>&1 </dev/null 9>&- &
+    pid=$!
+    while kill -0 $pid 2>/dev/null && [ $n -lt "${G80_TEST_FC_LIMIT:-120}" ]; do nap; n=$((n + 1)); done
+    if kill -0 $pid 2>/dev/null; then
+        kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null
+        note "font cache: fc-cache took too long and was stopped (apps may start slowly)"
+        return 0
+    fi
+    wait $pid; rc=$?
+    if [ $rc = 0 ]; then say "  fonts    system font cache is up to date ($((n / 2)) s)"
+    else note "font cache: fc-cache ended with $rc (apps may start slowly)"; fi
+    return 0
+}
+
 if [ "$ACTION" = install ]; then
     do_mkdirs || finish nochange "NO CHANGE MADE: could not create the folders under /usr_data/g80"
     root_rw || finish nochange "NO CHANGE MADE: could not make the root filesystem writable"
@@ -1053,6 +1076,7 @@ if [ "$ACTION" = install ]; then
         } > "$STATE_FILE.g80new" && sync && mv -f "$STATE_FILE.g80new" "$STATE_FILE"
     }
     root_ro
+    font_cache
     RESTART_WHY=$DONE_LIST
     if live_swap shell; then
         succeed installed "INSTALLED: Apps is running"
