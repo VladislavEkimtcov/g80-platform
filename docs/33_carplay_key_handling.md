@@ -196,3 +196,28 @@ Consequences:
   the bottom band) behaves the same in R; hiding it there is not urgent (owner 2026-12-03, docs/37 M4).
 - To draw an opaque box over video (a CarPlay strip, a band), alpha must be 0xFF: an ARGB visual, or
   Xrender/cairo fills rather than the window background. A depth-24 background is "see-through over video".
+
+## 9. Holding a key: what the factory does with it (2026-12-28)
+
+Asked for an app switcher on a held button. Read from the disassembly of `UIStateManagerDaemon` (9.2 firmware) **[V]** and
+the key lines of the car logs of excursions 2, 3, 4, 6 and 17 **[M]**. Not run in the emulator or on the car yet.
+
+**How a hold is told.** MICOM sends a second key while the first is down: `KP_Begin` (evdev 76) = "the last key is held",
+`KP_Subtract` (74) = "held very long". UISM then sends the last key's event again with `keyStatus` 2 or 3. It is not special
+to the voice button, but that is the only key it was measured on (0.91-1.01 s, g80-app-carplay docs/54). No held key is in those logs.
+
+| Key | Acts on | Held |
+|---|---|---|
+| BACK (CCP, head unit) | release (`late KEY P`) [M] | **UISM turns it into HOME** (`home KEY P`, event 82) |
+| HOME | press, in the same millisecond [M] | no function of its own |
+| MENU | goes to the app in front | no function of its own |
+| voice, RADIO, MEDIA, NAVI / DEST, SETUP, DISPLAY | - | have their own `OnHandle...LongKey` |
+| MODE (steering wheel) | release | has a branch of its own (not followed to its end) |
+| jog push | press, to the app in front [M] | passed on to the app in front |
+
+So BACK, MODE and the source keys are taken. **MENU and HOME are free.** Of these, MENU does nothing in UISM itself, so inside Apps
+the launcher can time press to release alone (no evdev, no grab). HOME has already gone to the home screen when a hold is
+recognised, and works from factory screens too, but needs a passive evdev reader (key 37) and `want-fg`.
+
+To check before relying on it: that MENU's release reaches app 25 (seen for BACK, HOME, tilts and push); and, for HOME, whether
+MICOM's held mark makes UISM go home a second time (its HOME case does not look at `keyStatus`), which would cover the switcher.
