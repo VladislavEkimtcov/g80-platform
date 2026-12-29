@@ -117,6 +117,11 @@ const char *g80_data_path(const g80_app *a, const char *name, char *out, size_t 
 int  g80_write_atomic(const char *path, const void *data, size_t len);
 /* Whole file into a malloc'd buffer (NUL-terminated, *len without the NUL). NULL on error or > maxlen. */
 char *g80_read_file(const char *path, size_t maxlen, size_t *len);
+/* A file or folder of the card by its real name (UTF-8), or by what readdir said: a path that opens, malloc'd, or NULL. The unit does not take UTF-8
+ * names: "Bj\303\266rk" is "Bj\366rk" in readdir and opens only so. The path can be the short name (BJRK~1), so take titles from elsewhere, and what
+ * readdir said is not UTF-8: do not draw it. Two files that fit: NULL. Use it wherever a name with accents comes from a list (JSON). */
+char *g80_find_file(const char *dir, const char *name);
+int   g80_name_matches(const char *want, const char *have);     /* may "have" be how the unit says "want"? */
 
 /* ---------------------------------------------------------------- drawing helpers (cairo) */
 typedef enum { G80_FONT_REGULAR = 0, G80_FONT_BOLD = 1 } g80_font;

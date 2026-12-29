@@ -46,6 +46,11 @@ components' build scripts can do `$(apps/sdk/flags.sh host-cflags)` etc.
 `g80_log_open(NULL, "app-<id>", 1 MB)` is called by `g80_init`. Saves: `g80_write_atomic` (temp + `fsync` +
 `rename`) is the helper spec 70 calls `g80_save_atomic`; apps are encouraged, not required, to use it.
 
+`g80_find_file(dir, name)`: the path of a file on the card whose name may have accents, or NULL. The unit's file names are not UTF-8 (`iocharset` euc-kr or
+cp949): readdir gives `í` as the one byte `ED`, Korean letters as two bytes, and the UTF-8 name does not open [measured on the unit's kernel in the emulator,
+2026-12-29, both settings]. The helper finds the entry and returns a path that opens, often the short name; so a path is not a title, and what readdir says must
+not be drawn as it is. `name` is the real name in UTF-8 (from a JSON file) or what readdir said. Two files that fit: NULL and a log line. Static, in the app: no launcher version needed.
+
 ## 3. The loop (g80_run)
 
 `poll()` over the X fd (target), fd 3, and the next timer deadline. Order per iteration: read X events

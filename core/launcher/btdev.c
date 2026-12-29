@@ -53,6 +53,7 @@
 #define HB_MS 6000
 #define IDLE_MS 90000
 #define IDLE_LINK_MS 600000
+#define NAMES_MS 40000                  /* after a search: for the names of what was found */
 #define CHUNK 512                       /* bytes in one AT&SPTX */
 
 typedef struct { char addr[13], name[64]; int idx, cod; } dev;
@@ -451,32 +452,44 @@ static int calling(void)                /* the car's own question: OK alone = no
 /* ------------------------------------------------------------------ what an app can ask for */
 static const char *do_search(const char *arg)
 {
-    int secs = *arg ? atoi(arg) : 20;
+    int secs = *arg ? atoi(arg) : 20, r = 0, lines = 0, odd = 0;
     if (secs < 5 || secs > 60) return "bad";
     S.nfound = 0;
-    if (at(3000, "AT&BDI=1,%d,30", secs) != 1) return "failed";
-    for (uint64_t end = ms_now() + (uint64_t)secs * 1000 + 4000; !stop() && ms_now() < end;) {
+    for (int i = 0; i < 5 && !stop(); i++) {        /* busy: it is calling a phone, or still ends the last search */
+        if ((r = at(3000, "AT&BDI=1,%d,30", secs)) != -1 || !strstr(S.resp, "1004")) break;
+        for (uint64_t end = ms_now() + 1000; !stop() && ms_now() < end;) turn(200);
+    }
+    if (stop()) { if (r == 1) at(1500, "AT&BDI=0"); return "canceled"; }
+    if (r != 1) return "failed";
+    /* its END ends this. The names are asked after the looking around, some seconds for a device that does not answer: a long wait, not a cut */
+    for (uint64_t end = ms_now() + (uint64_t)secs * 1000 + NAMES_MS; !stop() && ms_now() < end;) {
         char *e = strchr(S.lines, '\n');
         if (!e) { turn(200); continue; }
         dev d;
-        int i, last = !strncmp(S.lines, "&BDIN:END", 9);
+        int i, last = !strncmp(S.lines, "&BDIN:END", 9), mine = !last && !strncmp(S.lines, "&BDIN:", 6);
         const char *q;
         *e = 0;
-        if (!last && sscanf(S.lines, "&BDIN:I%d,", &i) == 1 && (q = strchr(S.lines, ',')) && !device(q + 1, &d)) {
+        lines += mine;
+        if (mine && sscanf(S.lines, "&BDIN:I%d,", &i) == 1 && (q = strchr(S.lines, ',')) && !device(q + 1, &d)) {
             d.idx = i;
             for (i = 0; i < S.nfound && strcmp(S.found[i].addr, d.addr); i++) { }
-            if (!is_phone(d.cod) && i < (int)(sizeof S.found / sizeof S.found[0])) {
+            if (is_phone(d.cod)) say("log search: a phone, left out (class %06X)", (unsigned)d.cod);
+            else if (i < (int)(sizeof S.found / sizeof S.found[0])) {
                 S.found[i] = d;
                 if (i == S.nfound) S.nfound++;
                 say("found %s %06X %s", d.addr, (unsigned)d.cod, d.name);
             }
-        }
+        } else odd += mine;
         S.nlines -= (size_t)(e + 1 - S.lines);
         memmove(S.lines, e + 1, S.nlines + 1);
-        if (last) return "ok";
+        if (last) { say("log search: %d answers, %d devices for the app, %d not understood", lines, S.nfound, odd); return "ok"; }
     }
+    int canceled = stop();
+    say("log search: %s after %d answers, %d not understood", canceled ? "stopped" : "no END", lines, odd);
+    if (S.quit || S.call) { at(500, "AT&BDI=0"); return "canceled"; }
     at(1500, "AT&BDI=0");
-    return stop() ? "canceled" : "ok";
+    for (uint64_t end = ms_now() + 1500; !answer("&BDIN:END") && !S.quit && !S.call && ms_now() < end;) turn(100);     /* it takes no order before */
+    return canceled ? "canceled" : "ok";
 }
 
 static const char *do_paired(void)
@@ -492,8 +505,13 @@ static const char *do_paired(void)
 
 static int pair_once(int inq, const char *addr, const char *pin)    /* 1 paired, 0 refused, -1 no answer or stopped */
 {
-    S.prompt = 0;
-    int r = at(4000, "AT&PAIRQ=I%d,%d,\"%s\"", inq, (int)strlen(pin), pin);
+    int r = -1;
+    for (int i = 0; i < 6 && !stop(); i++) {        /* busy (1004): it still ends the search */
+        S.prompt = 0;
+        r = at(4000, "AT&PAIRQ=I%d,%d,\"%s\"", inq, (int)strlen(pin), pin);
+        if (r != -1 || !strstr(S.resp, "1004")) break;
+        for (uint64_t end = ms_now() + 700; !stop() && ms_now() < end;) turn(200);
+    }
     if (r != 1) return -1;
     for (uint64_t end = ms_now() + 35000; !stop() && ms_now() < end;) {
         char *l = answer("&PAIRR:");

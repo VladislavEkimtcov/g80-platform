@@ -26,6 +26,11 @@ connected). It knows five devices, in the places P0 to P4; phones count.
 
 A phone is major class 2: `(class & 0x1F00) == 0x0200`.
 
+**A search, step by step [code]:** the module looks around for the seconds given, then may still ask for names, and only `&BDIN:END` says that it has ended. Until then
+other orders can meet `ERROR:1004` (busy). So wait for the END, not for the time. How long the names take on a car is not known; the launcher waits up to 40 s more (1.18.1;
+before, it cut the search off 4 s after its time). The factory header also names a `&BDIA` answer (address and class, no name); this module's firmware
+(02.03.29) has no such text, only `&BDIN`. `AT&PAIRQ` takes an index of the last search only.
+
 **A serial link to a phone is normal use:** the factory's Pandora and Aha apps talk to their counterparts on the phone this way (service bit 32, UUID 0x1101) while
 its other services are connected [code]. The phone is the server, the unit connects. `AT&SDP` tells which phone has such an app open: an iPhone answered bits 31, no serial
 port [car]; iOS gives apps none, so a counterpart can only be on Android.
@@ -54,6 +59,9 @@ There is no module, and without one the phone app ends at once. `emulator/bt_sim
 stand-in on `/dev/ttyPCH0`; then the phone app stays (`emulator/SHIMS.md` 5.13, `tests/emulator_bt.sh`).
 
 ## 5. Open, for a car
+
+**No search of ours has worked on a car yet.** On 2026-12-28 an app looked for an OBD dongle (classic Bluetooth, serial port) and got no connection; a phone paired with the
+same dongle minutes later. Which step failed was not logged. Launcher 1.18.1 logs what a search answered (`log search: ...`).
 
 Does the module take a serial link beside a connected phone, or to the connected phone itself (the factory code says yes)? How fast is it? What does the phone app do about a phone that came or went while it
 stood still? Does another factory program wait for it?

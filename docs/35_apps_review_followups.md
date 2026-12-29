@@ -57,8 +57,9 @@ itself was deleted; this note is what an agent needs from it. Fixes: commit `113
   the car, or MICOM ACC-off in `micom_sim`); this is a shell→launcher protocol change (minor/major bump).
 * **F2.4 busy SD pull leaves a stale `/navi` mount** (E2E E4 notes it). Re-insert works in the emulator; real
   hardware re-insert after a busy pull is untested (possible `mmcblk1p1` naming).
-* **F2.1 `/navi` is `iocharset=euc-kr`** — app ids and data file names must stay ASCII. True today; not
-  written into spec 70 yet.
+* **F2.1 `/navi` names are not UTF-8** (`iocharset` euc-kr from `/etc/fstab`, cp949 when the unit's media service mounts it) — app ids and data file names should
+  stay ASCII. `í` is the byte `ED` in readdir, and a UTF-8 name from a JSON list does not open (seen on a card, 2026-12-28). An app that takes
+  file names from people uses `g80_find_file` (SDK, spec 20).
 * **F11/F12 polish** (not bugs on this car): launcher clock without `tzset()` (stale after a time-zone/DST
   change in Settings) and 12 h only; English-only launcher chrome; `SH_FG` rescans and re-decodes every icon
   synchronously (fine at ~3 apps; tile→FG measured 1.5 s in E2E `perf.txt`); pin state stored in the card's

@@ -602,7 +602,7 @@ class of device in hex:
 |---|---|---|
 | A→L | `bt on` | I want it. Answer: `bt ready` or `bt no <why>` |
 | A→L | `bt off` | I am done. Answer: `bt gone off` |
-| A→L | `bt search [s]` | look around for 5 to 60 s (20): `bt found <addr> <class> <name>` for each, then `done` |
+| A→L | `bt search [s]` | look around for 5 to 60 s (20): `bt found <addr> <class> <name>` for each, then `done`, which may be up to 40 s after that time (the module asks for the names last; 1.18.1, before it was cut off after 4 s). To go on looking, ask again: a new search forgets what the last one found, so `pair` may say `unknown` for a while |
 | A→L | `bt paired` | what the car knows, without phones (with them for `"phone"`): `bt device <addr> <class> <name>` each, then `done paired ok <places in use, phones too>` (of 5) |
 | A→L | `bt pair <addr> <pin>\|auto` | `auto` tries 1234, then 0000. `bt code <6 digits>` when the device shows a code to compare |
 | A→L | `bt serial <addr>` | has this paired device a serial port? `ok` or `none` |

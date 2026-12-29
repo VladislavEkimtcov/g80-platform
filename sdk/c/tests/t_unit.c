@@ -263,6 +263,50 @@ static void test_side(const char *dir)
     cairo_surface_destroy(im);
 }
 
+static void touch(const char *dir, const char *name)
+{
+    char p[1024];
+    snprintf(p, sizeof p, "%s/%s", dir, name);
+    FILE *f = fopen(p, "w");
+    if (f) fclose(f);
+}
+
+static int found(const char *dir, const char *want, const char *tail)
+{
+    char *p = g80_find_file(dir, want);
+    size_t a = p ? strlen(p) : 0, b = tail ? strlen(tail) : 0;
+    int ok = tail ? p && a > b && !strcmp(p + a - b, tail) : !p;
+    if (!ok) fprintf(stderr, "find_file(%s): %s\n", want, p ? p : "NULL");
+    free(p);
+    return ok;
+}
+
+static void test_names(const char *scratch)
+{
+    /* what the unit's readdir says (an accent = one Latin-1 byte, Korean = two bytes each, '?' = not in its set) against the name in a list */
+    CHECK(g80_name_matches("07 V\xc3\xadkingur \xc3\x93lafsson.ac3", "07 V?kingur ?lafsson.ac3"));
+    CHECK(g80_name_matches("07 Vi\xcc\x81kingur O\xcc\x81lafsson.ac3", "07 V?kingur ?lafsson.ac3"));      /* letter and accent apart */
+    CHECK(g80_name_matches("07 V\xc3\xadkingur.ac3", "07 Vi?kingur.ac3"));                                 /* the other way round */
+    CHECK(g80_name_matches("07 V\xc3\xadkingur \xc3\x93lafsson.ac3", "07 V\xedkingur \xd3lafsson.ac3"));        /* the unit's own way: one Latin-1 byte */
+    CHECK(g80_name_matches("V?kingur", "V?kingur"));
+    CHECK(g80_name_matches("\xec\x95\x84\xeb\xa6\xac 1.ac3", "\xbe\xc6\xb8\xae 1.ac3"));
+    CHECK(g80_name_matches("plain.ac3", "plain.ac3"));
+    CHECK(!g80_name_matches("07 V\xc3\xadkingur.ac3", "08 V?kingur.ac3"));
+    CHECK(!g80_name_matches("07 V\xc3\xadkingur.ac3", "07 Vikingur.ac3"));
+    CHECK(!g80_name_matches("07 V\xc3\xadkingur.ac3", "07 V?king.ac3"));
+    CHECK(!g80_name_matches("\xc3\x81", "") && !g80_name_matches("", "?") && !g80_name_matches("a", "ab"));
+    char d[900];
+    snprintf(d, sizeof d, "%s/names", scratch);
+    mkdir(d, 0755);
+    touch(d, "01 plain.ac3"); touch(d, "07 V?kingur.ac3"); touch(d, "Bj?rk"); touch(d, "Bj??rk"); touch(d, "x?.ac3");
+    CHECK(found(d, "01 plain.ac3", "/01 plain.ac3"));
+    CHECK(found(d, "07 V\xc3\xadkingur.ac3", "/07 V?kingur.ac3"));
+    CHECK(found(d, "Bj\xc3\xb6rk", NULL));                      /* two fit: neither */
+    CHECK(found(d, "02 none.ac3", NULL));
+    CHECK(found(d, "../names/01 plain.ac3", NULL));
+    CHECK(found("/nowhere", "V\xc3\xad", NULL));
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: t_unit <scratch dir>\n"); return 2; }
@@ -272,6 +316,7 @@ int main(int argc, char **argv)
     test_file(argv[1]);
     test_text(argv[1]);
     test_side(argv[1]);
+    test_names(argv[1]);
     printf("t_unit: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

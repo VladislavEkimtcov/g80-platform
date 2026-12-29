@@ -217,6 +217,23 @@ def in_the_middle():
     assert "AT&BSCQ=P1,1,32" in b.log()
 
 
+def slow_module():      # the names come long after the time of the search; busy at first, and after a search was stopped
+    b = Bench("names")
+    b.ask("search 5", "ok")
+    assert f"found {OBD} 001F00 OBDII" in b.text, "the search was cut off before the names came"
+    assert "log search: 3 answers, 2 devices for the app, 0 not understood" in b.text and "a phone, left out (class 5A020C)" in b.text
+    assert "AT&BDI=0" not in b.log()
+    b.close()
+    b = Bench("hold")
+    b.say("search 5")
+    b.wait(f"^found {OBD}")
+    b.say("cancel")
+    b.wait("^done search (canceled|ok)$")
+    b.ask(f"pair {OBD} auto", "ok")
+    assert b.log().count("AT&BDI=1") == 2
+    b.close()
+
+
 def silence():
     b = Bench()
     b.link()
@@ -257,7 +274,7 @@ def phone_app():                                # app.json "bluetooth": "phone"
     assert "AT&BSCQ=P0,1,32" in b.log()         # the serial link only: the phone stays connected otherwise
 
 
-CASES = [silence, long_link, phone_app, normal, refused, pins, odd_devices, calls, lost, dead, in_the_middle]
+CASES = [slow_module, silence, long_link, phone_app, normal, refused, pins, odd_devices, calls, lost, dead, in_the_middle]
 
 
 def one(f):

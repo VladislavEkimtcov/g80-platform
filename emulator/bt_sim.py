@@ -10,6 +10,8 @@ every byte. Scenarios:
   the middle), blockread (the phone app sits in a blocking read, as the real one does), incall (a call is on from the start)
   call, dial, drop: after 40 pieces of data (after=N) it rings / a call is dialled on the phone / the link is lost
   old (the device knows no ATFC commands)
+  names (a search tells what it found only 6 s after its time is over), late (the dongle is not there before the third search), half (it is there in
+  every other search), hold (busy, 1004, for 1.5 s after a search was stopped, and at a first search of 5 s)
   phoneapp (the paired phone has a serial port, too: an app is open there; the device program, or phone=<program>, is behind it)
   unit (in the emulator: /dev/ttyPCH0 leads here and the unit's own phone app is the other reader; every unknown command gets OK)
 Also runs on the unit's Python 2.6."""
@@ -51,7 +53,7 @@ OBD, PHONE = "00197D0A1B2C", "A4C3F0112233"
 paired = {0: (PHONE, 'Some "Phone', "7A020C")}
 if "full" in sc:
     paired.update((i, ("00000000000%d" % i, "Other %d" % i, "7A020C")) for i in range(1, 5))
-state = {"call": "incall" in sc, "linked": None, "tx": 0, "fails": 1 if "busy" in sc else 0, "out": b""}
+state = {"call": "incall" in sc, "linked": None, "tx": 0, "fails": 1 if "busy" in sc else 0, "out": b"", "searches": 0, "until": 0.0}
 later = []              # (time, bytes)
 rnd = random.Random(3)
 
@@ -79,13 +81,22 @@ def command(c):
         if state["call"]:
             send('&CLCC:1,0,0,0,0,12,"+15550100123",145')
         send("OK")
+    elif "hold" in sc and (c == "AT&BDI=1,5,30" and not state["searches"] or c.startswith(("AT&BDI=1", "AT&PAIRQ")) and time.time() < state["until"]):
+        state["searches"] += 1
+        send("ERROR:1004")
     elif c.startswith("AT&BDI=1"):
+        state["searches"] += 1
+        n = state["searches"]
+        w = int(c.split(",")[1]) + 6 if "names" in sc else 0
         send("OK")
-        send('&BDIN:I0,5,"Mazda",112233445566,240404', 0.1)
-        send('&BDIN:I1,5,"OBDII",%s,001f00' % OBD, 0.2)
-        send('&BDIN:I2,0,"",0011223344AA,5a020c', 0.25)
-        send("&BDIN:END", 0.5)
+        send('&BDIN:I0,5,"Mazda",112233445566,240404', w + 0.1)
+        if not ("late" in sc and n < 3 or "half" in sc and n % 2 == 0):
+            send('&BDIN:I1,5,"OBDII",%s,001f00' % OBD, w + 0.2)
+        send('&BDIN:I2,0,"",0011223344AA,5a020c', w + 0.25)
+        send("&BDIN:END", w + 0.5)
     elif c.startswith("AT&BDI=0"):
+        state["until"] = time.time() + 1.5
+        later[:] = [x for x in later if b"BDIN" not in x[1]]
         send("OK")
     elif c.startswith("AT&PAIRQ="):
         g = re.match(r'AT&PAIRQ=I1,(\d+),"(\d+)"$', c)

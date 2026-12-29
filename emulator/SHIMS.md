@@ -215,6 +215,8 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 - **Ours:** a Python script that plays the module and the devices around it: a phone that must not be touched, and a dongle whose serial line is a program.
   Scenarios `phoneapp phone=<program>`: that phone has a serial port and the program is behind it (made up: no Android phone has been seen on a car's module). Scenario `unit`: `/dev/ttyPCH0` is a symlink to its pty, and every command it does not know gets `OK`. It must be there within about 30 s of the boot, or
   the phone app has ended.
+  Scenarios for searches: `names` (the answers come 6 s after the time is over), `late` (the dongle is there from the third search on), `half` (in every other
+  search), `hold` (busy after a stopped search). All made up: no search has been recorded on a car.
 - **Not faithful:** no phone ever connects, so nothing here tests calls or music of the real phone app; the times are made up; the answers
   are the ones the factory code can read, not recorded ones, except `&CLCC`.
 - **Close the gap:** a run on a car (docs/62 §5).
@@ -266,3 +268,4 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 | 2026-12-22 | pending | R5: `g80-jogd-wait` (inittab `Jw`): runlevel 5 waits for the rotary encoder; the dead jog dial of some boots |
 | 2026-12-28 | pending | 5.13 `emulator/bt_sim.py`: stand-in Bluetooth module on `/dev/ttyPCH0`, for the launcher's Bluetooth (spec 30 §13) |
 | 2026-12-28 | pending | M12: `micom_sim.py` keeps the sound settings (`0114` changes the answer to `0210`); 5.13: a phone with a serial port (`phoneapp`, `phone=`) |
+| 2026-12-29 | pending | 5.13: search scenarios `names`, `late`, `half`, `hold` |
