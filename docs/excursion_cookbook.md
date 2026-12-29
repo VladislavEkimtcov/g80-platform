@@ -245,11 +245,33 @@ invent a new style. The person at the car has learned this one.
 | `/navi` is made read-only by another program while you write (seen in the emulator, 2026-12-22) | Keep one file on it open for writing for as long as you need it: the kernel then refuses the read-only remount. Close it before your own |
 | A card pulled while a program holds it leaves a dead `/navi` mount: the next card is `mmcblk1`, and the update offer may not come (emulator) | Hold nothing open on the card longer than needed. The launcher clears it from 1.9.3 on; before that, a restart does |
 | The card is pulled mid-run | Report in `/log_data` first. Copy to the card at the end, verified, with `.saved`. The next run saves unsaved reports |
+| A run hangs, and nobody knows whether the card is still in use | Car off, open the driver's door, then pull the card. See "Power off and pulling the card" below |
 | The person presses Update twice | One run at a time (pidfile + `kill -0`) |
 | A toolset copied half | `cmp` every file after the copy; a mismatch runs nothing |
 | A "helpful" automatic fallback that writes hidden state (once: a link loss switched every later run to a decoder that could not keep up) | No hidden state. One visible setting in a config file on the card, with its default logged |
 | A number read from a binary format comes out negative half the time (once: a random 64-bit id written as signed) | Mask to unsigned where the protocol means unsigned. Keep the measured bytes from the car as a regression test |
 | The HMI stops reacting in the emulator | Usually the HMI state manager deadlocked, not RAM. Check its watchdog kick in the MICOM log before blaming resources |
+
+### Power off and pulling the card
+
+From one 2017 G80 (2026-12): **[log]** = read from its logs, **[owner]** = seen by its owner. Check it again on
+another model year.
+
+* **The unit shuts down for good when the car is off and the driver's door has been opened** [owner]. The reset
+  pinhole in the panel's fascia also restarts it [owner].
+* **It restarts, it does not resume** [log]: after the car had been on and was switched off, the next start was a
+  fresh boot every time (over 20 cases), and no log shows a suspend. Uptime starting again from zero is the proof.
+  The unit also boots with the car still off and then logs for up to about 6 minutes; starting the car in that
+  time continues the same boot.
+* **What shows that it is still on:** any image on the display, even with the backlight off, and the whirr of the
+  fan or DVD drive [owner]. Nothing else is visible from outside.
+* **The factory design already cuts the card off without a clean unmount** at every shutdown. The factory mounts
+  it read-only; a card of yours that is writable at that moment can lose its last unsynced lines, so `fsync` the report.
+* **Normal kernel lines for a card** [log]: `mmc0: new ... card`, `mmcblk0: ... (ro)`, `mmcblk0: p1`. The `(ro)` is
+  routine: a remount to read-write still works. In 33 logged insertions, errors came only within a second before
+  a removal, after it, or as FAT messages left over from a card pulled earlier.
+* So: never pull a card during a system update, and take it out with the car off. Extra watching of `mmc`
+  messages may then be redundant on a read-only card.
 
 ## 7. The test ladder (all of it before the car)
 
