@@ -20,10 +20,15 @@ this purpose.
 | `hw:0,1` capture (S/PDIF) | the disc deck: its status word says DVD (`AES1=0x19`) [M]; UISM can loop it to the output |
 | `hw:0,0` capture (analog) | does not open in either format tried [M]: probably not wired [I] |
 | `hw:1,0,3` left | the cabin microphone, only while a mixed channel is open [M]; right is silent |
-| `hw:1,0,2` | opened by the phone app and Settings [C] |
+| `hw:1,0,2` | the phone app and Settings **play** the ring tone there [C]; its input: never tried |
 | `hw:1,0,0`, `,1`, `,4`, `,5` | **capture never tried on a car** |
 
 The kernel's name `radio-i2s-in` is no hint: the driver uses it for every one of these inputs [C].
+
+**What the driver accepts** (kernel 7.65, `snd_card_ml7213i2s_capture`, `_playback`) [C]: only `S16_LE`; substreams 0 and 2 only 11.025, 22.05 and 44.1 kHz; 1, 4 and 5 only 16, 32 and
+48 kHz; 3 only 16 kHz. Record in stereo: mono reads garbage on the microphone input [M]. The unit is the I2S master on all six, so a recording that runs is no proof that something is
+connected. The first open of a substream after a boot also writes a codec's registers over I2C (bus 1, address 0x1A), with a table that depends on the rate; the factory's apps cause this
+at 16 kHz and in the 44.1 kHz family. To add no new kind of write, open 1, 4 and 5 at 16 kHz once before 48 kHz: the driver does it only once per boot.
 
 **Open, for a car:** record each untried input for some seconds with FM and with SiriusXM on. Silence on all of them = no way without changing MICOM's firmware, which we do not do. In the
 emulator such a recording hangs its program until a restart, so a card must not wait for it.
