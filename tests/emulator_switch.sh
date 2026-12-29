@@ -1,6 +1,6 @@
 #!/bin/bash
 # Emulator E2E: hold MENU = the app switcher (launcher 1.14.0, spec 30 section 5.6), inside Apps and on the car's own screens, with the
-# real launcher, shell, Xorg and UISM. switch_e2e_guest.py says what it checks. About three minutes (the launcher is restarted for the setting, at most once a minute). Before it, once:
+# real launcher, shell, Xorg and UISM. switch_e2e_guest.py says what it checks. About two minutes (it restarts the launcher). Before it, once:
 #   tests/emulator_e2e.sh --keep E3          the launcher installed, the unit running, its card in the slot
 #   G80_INSTANCE=1 tests/emulator_switch.sh [card image]     (default: that run's card, build/e2e/kept_card.img; it is copied)
 set -u

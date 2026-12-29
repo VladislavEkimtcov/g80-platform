@@ -2,7 +2,7 @@
  *
  * Inside Apps the launcher times MENU itself, press to release: short = what MENU did before, now on its release; held for
  * T_HOLD_MS = the switcher. On the car's own screens MENU never comes here: there the button helper tells a hold
- * (keydev.c, "menu hold"), and only while "Hold Menu for app switch" is on in Settings (G.hold_menu).
+ * (keydev.c, "menu hold").
  * The open app is hidden meanwhile as under its app menu. Drawing and touch: ui.c. */
 #include <stdio.h>
 #include <string.h>

@@ -6,14 +6,11 @@
  *
  * The button device can be held by one process only, so whoever wants another of its buttons (CarPlay: the voice button held,
  * CALL and END during the phone's call) asks here too ("keys ...", one app at a time). keydev.c does the holding, in a
- * process of its own that runs only while there is a use for it: with the car's own source on and no such app, nothing
- * of ours stands between a button and the car. The setting "Hold Menu for app switch" (spec 30 §5.6; off unless the driver
- * turns it on) is such a use, and an all-time one.
+ * process of its own that runs as long as the launcher: holding MENU is the app switcher on the car's own screens, too
+ * (spec 30 §5.6; since launcher 1.19.0 always, before that a setting). When it fails, the buttons are the car's until the next try.
  *
- * The setting "SEEK controls app music" (launcher 1.18.0; off unless the driver turns it on) stands before all this until it has
- * been proven in a car. Off: SEEK is the car's, and no helper runs for an app: "keys on" is answered "keys no off" and the app
- * uses a helper of its own. Only one process can hold the device, so while "Hold Menu" has ours running anyway, it serves the apps'
- * buttons, too, but never SEEK. */
+ * The setting "SEEK controls app music" (launcher 1.18.0; off unless the driver turns it on) stands before the SEEK part until it
+ * has been proven in a car. Off: SEEK is the car's; the apps' other buttons are served all the same. */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -27,7 +24,6 @@
 #include "launcher.h"
 #include "g80app.h"
 
-#define T_LINGER_MS  5000             /* no use for it any more: this long until it ends (a pause between two songs) */
 #define T_BEAT_MS    2000             /* it gives every key to the car after 6 s without a word */
 #define T_QUIT_MS    5000             /* it waits 3 s for a held key; then it is killed (the kernel frees the buttons) */
 #define T_OWNER_MS   6000             /* an app that says nothing for this long has lost its wishes */
@@ -40,20 +36,16 @@ static struct {
     pid_t pid;
     chan ch;
     int ready, quitting, fails, busy;
-    uint64_t t_start, t_idle, t_beat, t_kill;
+    uint64_t t_start, t_beat, t_kill;
     int owner;                        /* the service that asked with "keys on"; -1 */
     uint64_t t_owner;
     int hold_ms;
     int want[F_N], told[F_N];         /* told: -1 = not yet */
     int seek_to[2];                   /* who got the press of next / prev and gets its release; -1 */
     int down[3];                      /* the owner was told of this press (DOWN[]) and gets its release */
-    int refused[L_MAX_SVC];           /* was told "keys no off" */
 } K = { .ch = { .fd = -1 }, .owner = -1, .seek_to = { -1, -1 } };
 
 static const struct { const char *press, *release; } DOWN[3] = { { "hold", "up" }, { "call 1", "call 0" }, { "end 1", "end 0" } };
-
-/* May our helper run at all? */
-static int allowed(void) { return G.seek_apps || G.hold_menu; }
 
 static const char *name(int slot) { return slot < 0 ? "-" : svc_id(slot); }
 
@@ -104,24 +96,10 @@ static void let_up(void)
     }
 }
 
-static void refuse(void)
-{
-    g80_log("keys: %s: switched off in Settings, it may use its own helper", name(K.owner));
-    svc_say(K.owner, "keys no off");
-    K.refused[K.owner] = 1;
-    lose_owner();
-}
-
 void keys_setting(void)
 {
-    int i;
     K.t_start = now_ms();             /* now, not at the end of a wait after a failure */
     K.fails = 0;
-    if (!allowed()) return;           /* keys_timers does the rest */
-    for (i = 0; i < L_MAX_SVC; i++) {
-        if (K.refused[i]) svc_say(i, "keys again");
-        K.refused[i] = 0;
-    }
 }
 
 static void on_line(void *ud, const char *line)
@@ -194,7 +172,6 @@ static void start(uint64_t now)
     if (pid < 0) { close(sv[0]); return; }
     K.pid = pid;
     K.ready = K.quitting = 0;
-    K.t_idle = 0;
     memset(K.told, -1, sizeof K.told);
     chan_init(&K.ch, sv[0]);
     trace("keys-spawn");
@@ -206,7 +183,7 @@ static void tell(uint64_t now)
     int i, beat = now >= K.t_beat;
     if (beat) K.t_beat = now + T_BEAT_MS;
     K.want[F_MEDIA] = G.seek_apps && audio_seek() >= 0;
-    K.want[F_MENU] = G.hold_menu;
+    K.want[F_MENU] = 1;
     if (K.told[F_MEDIA] < 0 && K.owner >= 0) { snprintf(b, sizeof b, "holdms %d", K.hold_ms); say(b); }
     for (i = 0; i < F_N; i++) {
         if (K.told[i] == K.want[i]) continue;
@@ -220,15 +197,12 @@ static void tell(uint64_t now)
 uint64_t keys_timers(uint64_t now)
 {
     uint64_t next = UINT64_MAX;
-    int use;
     if (K.owner >= 0 && now >= K.t_owner + T_OWNER_MS && (K.want[F_VOICE] || K.want[F_SIRI] || K.want[F_CALL] || K.want[F_PASS])) {
         g80_log("keys: %s is silent: its buttons are the car's", name(K.owner));
         memset(K.want, 0, sizeof K.want);
     }
-    use = !G.quitting && allowed() && (K.owner >= 0 || audio_seek() >= 0 || G.hold_menu);
     if (K.pid <= 0) {
-        if (K.owner >= 0 && !allowed()) refuse();     /* only now: the device is free for the app's own helper */
-        if (!use) return next;
+        if (G.quitting) return next;
         if (now >= K.t_start) start(now);
         if (K.pid <= 0) return K.t_start;
     }
@@ -236,10 +210,7 @@ uint64_t keys_timers(uint64_t now)
         if (now >= K.t_kill) { kill(K.pid, SIGKILL); K.t_kill = now + T_QUIT_MS; }
         return K.t_kill;
     }
-    if (!use && !K.t_idle) K.t_idle = now + T_LINGER_MS;
-    if (use) K.t_idle = 0;
-    if (K.t_idle && (now >= K.t_idle || G.quitting || !allowed())) {
-        if (K.ready && !G.quitting) tell(now);
+    if (G.quitting) {
         say("quit");
         K.quitting = 1;
         K.ready = 0;
@@ -250,7 +221,6 @@ uint64_t keys_timers(uint64_t now)
         tell(now);
         next = K.t_beat;
     }
-    if (K.t_idle && K.t_idle < next) next = K.t_idle;
     if (K.owner >= 0 && K.t_owner + T_OWNER_MS > now && K.t_owner + T_OWNER_MS < next) next = K.t_owner + T_OWNER_MS;
     return next;
 }
@@ -290,7 +260,6 @@ int keys_line(int s, const char *p)
         if (K.owner >= 0 && K.owner != s) { svc_say(s, "keys no busy"); return 0; }
         if (K.owner < 0) g80_log("keys: %s wants buttons of its own", name(s));
         K.owner = s;
-        K.refused[s] = 0;
         K.t_owner = now;
         K.hold_ms = (int)ms;
         if (K.pid <= 0) K.t_start = now;
@@ -317,7 +286,6 @@ void keys_gone(int s)
 {
     int i;
     if (K.owner == s) lose_owner();
-    K.refused[s] = 0;
     for (i = 0; i < 2; i++) if (K.seek_to[i] == s) K.seek_to[i] = -1;
 }
 

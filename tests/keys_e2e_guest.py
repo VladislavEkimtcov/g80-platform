@@ -152,7 +152,7 @@ def put_back(was):
 
 
 def seek_setting(on, apps=('keysapp',)):
-    return setting('{"focus": "settings", "hold_menu": false, "seek_apps": %s}' % (on and 'true' or 'false'), apps)
+    return setting('{"focus": "settings", "seek_apps": %s}' % (on and 'true' or 'false'), apps)
 
 
 def nobody_holds():
@@ -174,23 +174,22 @@ def tails():
 
 
 def switched_off(b):
-    """The setting off, as a new unit has it: nothing of ours between a button and the car."""
+    """The setting off, as a new unit has it: the helper runs (for MENU, launcher 1.19.0), and SEEK is the car's."""
     check(seek_setting(False), 'the launcher runs, the setting is off')
     time.sleep(4)
     car, app, llog = tails()
     say('audio want music driver')
     check(app.until('audio yes music'), 'the app has the music')
     time.sleep(6)
-    check(helper() == [] and nobody_holds(), 'no helper runs, nobody holds the buttons')
+    check(len(helper()) == 1 and not nobody_holds(), 'the helper runs and holds the buttons')
     car.new()
     app.new()
     b.press(NEXT)
     got = car.new(1.5)
     check(got == ['KEY P[F6]'] and app.new() == [], 'SEEK is the car\'s, with the app\'s music on: %r' % got)
     say('keys on')
-    check(app.until('keys no off'), 'an app that asks for buttons is told to use its own helper')
-    time.sleep(2)
-    check(helper() == [] and nobody_holds(), 'and the device is free for it')
+    check(app.until('keys ready'), 'an app that asks for the other buttons gets them')
+    say('keys off')
     say('audio done music end')
 
 
@@ -206,25 +205,20 @@ def live():
     say('audio want music driver')
     check(app.until('audio yes music'), 'the app has the music')
     say('keys on')
-    check(app.until('keys no off'), 'and is refused the buttons')
+    check(app.until('keys ready'), 'and may have the voice button')
+    b.press(NEXT)
+    got = car.new(1.5)
+    check(got == ['KEY P[F6]'] and app.new() == [], 'SEEK is the car\'s: %r' % got)
     out('TURN on')
     check(llog.until('settings: SEEK controls app music on', 60), 'switched on in Settings')
-    check(app.until('keys again'), 'the app may ask again')
-    # not asked with nobody_holds() until then: it takes the device for a moment, and the launcher would find it in use
-    check(llog.until('keys: ready', 12) and not nobody_holds(), 'the launcher holds the buttons')
     time.sleep(1)
     car.new()
     app.new()
     b.press(NEXT)
     got = app.new(1.0)
     check(got == ['audio key next 1', 'audio key next 0'] and car.new() == [], 'SEEK is the app\'s: %r' % got)
-    say('keys on')
-    check(app.until('keys ready'), 'the voice button is to be had, too')
-    say('keys voice 1')
     out('TURN off')
     check(llog.until('settings: SEEK controls app music off', 60), 'switched off in Settings')
-    check(app.until('keys no off'), 'the app is told')
-    check(helper() == [] and nobody_holds(), 'and the device was free by then')
     car.new(0.5)
     app.new()
     for key, name in ((NEXT, 'F6'), (VOICE, 'F1'), (MUTE, 'F5')):
@@ -234,7 +228,7 @@ def live():
     b.press(MUTE)
     check(app.new() == [], 'the app hears nothing of them')
     out('TURN on')
-    check(llog.until('settings: SEEK controls app music on', 60) and llog.until('keys: ready', 12), 'on once more')
+    check(llog.until('settings: SEEK controls app music on', 60), 'on once more')
     time.sleep(1)
     car.new()
     app.new()
@@ -245,7 +239,7 @@ def live():
     time.sleep(0.5)
     b.key(NEXT, 0)
     check(app.until('audio key next 0', 5), 'its release still comes to the app')
-    check(until(lambda: helper() == [], 6) and nobody_holds(), 'then the helper is gone')
+    check(len(helper()) == 1, 'the helper stays')
     got = car.new(0.5)
     check(got == [], 'the car saw nothing of that press: %r' % got)
     b.press(NEXT)
@@ -265,14 +259,13 @@ def main():
     check(seek_setting(True), 'the setting is on')
     time.sleep(4)
     car, app, llog = tails()
-    check(helper() == [], 'no app plays: no helper runs')
+    check(len(helper()) == 1, 'no app plays: the helper runs')
     b.press(NEXT)
-    check(car.new(1.5) == ['KEY P[F6]'] and app.new() == [], 'SEEK is the car\'s, untouched')
+    check(car.new(1.5) == ['KEY P[F6]'] and app.new() == [], 'SEEK is the car\'s')
 
     say('audio want music driver')
     check(app.until('audio yes music'), 'the app has the music')
-    t = time.time()
-    check(llog.until('keys: ready', 10), 'the launcher holds the buttons, after %.1f s' % (time.time() - t))
+    time.sleep(1)
     h = helper()
     check(len(h) == 1 and h[0][1] != 0, 'not as root: %r' % h)
     car.new(0.5)
@@ -337,13 +330,8 @@ def main():
     b.press(NEXT)
     got = car.new(1.0)
     check(got == ['KEY P[F6]'] and app.new() == [], 'the music ended: SEEK is the car\'s at once: %r' % got)
-    check(until(lambda: helper() == [], 10), 'and the helper goes')
-    b.press(NEXT)
-    got = car.new(1.0)
-    check(got == ['KEY P[F6]'], 'SEEK without it: %r' % got)
 
     say('audio want music driver')
-    llog.until('keys: ready', 10)
     kill()
     check(until(lambda: helper() == [], 5) or len(helper()) < 2, 'the launcher is killed: its helper ends, too')
     time.sleep(1.0)

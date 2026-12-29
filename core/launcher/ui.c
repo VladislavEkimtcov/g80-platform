@@ -65,7 +65,7 @@ enum { MENU_ACT_PIN = 0, MENU_ACT_INFO, MENU_ACT_WIPE, MENU_ACT_UNINSTALL, MENU_
 #define ADJ_BAR_X1     (ADJ_X + ADJ_W - 40 - ADJ_BTN - 60)
 
 #define MAX_ROWS (6 + L_MAX_MEDIA + L_MAX_SVC + L_MAX_PROBLEMS)
-enum { R_INFO, R_WARN, R_ACTION, R_HOLD, R_SEEK };
+enum { R_INFO, R_WARN, R_ACTION, R_SEEK };
 static struct { char text[L_PROBLEM_LEN + 8]; int kind; } rows[MAX_ROWS];
 static int nrows;
 static int ptr_pressed = -1000;   /* target under a held finger (pressed look) */
@@ -252,7 +252,6 @@ static void build_rows(void)
         snprintf(rows[nrows].text, sizeof rows[0].text, "%s", G.prob.line[i]);
         rows[nrows++].kind = R_WARN;
     }
-    snprintf(rows[nrows].text, sizeof rows[0].text, "Hold Menu for app switch"); rows[nrows++].kind = R_HOLD;
     snprintf(rows[nrows].text, sizeof rows[0].text, "SEEK controls app music"); rows[nrows++].kind = R_SEEK;
     snprintf(rows[nrows].text, sizeof rows[0].text, "Turn Apps off"); rows[nrows++].kind = R_ACTION;
 }
@@ -525,10 +524,9 @@ static void draw_settings(cairo_t *cr)
         g80_set_color(cr, ptr_pressed == T_ROW + i ? G80_COL_PRESSED : G80_COL_PANEL);
         cairo_fill(cr);
         fit_line(cr, G80_FONT_REGULAR, 30, 22, ROW_X + 28, y + 59, ROW_W - 100, 0, col, rows[i].text);
-        if (rows[i].kind == R_HOLD || rows[i].kind == R_SEEK) {
-            int on = rows[i].kind == R_HOLD ? G.hold_menu : G.seek_apps;
+        if (rows[i].kind == R_SEEK) {
+            int on = G.seek_apps;
             const char *v = on ? "On" : "Off";
-            if (rows[i].kind == R_HOLD) v = on ? "On: everywhere" : "Off: only inside Apps";   /* off, the hold still works inside Apps */
             g80_text(cr, G80_FONT_REGULAR, 28, ROW_X + ROW_W - 32 - g80_text_width(cr, G80_FONT_REGULAR, 28, v), y + 58,
                      on ? G80_COL_FOCUS : G80_COL_TEXT2, v);
         }
@@ -818,12 +816,6 @@ static void settings_push(void)
 {
     if (G.set_focus >= nrows) return;
     if (rows[G.set_focus].kind == R_ACTION) { G.confirm = CONFIRM_OFF; G.confirm_focus = 1; trace("confirm"); }
-    if (rows[G.set_focus].kind == R_HOLD) {
-        G.hold_menu = !G.hold_menu;
-        g80_log("settings: hold MENU on the car's screens %s", G.hold_menu ? "on" : "off");
-        settings_save();
-        keys_setting();
-    }
     if (rows[G.set_focus].kind == R_SEEK) {
         G.seek_apps = !G.seek_apps;
         g80_log("settings: SEEK controls app music %s", G.seek_apps ? "on" : "off");

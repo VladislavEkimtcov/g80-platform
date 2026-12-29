@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Emulator only (emulator_switch.sh): hold MENU = the app switcher (launcher 1.14.0, spec 30 section 5.6), with the real launcher,
 shell, Xorg and UISM. Two test apps, swa and swb (fullscreen, each opened by its own service); the button device is
-keys_e2e_guest.py's. Guest root, Python 2.6. Leaves the setting as it found it."""
+keys_e2e_guest.py's. Guest root, Python 2.6. Leaves the launcher's state file as it found it."""
 import os
 import sys
 import time
@@ -30,8 +30,9 @@ def hold(b, secs):
     b.key(MENU, 0)
 
 
-def setting(on):
-    return K.setting('{"focus": "swa", "hold_menu": %s}' % (on and 'true' or 'false'), ('swa', 'swb'))
+def fresh():
+    """The launcher started again, with a file from before 1.19.0: its "hold_menu" has no meaning any more."""
+    return K.setting('{"focus": "swa", "hold_menu": false}', ('swa', 'swb'))
 
 
 def two_apps(log):
@@ -53,7 +54,8 @@ def main():
     front = K.Tail(SLOG, r'(FG response sent|BG request)')
     car = K.Tail(K.LOG, r'KEY P\[\w+\]')
     log.new()
-    check(setting(False), 'the launcher runs, the setting is off')
+    check(fresh(), 'the launcher runs')
+    check(log.until('keys: ready', 20), 'and the button helper')
     time.sleep(6)
     b.press(HOME)                    # and closes the car's "Navigation is unavailable" pop-up, which came with our card
     time.sleep(2)
@@ -61,7 +63,7 @@ def main():
     check(two_apps(log), 'two apps opened one after the other')
     log.new()
 
-    # inside Apps, the button helper not running
+    # inside Apps
     b.press(MENU, 0.1)
     got = log.new(0.8)
     check(got == ['menu swb: open'], 'a short MENU opens the app\'s menu: %r' % got)
@@ -80,34 +82,8 @@ def main():
     got = log.new(3.0)
     check('switcher: swa' in got and [x for x in got if x.startswith('open swa')], 'a push switches to the other app: %r' % got)
     check(front.new()[-1:] == ['FG response sent'], 'Apps stayed in front')
-    check(K.helper() == [], 'no button helper ran for it')
 
-    # a screen of the car's, the setting off: nothing of ours
-    b.press(HOME)
-    time.sleep(2)
-    check(front.new()[-1:] == ['BG request'], 'HOME: the car\'s screen')
-    log.new()
-    car.new()
-    hold(b, 1.5)
-    got = log.new(1.5)
-    seen = car.new()
-    check(got == [] and len(seen) > 0, 'setting off, MENU held on the home screen: the car\'s alone (%r): %r' % (seen, got))
-
-    # the setting on
-    check(setting(True), 'the setting is on')
-    check(log.until('keys: ready', 20), 'the button helper runs')
-    time.sleep(4)
-    check(two_apps(log), 'the two apps again')
-    b.press(MENU, 0.1)
-    got = log.new(0.8)
-    check(got == ['menu swb: open'], 'a short MENU still opens the app\'s menu: %r' % got)
-    b.press(BACK)
-    log.new(0.8)
-    hold(b, 1.5)
-    got = log.new(0.8)
-    check(len(got) == 1 and got[0].startswith('switcher: open'), 'held inside Apps: %r' % got)
-    b.press(BACK)
-    log.new(0.8)
+    # the car's own screens
     for name, key in (('home', HOME), ('radio', RADIO)):
         b.press(key)
         time.sleep(3)
@@ -134,7 +110,7 @@ def main():
     log.new(1.5)
     b.press(PUSH)
     got = log.new(2.0)
-    check('switcher: swb' in got and front.new()[-1:] == ['FG response sent'], 'from the car\'s screen a push goes back to the last app: %r' % got)
+    check('switcher: swa' in got and front.new()[-1:] == ['FG response sent'], 'from the car\'s screen a push goes back to the last app: %r' % got)
 
     # as it was
     K.put_back(was)

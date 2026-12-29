@@ -58,7 +58,7 @@ apps/launcher/testapps/      tiny host test apps speaking g80app/1 (built with t
 * **Settings screen**: rows (96 px high, jog list): "Apps <version>" (info), "Free memory: <n> MB" (info,
   refreshed on open), one row per medium with apps ("SD card: <n> apps", "USB stick: <n> apps", "(in use)"), or
   "Insert the apps card" when no medium has a `g80apps/` folder (spec 70), problems from manifest loading (one row each, warning
-  colour), "Hold Menu for app switch" (on/off, §5.6), "Turn Apps off" (action). Turn off → confirm dialog: "Turn Apps off?" / "SiriusXM Data comes back
+  colour), "SEEK controls app music" (on/off, §12), "Turn Apps off" (action). Turn off → confirm dialog: "Turn Apps off?" / "SiriusXM Data comes back
   after a restart." / [Turn off] [Cancel] (Cancel focused). Turn off: write `/usr_data/g80/disabled`
   (atomic), send `off` to the shell, show "Apps is off. Restart the car." until the shell quits us.
 * **Starting overlay**: while an opened app has not sent `ready` (max 5 s), the content area shows
@@ -308,9 +308,8 @@ MENU, the header BACK or a tap beside the cards goes back. Why MENU: docs/33 §9
   meanwhile makes it a press at once. Should MENU ever arrive without its releases, the launcher notices at the second press and acts on the press again, without the hold.
 * **HOME** or anything else that takes Apps off the screen closes it.
 
-**The setting "Hold Menu for app switch"** (Settings; **off** by default) adds the hold on **the car's own screens**: radio, map, home. MENU does not come to the
-launcher there, so the button helper (§12) must hold the car's buttons all the time, not only while an app plays. That is why it is a choice. Off: the helper runs exactly as
-without this section (with "SEEK controls app music" off, too: never), and the hold works inside Apps. On:
+**On the car's own screens**, too: radio, map, home. MENU does not come to the launcher there, so the button helper (§12) holds the car's buttons all the time, not only
+while an app plays. Until 1.18 that was a setting, off by default ("Hold Menu for app switch"); it worked well in the car, so since 1.19.0 it is always on and the setting is gone.
 
 * The helper keeps MENU back until it is released (sent on then, 60 ms long) or 0.5 s have passed (`menu hold`; the car sees nothing of that press). It keeps
   the MICOM's "held" pulses of that press back, too: UISM would take them for the last key it saw, and a held BACK is HOME.
@@ -318,12 +317,12 @@ without this section (with "SEEK controls app music" off, too: never), and the h
   its **home** screen, also when the driver came from the radio (docs/33 §9). If the front does not come within 3 s, the switcher closes.
 * In a call (`keys pass 1`), or if the helper or the launcher hangs, MENU is the car's as every other key.
 
-Tests: `test.sh switch_`, `testapps/test_keydev.py`; `tests/emulator_switch.sh` (the real shell, Xorg and UISM). State keys: `switch` (the chosen app), `holdmenu`.
+Tests: `test.sh switch_`, `testapps/test_keydev.py`; `tests/emulator_switch.sh` (the real shell, Xorg and UISM). State key: `switch` (the chosen app).
 
 ## 6. Settings state
 
-`/usr_data/g80/state/launcher.json` (atomic write): `focus` = last focused tile id, `hold_menu` = "Hold Menu for app switch" (§5.6,
-default false), `seek_apps` = "SEEK controls app music" (§12, default false). Read at start; missing/corrupt = defaults.
+`/usr_data/g80/state/launcher.json` (atomic write): `focus` = last focused tile id, `seek_apps` = "SEEK controls app music" (§12,
+default false). Read at start; missing/corrupt = defaults. A file from before 1.19.0 may have `hold_menu`: ignored, and gone at the next write.
 
 ## 7. Build
 
@@ -503,25 +502,12 @@ what the test tells them, `testapps/tsvc_say.py`).
 
 ## 12. SEEK and the wheel's other buttons (launcher 1.13.0, 2026-12-27; `keys.c`, `keydev.c`)
 
-**The setting "SEEK controls app music"** (Settings, above "Turn Apps off"; `seek_apps`; launcher 1.18.0). **Off by default, and meant to go again:** this
-section holds the car's button device and has not run in a car yet. Everything below is what happens while it is on. Two settings decide:
+**The setting "SEEK controls app music"** (Settings, above "Turn Apps off"; `seek_apps`; launcher 1.18.0) decides about SEEK alone. **Off by default:** SEEK is the car's, also while an
+app plays; over an app's music the car seeks its own source. On: as below. The helper runs in both cases (for MENU, §5.6), and `keys on` is served in both.
 
-| SEEK controls app music | Hold Menu for app switch (§5.6) | The helper | SEEK | `keys on` |
-|---|---|---|---|---|
-| off | off | never starts: nothing of ours is between a button and the car | the car's | `keys no off`, at once |
-| off | on | always runs, for MENU | the car's, also while an app plays | served: the voice button, CALL and END |
-| on | off | runs while it has a use | the app's that has the music | served |
-| on | on | always runs | the app's that has the music | served |
-
-* **`keys no off`** is the refusal of any `no`: the app uses a helper of its own, as with a launcher before 1.13.0. It is said only when our helper is gone, so the
-  device is free by then. CarPlay's own helper also takes SEEK while CarPlay's music plays, so for CarPlay SEEK works with both settings off, too.
-* **Why the second row serves the app:** one process can hold the device, and ours holds it for MENU. Refused, the app's helper would find the device in use, and its
-  voice button would be dead. SEEK stays the car's there, for CarPlay's music as well (its own helper does not run then): over an app's music the car seeks its own source, which ends the music.
-* **Switched live.** On: the helper starts at once. Off, and no other use: it ends at once, not after 5 s; a button held down is waited for (3 s at most).
-  A press the app was told of always gets its release (`audio key next 0`, `keys up`, `keys call 0`, `keys end 0`), also when the helper crashed.
-* **`keys again`** goes to a service that was refused with `off`, when either setting is switched on: end your own helper, then say `keys on`. An app that ignores it (CarPlay 1.11.0)
-  keeps the device until its helper ends: the launcher cannot take it then, logs `the buttons are in use` and tries again after 2, 10, then every 60 s. Until then SEEK goes to no other app and
-  "Hold Menu" does not work on the car's own screens. CarPlay asks anew in its next session (the phone unplugged and plugged in).
+* **Switched live.** The helper stays. A SEEK press the app was told of still gets its release (`audio key next 0`), also when the helper crashed (then `keys up`, `keys call 0`, `keys end 0`, too).
+* **An app's own helper** (an older CarPlay, or one that was told `keys no …`) and ours cannot both hold the device: who comes second finds it in use. The launcher then logs `the buttons are in use` and
+  tries again after 2, 10, then every 60 s; until then MENU is not ours on the car's own screens. In CarPlay's own helper SEEK goes to the phone while its music plays; with ours, only with the setting on.
 
 **SEEK means "the next one of what is heard"**, on the wheel and on the panel, whatever is on the screen. What is heard is known here (§11), so
 no app reads the button or decides whose it is:
@@ -530,7 +516,7 @@ no app reads the button or decides whose it is:
 |---|---|
 | an app has the music slot, and its manifest says `"service": {"exec": …, "keys": ["seek"]}` | goes to its service: `audio key next 1`, `audio key next 0` (`prev`): down and up. The car does not see it |
 | an app that does not say so has it | the car's |
-| nobody: radio, SiriusXM, USB, disc, Bluetooth | the car's: it seeks the station or skips, as ever. Nothing of ours is in between |
+| nobody: radio, SiriusXM, USB, disc, Bluetooth | the car's: it seeks the station or skips, as ever |
 
 While the music is held for a voice it is still its app's. While one app takes the music from another it is the new one's. A release goes where its press
 went. An app acts on `1`, or on the time between the two (winding).
@@ -555,20 +541,20 @@ keys. Only one process can hold the device, so apps that need another of its but
 | L→S | `keys ready` | the buttons are held; again after each `on` |
 | L→S | `keys pre`, `hold`, `up`, `tap` | held for 250 ms; it is a hold (down now); released; it was short and went to the car |
 | L→S | `keys call 0\|1`, `keys end 0\|1` | CALL, END: down 1, up 0 |
-| L→S | `keys no busy` / `no device` / `no off` | another app or program has them / they cannot be held here / switched off in Settings (1.18.0). The wish is dropped; the app may use a helper of its own |
-| L→S | `keys again` | after `no off`: it was switched on, ask again (1.18.0) |
+| L→S | `keys no busy` / `no device` | another app or program has them / they cannot be held here. The wish is dropped; the app may use a helper of its own |
+| L→S | `keys no off`, `keys again` | only launcher 1.18: switched off in Settings / switched on, ask again |
 
 All start at 0. The app repeats its settings about once a second: 6 s without any of them and they are 0 again.
 
-**The helper**, `g80launcher --keys`: the launcher's own binary as a process of its own, so nothing more is installed. It runs only while an app has the music
-and takes SEEK, while an app has `keys on`, or while "Hold Menu for app switch" is on (§5.6), and 5 s longer; with both settings off never. It must never cost the driver a button:
+**The helper**, `g80launcher --keys`: the launcher's own binary as a process of its own, so nothing more is installed. It runs as long as the launcher does,
+for MENU (§5.6; before 1.19.0 only while there was a use for it). It must never cost the driver a button:
 
 * It takes the device only when Xorg has the stand-in (asked from Xorg's device list by libXi; only root may look into Xorg's `/proc`) and no
   button is down, and gives it back only when none is (3 s at most).
 * Every line from the launcher is a sign of life (at least one in 2 s). After 6 s without one, every key goes to the car.
 * Its input closes (the launcher ended or crashed): it gives back and ends. Its own loop hangs: `alarm()` ends it. In every case the kernel frees the
   device and removes the stand-in.
-* It ends by itself: logged, `keys no device`, started again after 2, 10, then every 60 s while there is a use. Until then SEEK is the car's.
+* It ends by itself: logged, `keys no device`, started again after 2, 10, then every 60 s. Until then every button is the car's.
 * It runs as the launcher does (`meego`): the factory's udev rules give group `video` the event devices, and `meego` `/dev/uinput`.
 
 Key codes (evdev): panel SEEK 16, 17 and voice 59, 76 seen on the car; wheel SEEK 64, 65, CALL 61, END 62 and MENU 38 follow from the factory's table.

@@ -201,8 +201,8 @@ Consequences:
 ## 9. Holding a key: what the factory does with it (2026-12-28)
 
 Asked for an app switcher on a held button. Read from the disassembly of `UIStateManagerDaemon` (9.2 firmware) **[V]** and
-the key lines of the car logs of excursions 2, 3, 4, 6 and 17 **[M]**; MENU run in the emulator with the real UISM and Xorg **[E]** (`tests/emulator_switch.sh`). No held
-MENU on the car yet.
+the key lines of the car logs of excursions 2, 3, 4, 6 and 17 **[M]**; MENU run in the emulator with the real UISM and Xorg **[E]** (`tests/emulator_switch.sh`), and
+since then used on a car, where the hold works everywhere.
 
 **How a hold is told.** MICOM sends a second key while the first is down: `KP_Begin` (evdev 76) = "the last key is held",
 `KP_Subtract` (74) = "held very long". UISM then sends the last key's event again with `keyStatus` 2 or 3. It is not special
@@ -223,7 +223,7 @@ recognised, and works from factory screens too, but needs a passive evdev reader
 
 **MENU, in the emulator [E]:** app 25 gets its press and its release (event 83 twice). Held for 3 s it gets nothing in between that looks like a new press: UISM
 turns X's key repeat off at its start (`XAutoRepeatOff`). On the home and radio screens a held MENU reaches the car as `KEY P[l]`, then `KEY P[KP_Begin]`; with
-"Hold Menu for app switch" on, neither does. Open until a car run: its evdev code on the car (38, KEY_L, by the factory's table, which was right for five other keys).
+the launcher's button helper running (always, since 1.19.0), neither does. Its evdev code (38, KEY_L, by the factory's table) is right on the car, too: the hold worked there.
 
 **Coming to the front loses the driver's screen [E].** From the radio, `want-fg` (event 136) makes UISM file app 25 as opened from home: its log goes from
 `SetGuiStatesHistory(1)[7][121]` (radio) to `[112][121]` (app 25). `EVT_KEY_SOFT_BACK` then leads to the home screen, not to the radio (seen on
