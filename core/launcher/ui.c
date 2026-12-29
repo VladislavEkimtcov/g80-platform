@@ -38,7 +38,7 @@
 #define T_ADJ_PLUS     2011
 #define T_ADJ_BAR      2012
 #define T_ADJ_OK       2013
-#define T_SWITCH       2500     /* + index of G.apps: a card of the switcher (spec 30 §5.6) */
+#define T_SWITCH       2500     /* + index of G.apps or SWITCH_HOME: a card of the switcher (spec 30 §5.6) */
 #define T_MENU_DISMISS 2999
 #define T_MENU_ITEM    3000     /* + app menu action index */
 
@@ -64,10 +64,12 @@ enum { MENU_ACT_PIN = 0, MENU_ACT_INFO, MENU_ACT_WIPE, MENU_ACT_UNINSTALL, MENU_
 #define ADJ_BAR_X0     (ADJ_X + 40 + ADJ_BTN + 60)          /* the bar's ends = min and max */
 #define ADJ_BAR_X1     (ADJ_X + ADJ_W - 40 - ADJ_BTN - 60)
 
-#define MAX_ROWS (6 + L_MAX_MEDIA + L_MAX_SVC + L_MAX_PROBLEMS)
-enum { R_INFO, R_WARN, R_ACTION, R_SEEK };
+#define MAX_ROWS (6 + L_MAX_PROBLEMS)
+enum { R_INFO, R_WARN, R_ACTION, R_SEEK, R_TOP, R_SERVICES };
 static struct { char text[L_PROBLEM_LEN + 8]; int kind; } rows[MAX_ROWS];
 static int nrows;
+static char top_row[3][32];       /* R_TOP: version, memory, app count */
+static int svc_off;               /* services left off after their restarts (R_SERVICES) */
 static int ptr_pressed = -1000;   /* target under a held finger (pressed look) */
 static g80_side side_menu;        /* SCR_MENU */
 static int sw_top;                /* the first card shown by the switcher */
@@ -222,38 +224,39 @@ void ui_toast(const char *text, unsigned ms)
     request_redraw();
 }
 
+static void add_row(int kind, const char *text)
+{
+    if (nrows == MAX_ROWS) return;
+    snprintf(rows[nrows].text, sizeof rows[0].text, "%s", text);
+    rows[nrows++].kind = kind;
+}
+
 /* build_rows: the Settings rows, refreshed each time the screen opens. */
 static void build_rows(void)
 {
+    char sr[L_MAX_SVC][L_PROBLEM_LEN + 8];
+    int warn[L_MAX_SVC], ns = svc_rows(sr, warn, L_MAX_SVC), i;
     long mb = host_free_mb();
-    int i;
     nrows = 0;
-    snprintf(rows[nrows].text, sizeof rows[0].text, "Apps %s", L_VERSION); rows[nrows++].kind = R_INFO;
-    if (mb >= 0) snprintf(rows[nrows].text, sizeof rows[0].text, "Free memory: %ld MB", mb);
-    else snprintf(rows[nrows].text, sizeof rows[0].text, "Free memory: unknown");
-    rows[nrows++].kind = R_INFO;
-    {
-        char mr[L_MAX_MEDIA + 1][L_PROBLEM_LEN + 8];
-        int k, nm = media_rows(mr, L_MAX_MEDIA + 1);
-        for (k = 0; k < nm && nrows < MAX_ROWS - 1; k++) {
-            snprintf(rows[nrows].text, sizeof rows[0].text, "%s", mr[k]);
-            rows[nrows++].kind = R_INFO;
-        }
-    }
-    {
-        char sr[L_MAX_SVC][L_PROBLEM_LEN + 8];
-        int k, warn[L_MAX_SVC], ns = svc_rows(sr, warn, L_MAX_SVC);
-        for (k = 0; k < ns && nrows < MAX_ROWS - 1; k++) {
-            snprintf(rows[nrows].text, sizeof rows[0].text, "%s", sr[k]);
-            rows[nrows++].kind = warn[k] ? R_WARN : R_INFO;
-        }
-    }
-    for (i = 0; i < G.prob.n && nrows < MAX_ROWS - 3; i++) {
-        snprintf(rows[nrows].text, sizeof rows[0].text, "%s", G.prob.line[i]);
-        rows[nrows++].kind = R_WARN;
-    }
-    snprintf(rows[nrows].text, sizeof rows[0].text, "SEEK controls app music"); rows[nrows++].kind = R_SEEK;
-    snprintf(rows[nrows].text, sizeof rows[0].text, "Turn Apps off"); rows[nrows++].kind = R_ACTION;
+    snprintf(top_row[0], sizeof top_row[0], "Launcher %s", L_VERSION);
+    if (mb >= 0) snprintf(top_row[1], sizeof top_row[1], "Mem %ld MB", mb);
+    else snprintf(top_row[1], sizeof top_row[1], "Mem unknown");
+    snprintf(top_row[2], sizeof top_row[2], "Apps %d", G.napps);
+    add_row(R_TOP, "");
+    if (!media_any_apps()) add_row(R_WARN, "Insert the apps card");
+    for (i = 0; i < G.prob.n && nrows < MAX_ROWS - 3; i++) add_row(R_WARN, G.prob.line[i]);
+    for (i = svc_off = 0; i < ns; i++) svc_off += warn[i];
+    if (ns) add_row(R_SERVICES, "Services");
+    add_row(R_SEEK, "SEEK controls app music");
+    add_row(R_ACTION, "Turn Apps off");
+}
+
+static void build_services(void)
+{
+    char sr[L_MAX_SVC][L_PROBLEM_LEN + 8];
+    int warn[L_MAX_SVC], ns = svc_rows(sr, warn, L_MAX_SVC), i;
+    nrows = 0;
+    for (i = 0; i < ns; i++) add_row(warn[i] ? R_WARN : R_INFO, sr[i]);
 }
 
 static void build_info(void)
@@ -271,10 +274,11 @@ static void build_info(void)
 
 void ui_set_screen(int scr)
 {
-    static const char *names[] = { "grid", "app", "settings", "off", "menu", "info", "switch" };
+    static const char *names[] = { "grid", "app", "settings", "off", "menu", "info", "switch", "services" };
     if (scr != SCR_GRID) G.confirm = 0;
-    if (scr == SCR_SETTINGS || scr == SCR_INFO) {
+    if (scr == SCR_SETTINGS || scr == SCR_INFO || scr == SCR_SERVICES) {
         if (scr == SCR_INFO) build_info();
+        else if (scr == SCR_SERVICES) build_services();
         else build_rows();
         G.set_focus = 0;
         G.set_scroll = 0;
@@ -341,6 +345,18 @@ static void draw_gear(cairo_t *cr, double cx, double cy)
     cairo_stroke(cr);
 }
 
+/* Four apps in a square: the "Apps Launcher" card. */
+static void draw_apps(cairo_t *cr, double cx, double cy)
+{
+    int k;
+    g80_set_color(cr, G80_COL_TEXT);
+    cairo_set_line_width(cr, 8);
+    for (k = 0; k < 4; k++) {
+        g80_round_rect(cr, cx - 46 + (k % 2) * 52, cy - 46 + (k / 2) * 52, 40, 40, 9);
+        cairo_stroke(cr);
+    }
+}
+
 static void draw_glyph(cairo_t *cr, double x, double y, const char *name)
 {
     char first[8] = "?";
@@ -395,15 +411,16 @@ static void draw_pin_badge(cairo_t *cr, double cx, double cy)
 
 static void draw_tile_at(cairo_t *cr, int i, double x, double y, const char *state, int target, int focused)
 {
-    int settings = i >= G.napps;
-    const char *name = settings ? "Settings" : G.apps[i].name;
+    int home = i == SWITCH_HOME && target >= T_SWITCH, settings = !home && i >= G.napps, app = !home && !settings;
+    const char *name = home ? "Apps Launcher" : settings ? "Settings" : G.apps[i].name;
     g80_round_rect(cr, x, y, TILE_W, TILE_H, 18);
     g80_set_color(cr, ptr_pressed == target ? G80_COL_PRESSED : G80_COL_PANEL);
     cairo_fill(cr);
-    if (settings) draw_gear(cr, x + TILE_W / 2.0, y + 16 + 70);
+    if (home) draw_apps(cr, x + TILE_W / 2.0, y + 16 + 70);
+    else if (settings) draw_gear(cr, x + TILE_W / 2.0, y + 16 + 70);
     else if (G.icons[i]) draw_icon(cr, G.icons[i], x + (TILE_W - 140) / 2.0, y + 16);
     else draw_glyph(cr, x + (TILE_W - 140) / 2.0, y + 16, name);
-    if (!settings && G.apps[i].pinned) draw_pin_badge(cr, x + TILE_W - 28, y + 28);
+    if (app && G.apps[i].pinned) draw_pin_badge(cr, x + TILE_W - 28, y + 28);
     fit_line(cr, G80_FONT_REGULAR, 30, 22, x + TILE_W / 2.0, y + 196, TILE_W - 20, 1, G80_COL_TEXT, name);
     if (state && *state) fit_line(cr, G80_FONT_REGULAR, 22, 22, x + TILE_W / 2.0, y + 230, TILE_W - 20, 1, G80_COL_TEXT2, state);
     if (focused) g80_focus_ring(cr, x, y, TILE_W, TILE_H, 18);
@@ -428,25 +445,23 @@ static void draw_dots(cairo_t *cr, int n, int at, double y)
     }
 }
 
-/* The switcher (spec 30 §5.6): one row of cards, COLS at a time. sw_card: the i-th card shown. */
-#define SW_Y (L_HDR_H + 150)
+/* The switcher (spec 30 §5.6): one row of cards, COLS at a time, in the middle of the screen. sw_card: the i-th card shown. */
+#define SW_Y (L_HDR_H + 180)
 static double sw_card(int i, int vis) { return (L_W - (vis * TILE_W + (vis - 1) * GAP_X)) / 2.0 + i * (TILE_W + GAP_X); }
 
 static void draw_switch(cairo_t *cr)
 {
-    int idx[L_MAX_APPS], n = switch_list(idx, L_MAX_APPS), sel = switch_sel(idx, n), vis = n < COLS ? n : COLS, i;
+    int idx[SWITCH_MAX], n = switch_list(idx), sel = switch_sel(idx, n), vis = n < COLS ? n : COLS, i;
     if (sel < sw_top) sw_top = sel;
     if (sel >= sw_top + vis) sw_top = sel - vis + 1;
     if (sw_top > n - vis) sw_top = n - vis;
     for (i = 0; i < vis; i++) {
-        const manifest *m = &G.apps[idx[sw_top + i]];
-        const char *t = app_title_get(m->id);
-        draw_tile_at(cr, idx[sw_top + i], sw_card(i, vis), SW_Y, *t ? t : switch_running(m) ? "Running" : "Starts again",
-                     T_SWITCH + idx[sw_top + i], sw_top + i == sel);
+        int k = idx[sw_top + i];
+        const char *t = k == SWITCH_HOME ? "All apps" : app_title_get(G.apps[k].id);
+        draw_tile_at(cr, k, sw_card(i, vis), SW_Y, *t ? t : switch_running(&G.apps[k]) ? "Running" : "Starts again",
+                     T_SWITCH + k, sw_top + i == sel);
     }
-    if (n > vis) draw_dots(cr, n, sel, SW_Y + TILE_H + 36);
-    fit_line(cr, G80_FONT_REGULAR, 28, 22, L_W / 2.0, SW_Y + TILE_H + 110, 1100, 1, G80_COL_TEXT2,
-             "Turn to choose, push to switch, BACK to cancel");
+    if (n > vis) draw_dots(cr, n, sel, SW_Y + TILE_H + 40);
 }
 
 static void draw_grid(cairo_t *cr)
@@ -486,6 +501,7 @@ static void draw_header(cairo_t *cr)
     char clk[16];
     double w;
     if (G.screen == SCR_SETTINGS) title = "Settings";
+    else if (G.screen == SCR_SERVICES) title = "Services";
     else if (G.screen == SCR_SWITCH) title = "Switch app";
     else if (G.screen == SCR_INFO && menu_app() >= 0) title = G.apps[menu_app()].name;
     else if ((G.screen == SCR_APP || G.screen == SCR_MENU) && G.app.active) title = G.app.m.name;
@@ -523,14 +539,23 @@ static void draw_settings(cairo_t *cr)
         g80_round_rect(cr, ROW_X, y, ROW_W, ROW_H, 14);
         g80_set_color(cr, ptr_pressed == T_ROW + i ? G80_COL_PRESSED : G80_COL_PANEL);
         cairo_fill(cr);
-        fit_line(cr, G80_FONT_REGULAR, 30, 22, ROW_X + 28, y + 59, ROW_W - 100, 0, col, rows[i].text);
+        if (rows[i].kind == R_TOP) {      /* left, middle, right */
+            g80_text(cr, G80_FONT_REGULAR, 30, ROW_X + 28, y + 59, col, top_row[0]);
+            fit_line(cr, G80_FONT_REGULAR, 30, 22, L_W / 2.0, y + 59, 360, 1, col, top_row[1]);
+            g80_text(cr, G80_FONT_REGULAR, 30, ROW_X + ROW_W - 32 - g80_text_width(cr, G80_FONT_REGULAR, 30, top_row[2]), y + 59, col, top_row[2]);
+        } else fit_line(cr, G80_FONT_REGULAR, 30, 22, ROW_X + 28, y + 59, ROW_W - 100, 0, col, rows[i].text);
+        if (rows[i].kind == R_SERVICES && svc_off) {
+            char v[32];
+            snprintf(v, sizeof v, "%d stopped", svc_off);
+            g80_text(cr, G80_FONT_REGULAR, 28, ROW_X + ROW_W - 80 - g80_text_width(cr, G80_FONT_REGULAR, 28, v), y + 58, G80_COL_WARN, v);
+        }
         if (rows[i].kind == R_SEEK) {
             int on = G.seek_apps;
             const char *v = on ? "On" : "Off";
             g80_text(cr, G80_FONT_REGULAR, 28, ROW_X + ROW_W - 32 - g80_text_width(cr, G80_FONT_REGULAR, 28, v), y + 58,
                      on ? G80_COL_FOCUS : G80_COL_TEXT2, v);
         }
-        if (rows[i].kind == R_ACTION) {   /* chevron ">" */
+        if (rows[i].kind == R_ACTION || rows[i].kind == R_SERVICES) {   /* chevron ">" */
             g80_set_color(cr, G80_COL_TEXT2);
             cairo_set_line_width(cr, 5);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -728,7 +753,7 @@ void ui_draw(cairo_t *cr)
     switch (G.screen) {
     case SCR_GRID: draw_grid(cr); if (G.app_menu) draw_app_menu(cr); if (G.confirm) draw_confirm(cr); break;
     case SCR_SETTINGS: draw_settings(cr); if (G.confirm) draw_confirm(cr); break;
-    case SCR_INFO: draw_settings(cr); break;
+    case SCR_INFO: case SCR_SERVICES: draw_settings(cr); break;
     case SCR_SWITCH: draw_switch(cr); break;
     case SCR_MENU: draw_open_menu(cr); if (G.menu_edit) draw_adjuster(cr); break;
     case SCR_APP:
@@ -822,7 +847,17 @@ static void settings_push(void)
         settings_save();
         keys_setting();
     }
+    if (rows[G.set_focus].kind == R_SERVICES) ui_set_screen(SCR_SERVICES);
     request_redraw();
+}
+
+/* BACK on a list: Services goes to its row in Settings, the others to the grid. */
+static void settings_back(void)
+{
+    int i;
+    if (G.screen != SCR_SERVICES) { ui_set_screen(SCR_GRID); return; }
+    ui_set_screen(SCR_SETTINGS);
+    for (i = 0; i < nrows; i++) if (rows[i].kind == R_SERVICES) settings_move(i);
 }
 
 static void confirm_choose(int which)
@@ -988,13 +1023,13 @@ void ui_key(const keyev *k)
         }
         return;
     }
-    if (G.screen == SCR_SETTINGS || G.screen == SCR_INFO) {
+    if (G.screen == SCR_SETTINGS || G.screen == SCR_INFO || G.screen == SCR_SERVICES) {
         switch (k->key) {
         case G80_KEY_JOG: settings_move(k->n); break;
         case G80_KEY_UP: settings_move(-1); break;
         case G80_KEY_DOWN: settings_move(1); break;
         case G80_KEY_PUSH: settings_push(); break;
-        case G80_KEY_BACK: ui_set_screen(SCR_GRID); break;
+        case G80_KEY_BACK: settings_back(); break;
         default: break;
         }
         return;
@@ -1048,8 +1083,8 @@ static int hit(int x, int y)
     int i, n, page;
     if (x >= 8 && x < 104 && y >= 8 && y < 85) return T_BACKBTN;
     if (G.screen == SCR_SWITCH) {
-        int idx[L_MAX_APPS], vis;
-        n = switch_list(idx, L_MAX_APPS);
+        int idx[SWITCH_MAX], vis;
+        n = switch_list(idx);
         vis = n < COLS ? n : COLS;
         for (i = 0; i < vis && sw_top + i < n; i++)
             if (x >= sw_card(i, vis) && x < sw_card(i, vis) + TILE_W && y >= SW_Y && y < SW_Y + TILE_H) return T_SWITCH + idx[sw_top + i];
@@ -1095,7 +1130,7 @@ static int hit(int x, int y)
             tile_rect(i, &tx, &ty);
             if (x >= tx && x < tx + TILE_W && y >= ty && y < ty + TILE_H) return T_TILE + i;
         }
-    } else if (G.screen == SCR_SETTINGS || G.screen == SCR_INFO) {
+    } else if (G.screen == SCR_SETTINGS || G.screen == SCR_INFO || G.screen == SCR_SERVICES) {
         for (i = G.set_scroll; i < nrows && i < G.set_scroll + ROWS_VIS; i++) {
             int ry = ROWS_Y + (i - G.set_scroll) * ROW_P;
             if (x >= ROW_X && x < ROW_X + ROW_W && y >= ry && y < ry + ROW_H) return T_ROW + i;
@@ -1131,7 +1166,7 @@ static void activate(int t)
         else if (G.screen == SCR_MENU) host_menu_back("tap outside");
         else app_menu_close();
     } else if (t >= T_SWITCH) {
-        if (G.screen == SCR_SWITCH && t - T_SWITCH < G.napps) switch_pick(t - T_SWITCH);
+        if (G.screen == SCR_SWITCH && (t - T_SWITCH < G.napps || t - T_SWITCH == SWITCH_HOME)) switch_pick(t - T_SWITCH);
     } else if (t >= T_DLG_OFF) {
         confirm_choose(t == T_DLG_OFF ? 0 : 1);
     } else if (t >= T_ROW) {

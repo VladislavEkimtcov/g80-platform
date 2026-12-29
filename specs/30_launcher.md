@@ -48,19 +48,20 @@ apps/launcher/testapps/      tiny host test apps speaking g80app/1 (built with t
 
 * **Header** (y 0-93), on every screen: left a BACK button (96x77 at 8,8; rounded; a "‹" arrow drawn with
   lines, no font glyph) = same as the BACK key; centre title (HDB 40 px): "Apps" on the grid, the app name
-  while an app is open, "Settings" on settings; right the clock `h:MM AM` (HDR 36 px, local time,
+  while an app is open, "Settings" and "Services" on theirs; right the clock `h:MM AM` (HDR 36 px, local time,
   `localtime_r`), redrawn each minute.
 * **Grid** (y 93-720): 4 columns x 2 rows per page. Tile 280x250, gaps so the 4 columns are centred; icon
   140x140 (PNG from the manifest, scaled; or a built-in glyph), name (HDR 30 px, centred, fitted), state line
   (HDR 22 px, `G80_COL_TEXT2`; from the app's last `title`). Focused tile: `g80_focus_ring`. Page dots
   (12 px) at y 690 when there is more than one page.
 * Tiles, in this order: manifest apps sorted by `order` then `name`, then the built-in **Settings** tile.
-* **Settings screen**: rows (96 px high, jog list): "Apps <version>" (info), "Free memory: <n> MB" (info,
-  refreshed on open), one row per medium with apps ("SD card: <n> apps", "USB stick: <n> apps", "(in use)"), or
-  "Insert the apps card" when no medium has a `g80apps/` folder (spec 70), problems from manifest loading (one row each, warning
-  colour), "SEEK controls app music" (on/off, §12), "Turn Apps off" (action). Turn off → confirm dialog: "Turn Apps off?" / "SiriusXM Data comes back
+* **Settings screen**: rows (96 px high, jog list; read anew each time it opens). First one row with three values: "Launcher <version>", "Mem <n> MB" (free memory) and
+  "Apps <n>" (all media together). Then warnings: "Insert the apps card" when no medium has a `g80apps/` folder (spec 70), problems from manifest loading and media (one row
+  each). Then "Services >" (when there are any), with "<n> stopped" in the warning colour while a service is left off (§10); "SEEK controls app music" (on/off, §12); "Turn Apps off"
+  (action). Turn off → confirm dialog: "Turn Apps off?" / "SiriusXM Data comes back
   after a restart." / [Turn off] [Cancel] (Cancel focused). Turn off: write `/usr_data/g80/disabled`
   (atomic), send `off` to the shell, show "Apps is off. Restart the car." until the shell quits us.
+* **Services screen** (1.20.0; state `services`): a row per service (§10), the same list with the same keys. BACK goes to Settings, on the row "Services".
 * **Starting overlay**: while an opened app has not sent `ready` (max 5 s), the content area shows
   "Starting <name>…" (HDR 36 px, centred).
 * Toasts (SDK `g80_toast`-like, drawn by the launcher): "Not enough memory for <name>" etc.
@@ -295,10 +296,15 @@ The Apps icon still opens what was in front last. Tests: `test.sh side`.
 
 ### 5.6 Hold MENU: the app switcher (launcher 1.14.0, 2026-12-28; `switcher.c`)
 
-Going from one app to another took MENU, Minimize, turning and a push. Holding **MENU for 0.5 s** shows the apps used last as a row of cards, the
-last used first, with the one before the open app chosen: hold, push = the other app. Jog and LEFT / RIGHT choose, push or a tap opens, BACK,
+Going from one app to another took MENU, Minimize, turning and a push. Holding **MENU for 0.5 s** shows the apps used last as a row of cards,
+with the one before the open app chosen: hold, push = the other app. Jog and LEFT / RIGHT choose, push or a tap opens, BACK,
 MENU, the header BACK or a tap beside the cards goes back. Why MENU: docs/33 §9.
 
+* **The first card is "Apps Launcher"** (1.20.0): the grid with all apps. It is always there, also when no app was opened yet. Over an app it does what leaving the app does:
+  a `resident` one is parked, any other is closed. From a screen of the car's it brings Apps to the front on the grid.
+* **The cards keep their places** (1.20.0): the apps stand in the order in which they were first opened since the launcher started. A newly opened one goes to the right end, nothing
+  else moves. Until 1.19 the last used was first, and cards that changed places were confusing.
+* **Chosen at first:** the app used before the open one; on the grid or over a screen of the car's the one used last; if there is none, "Apps Launcher".
 * **Which apps.** Those that were in front since the launcher started: the last 6, and any older one that still runs. Under the name: its `title`, else "Running"
   (its screen or its service is alive) or "Starts again".
 * **While it is up** the open app is hidden as under its app menu (§5.2). Screen `switch`; an app opened by a plugged-in phone still comes to the front.
@@ -313,11 +319,11 @@ while an app plays. Until 1.18 that was a setting, off by default ("Hold Menu fo
 
 * The helper keeps MENU back until it is released (sent on then, 60 ms long) or 0.5 s have passed (`menu hold`; the car sees nothing of that press). It keeps
   the MICOM's "held" pulses of that press back, too: UISM would take them for the last key it saw, and a held BACK is HOME.
-* The launcher shows the switcher and asks for the front (`want-fg`). The app used last is the chosen one. BACK leaves Apps (`back`): the car then shows
+* The launcher shows the switcher and asks for the front (`want-fg`). BACK leaves Apps (`back`): the car then shows
   its **home** screen, also when the driver came from the radio (docs/33 §9). If the front does not come within 3 s, the switcher closes.
 * In a call (`keys pass 1`), or if the helper or the launcher hangs, MENU is the car's as every other key.
 
-Tests: `test.sh switch_`, `testapps/test_keydev.py`; `tests/emulator_switch.sh` (the real shell, Xorg and UISM). State key: `switch` (the chosen app).
+Tests: `test.sh switch_`, `testapps/test_keydev.py`; `tests/emulator_switch.sh` (the real shell, Xorg and UISM). State key: `switch` (the chosen app; `(apps)` = "Apps Launcher").
 
 ## 6. Settings state
 
@@ -383,8 +389,8 @@ restart counts up). No `G80_WID`. Headless (tests): `G80_HEADLESS=<dir>/svc-<id>
 **Lifecycle.** Shell `bg`/`fg` do not touch services (never SIGSTOPped, no pings). Exit status 0 = **done**:
 not restarted (a service with nothing to do just exits 0). Any other end (exit ≠ 0, a signal, exec failure 127)
 = restarted after 2, 4, 8, 16, 32 s; after **5 restarts** in one launcher run (one boot) it is **left off**:
-logged, and Settings shows "<name> service: stopped after 5 restarts" (warning colour) until the car restarts.
-Settings also shows one info row per service: running / starting / restarting / done. When a service ends, its
+logged, and Settings > Services shows "<name>: stopped after 5 restarts" (warning colour) until the car restarts; the row "Services" in Settings says "1 stopped".
+That screen has one row per service: running / starting / restarting / done. When a service ends, its
 process group is SIGKILLed too (a helper it forked goes with it); a crash puts the last 600 bytes of its stderr
 into `launcher.log`. A crashing service never takes the launcher down: it is a child like an app, reaped with
 `waitpid(-1, WNOHANG)` after SIGCHLD, its lines are bounded (4 KB) and validated as the apps' are, and nothing

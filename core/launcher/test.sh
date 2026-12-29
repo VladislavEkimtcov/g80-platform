@@ -492,11 +492,11 @@ run_case turn_off_touch 0 "tap 470 230
 expect-state screen=settings
 tap 640 151
 expect-state confirm=0
-tap 640 551
+tap 640 351
 expect-state confirm=1
 tap 800 548
 expect-state confirm=0
-tap 640 551
+tap 640 351
 tap 460 548
 expect-sent off
 check test -s $ROOT/disabled"
@@ -2044,6 +2044,61 @@ check_ok svc_crash "six starts, then left off" sh -c "[ \$(wc -l < $W/svc_crash/
 check_ok svc_crash "the crash's stderr tail is in launcher.log" grep -q "stderr ends: boom on stderr" "$ROOT/log/launcher.log"
 check_ok svc_crash "Settings shows the service left off" differ "$W/svc_start/settings.png" "$W/svc_crash/settings.png"
 
+# Settings > Services: a row for each, BACK goes to the row it came from; no services, no row
+ROOT="$W/rsvclist"; mksvc "$ROOT" s0 "Crashing one" 1 ',"env":{"TSVC_MODE":"crash"}'
+for i in 1 2 3 4 5 6 7; do mksvc "$ROOT" s$i "Service $i" 2; done
+run_case svc_list 0 "wait 1000
+await trace svc-spawn s7
+key jog press 100
+key push press
+key jog press 1
+shot settings
+key push press
+expect-state screen=services
+expect-state confirm=0
+shot services
+key jog press 100
+shot scrolled
+key push press
+expect-state screen=services
+key back press
+expect-state screen=settings
+shot back
+key push press
+expect-state screen=services
+tap 50 40
+expect-state screen=settings
+tap 640 251
+expect-state screen=services
+tap 640 151
+expect-state screen=services
+$(printf 'key menu press\nwait 500\nkey menu release')
+expect-state screen=switch
+key back press
+expect-state screen=services
+key back press
+await trace svc-reap s0 exit=3
+wait 2000
+await trace svc-reap s0 exit=3
+wait 4000
+await trace svc-reap s0 exit=3
+wait 8000
+await trace svc-reap s0 exit=3
+wait 16000
+await trace svc-reap s0 exit=3
+wait 32000
+await trace svc-off s0
+key back press
+key push press
+key jog press 1
+shot settings_warn
+key push press
+expect-state screen=services
+shot services_warn"
+check_ok svc_list "BACK: Settings as before, on the row Services" same "$W/svc_list/settings.png" "$W/svc_list/back.png"
+check_ok svc_list "the list scrolls" differ "$W/svc_list/services.png" "$W/svc_list/scrolled.png"
+check_ok svc_list "Settings shows that a service is off" differ "$W/svc_list/settings.png" "$W/svc_list/settings_warn.png"
+
 ROOT="$W/rsvcpull"; mksvc "$ROOT" aa Alpha 1
 run_case svc_pull 0 "wait 1000
 expect-trace svc-spawn aa 1
@@ -3033,13 +3088,13 @@ $HOLD
 tap 50 40
 expect-state screen=app
 $HOLD
-key jog press -5
+key jog press 5
 expect-state switch=bb
 key push press
 expect-state open=bb
 expect-state screen=app
 $HOLD
-tap 790 350
+tap 640 350
 expect-trace unpark aa tile
 expect-state open=aa"
 fresh; run_case switch_menu_then_hold 0 "key push press
@@ -3049,13 +3104,18 @@ key menu release
 expect-state screen=menu
 $HOLD
 expect-state screen=switch
-expect-state switch=aa
+expect-state switch=(apps)
 key back press
 expect-state screen=app
 expect-state mapped=1"
 fresh; run_case switch_grid 0 "$HOLD
+expect-state screen=switch
+expect-state switch=(apps)
+shot one
+key jog press 1
+expect-state switch=(apps)
+key push press
 expect-state screen=grid
-expect-state toast=No app to switch to yet
 key push press
 await ready
 key back press
@@ -3077,9 +3137,79 @@ expect-state screen=grid
 $HOLD
 expect-state switch=cc
 key jog press 1
+expect-state switch=cc
+key jog press -1
+expect-state switch=aa
+key jog press -1
+expect-state switch=(apps)
+key jog press -1
+expect-state switch=(apps)"
+# the cards keep their places, whatever was used last; the chosen one is the app before
+PLACES="key jog press -9
+expect-state switch=(apps)
+key jog press 1
 expect-state switch=aa
 key jog press 1
-expect-state switch=aa"
+expect-state switch=bb
+key jog press 1
+expect-state switch=cc
+key jog press 1
+expect-state switch=cc"
+fresh; run_case switch_places 0 "$TWO
+$HOLD
+key jog press -9
+key push press
+await trace reap bb
+key jog press 1
+key push press
+expect-trace spawn cc
+await ready
+$HOLD
+expect-state switch=bb
+$PLACES
+key jog press -2
+expect-state switch=aa
+key push press
+expect-trace unpark aa tile
+$HOLD
+expect-state switch=cc
+$PLACES
+key push press
+expect-trace spawn cc
+await ready
+$HOLD
+expect-state switch=aa
+$PLACES"
+# "Apps Launcher": leaves a resident app parked, closes another one; from the grid it is the grid
+fresh; run_case switch_to_grid 0 "$TWO
+$HOLD
+key jog press -9
+mark
+key push press
+expect-trace close bb switched to Apps Launcher
+expect-state screen=grid
+expect-state focus=bb
+expect-trace side-back aa
+expect-state parked=1
+key jog press -1
+key push press
+expect-trace unpark aa tile
+expect-state open=aa
+expect-state screen=app
+$HOLD
+expect-state switch=bb
+mark
+tap 330 350
+expect-trace park aa switched to Apps Launcher
+expect-state screen=grid
+expect-state open=aa
+expect-state parked=1
+$HOLD
+expect-state switch=aa
+key jog press -1
+key push press
+expect-state screen=grid
+expect-state parked=1"
 fresh; run_case switch_home 0 "$TWO
 $HOLD
 shell bg
@@ -3136,6 +3266,31 @@ expect-state screen=grid
 key push press
 wait 1000"
 [ -f "$ROOT/mounts.was" ] && mv "$ROOT/mounts.was" "$ROOT/mounts"
+# more cards than fit: the launcher's is the first of the row, not always on the screen; a tap hits what is drawn
+SWR="$ROOT"; ROOT="$W/rswm"; many=""
+for i in 1 2 3 4 5 6; do mkapp "$ROOT" a$i "App $i" $i; many="$many
+key push press
+await ready
+$HOLD
+key jog press -20
+key push press
+await trace reap a$i
+key jog press 1"; done
+run_case switch_many 0 "$many
+$HOLD
+expect-state switch=a6
+shot end
+tap 180 350
+expect-state open=a3
+await ready
+$HOLD
+key jog press -9
+expect-state switch=(apps)
+shot start
+tap 180 350
+expect-state screen=grid"
+check_ok switch_many "the row scrolls" differ "$W/switch_many/end.png" "$W/switch_many/start.png"
+ROOT="$SWR"
 # on the car's own screens the button helper tells the hold: it runs from the start, always
 if command -v python3 >/dev/null; then
 export G80_KEYS_CMD="exec python3 $L/testapps/tkeys.py"
@@ -3175,7 +3330,7 @@ expect-not A> bb fg
 check $SAYK 'menu hold'
 await trace switch-open
 shell fg
-key jog press 1
+key jog press -1
 key push press
 expect-trace unpark aa tile
 expect-trace A> aa fg
@@ -3194,6 +3349,30 @@ expect-state mapped=1
 check $SAYK 'menu hold'
 await trace switch-open
 expect-state screen=switch"
+# nothing opened yet: Apps comes to the front with the one card; and that card over an open app
+fresh; run_case switch_car_grid 0 "await trace K> menu 1
+shell bg
+mark
+check $SAYK 'menu hold'
+await trace switch-open
+expect-state switch=(apps)
+expect-sent want-fg
+shell fg
+key push press
+expect-state screen=grid
+expect-not S> back
+$TWO
+shell bg
+check $SAYK 'menu hold'
+await trace switch-open
+shell fg
+expect-state switch=bb
+key jog press -9
+mark
+key push press
+expect-trace close bb switched to Apps Launcher
+expect-state screen=grid
+expect-not S> back"
 unset G80_KEYS_CMD
 fi
 unset MEMINFO

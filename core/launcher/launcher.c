@@ -552,7 +552,7 @@ static int trace_contains_from(size_t from, const char *text, size_t *at)
 /* state_value: the value of a state key for expect-state. */
 static void state_value(const char *k, char *out, size_t n)
 {
-    static const char *scr[] = { "grid", "app", "settings", "off", "menu", "info", "switch" };
+    static const char *scr[] = { "grid", "app", "settings", "off", "menu", "info", "switch", "services" };
     out[0] = 0;
     if (!strcmp(k, "screen")) snprintf(out, n, "%s", scr[G.screen]);
     else if (!strcmp(k, "focus")) snprintf(out, n, "%s", ui_focused_id());

@@ -28,7 +28,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.19.1"
+#define L_VERSION      "1.20.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -303,8 +303,6 @@ uint64_t media_timers(uint64_t now);
 /* 1 while an open waits for its medium. */
 int  media_pending(void);
 int  media_helpers_busy(void);
-/* Settings info rows: "SD card: 2 apps" etc. into out (one per medium); returns the count. */
-int  media_rows(char out[][L_PROBLEM_LEN + 8], int max);
 /* 1 if any mounted medium has a g80apps/ folder. */
 int  media_any_apps(void);
 /* Scan every medium's g80apps/ into out (duplicates and noexec media become problem lines); sorted. */
@@ -351,7 +349,7 @@ int  svc_reaped(pid_t pid, int status);
 uint64_t svc_timers(uint64_t now);
 int  svc_pollfds(struct pollfd *p, int max);
 void svc_io(struct pollfd *p, int n);
-/* Settings rows ("CarPlay service: running"); warn[i] = 1 for a service left off. */
+/* Rows of Settings, Services ("CarPlay: running"); warn[i] = 1 for a service left off. */
 int  svc_rows(char out[][L_PROBLEM_LEN + 8], int *warn, int max);
 /* Headless state: "none", "wait", "run", "stopping", "done", "off"; starts of the entry; rw 0/1/2. */
 const char *svc_state(const char *id);
@@ -416,7 +414,7 @@ int  btdev_main(int argc, char **argv);
 void btdev_rescue(long pid);
 
 /* ---------------------------------------------------------------- UI (ui.c) */
-enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU, SCR_INFO, SCR_SWITCH };
+enum { SCR_GRID = 0, SCR_APP, SCR_SETTINGS, SCR_OFF, SCR_MENU, SCR_INFO, SCR_SWITCH, SCR_SERVICES };
 
 enum { CONFIRM_OFF = 1, CONFIRM_WIPE, CONFIRM_UNINSTALL };   /* G.confirm; the last two on the grid, for app_menu_id */
 
@@ -441,13 +439,16 @@ uint64_t ui_timers(uint64_t now);            /* toast expiry, clock minute; retu
 int  switch_key(const keyev *k);
 void switch_open(const char *why);           /* also from a screen of the car's: asks for the front */
 void switch_used(const char *id);            /* this app is in front now */
-/* The apps offered, the last used first: indexes of G.apps; which of them is chosen. */
-int  switch_list(int *idx, int max);
+/* The cards: SWITCH_HOME ("Apps Launcher"), then indexes of G.apps in the order of their first opening; idx has SWITCH_MAX places.
+ * Which of them is chosen. */
+#define SWITCH_HOME L_MAX_APPS
+#define SWITCH_MAX  (L_MAX_APPS + 1)
+int  switch_list(int *idx);
 int  switch_sel(const int *idx, int n);
 int  switch_running(const manifest *m);      /* its screen or its service */
 void switch_move(int d);
 void switch_push(void);
-void switch_pick(int k);                     /* index of G.apps */
+void switch_pick(int k);                     /* a card: an index of G.apps or SWITCH_HOME */
 void switch_back(const char *why);
 void switch_drop(void);                      /* forget a MENU that is down */
 void switch_bg(void);                        /* Apps left the screen */

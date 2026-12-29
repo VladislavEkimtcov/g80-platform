@@ -708,7 +708,7 @@ int svc_rows(char out[][L_PROBLEM_LEN + 8], int *warn, int max)
         else if (s->state == SV_WAIT) st = s->runs ? "restarting" : "starting";
         else if (s->state == SV_OFF) { st = "stopped after 5 restarts"; warn[n] = 1; }
         else st = "done";
-        snprintf(out[n++], L_PROBLEM_LEN + 8, "%s service: %s", s->m.name, st);
+        snprintf(out[n++], L_PROBLEM_LEN + 8, "%s: %s", s->m.name, st);
     }
     return n;
 }

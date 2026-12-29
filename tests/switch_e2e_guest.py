@@ -11,7 +11,7 @@ import keys_e2e_guest as K
 
 check, until, out = K.check, K.until, K.out
 SLOG = '/usr_data/g80/log/shell.log'
-MENU, BACK, HOME, RADIO, PUSH, LONG = 38, 36, 37, 31, 82, 76
+MENU, BACK, HOME, RADIO, PUSH, LONG, LEFT = 38, 36, 37, 31, 82, 76, 75
 
 
 def say(app, line):
@@ -83,6 +83,20 @@ def main():
     check('switcher: swa' in got and [x for x in got if x.startswith('open swa')], 'a push switches to the other app: %r' % got)
     check(front.new()[-1:] == ['FG response sent'], 'Apps stayed in front')
 
+    # "Apps Launcher" is the first card, swa the second, swb the third and chosen now
+    hold(b, 0.8)
+    log.new(0.8)
+    b.press(LEFT)
+    b.press(LEFT)
+    b.press(PUSH)
+    got = log.new(3.0)
+    check('switcher: Apps Launcher' in got and [x for x in got if x.startswith('close swa')], 'two to the left and a push: the grid: %r' % got)
+    hold(b, 0.8)
+    log.new(0.8)
+    b.press(PUSH)
+    got = log.new(3.0)
+    check('switcher: swa' in got, 'from the grid a push goes back to the last app: %r' % got)
+
     # the car's own screens
     for name, key in (('home', HOME), ('radio', RADIO)):
         b.press(key)
@@ -111,6 +125,16 @@ def main():
     b.press(PUSH)
     got = log.new(2.0)
     check('switcher: swa' in got and front.new()[-1:] == ['FG response sent'], 'from the car\'s screen a push goes back to the last app: %r' % got)
+
+    b.press(HOME)
+    time.sleep(3)
+    hold(b, 0.8)
+    log.new(1.5)
+    front.new()
+    b.press(LEFT)
+    b.press(PUSH)
+    got = log.new(3.0)
+    check('switcher: Apps Launcher' in got and front.new() == [], 'from the car\'s screen to the grid: %r' % got)
 
     # as it was
     K.put_back(was)

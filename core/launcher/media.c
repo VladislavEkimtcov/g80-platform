@@ -695,16 +695,3 @@ int media_any_apps(void)
     for (i = 0; i < G.nmedia; i++) if (G.media[i].has_apps) return 1;
     return 0;
 }
-
-int media_rows(char out[][L_PROBLEM_LEN + 8], int max)
-{
-    int i, n = 0;
-    if (!media_any_apps() && n < max) snprintf(out[n++], L_PROBLEM_LEN + 8, "Insert the apps card");
-    for (i = 0; i < G.nmedia && n < max; i++) {
-        const medium *m = &G.media[i];
-        if (!m->has_apps) continue;
-        snprintf(out[n++], L_PROBLEM_LEN + 8, "%s: %d app%s%s", label_of(m), m->napps, m->napps == 1 ? "" : "s",
-                 m->refs ? " (in use)" : "");
-    }
-    return n;
-}
