@@ -310,7 +310,7 @@ MENU, the header BACK or a tap beside the cards goes back. Why MENU: docs/33 §9
 * **While it is up** the open app is hidden as under its app menu (§5.2). Screen `switch`; an app opened by a plugged-in phone still comes to the front.
 * **Choosing** is the same as leaving the open app and opening the tile of the other: a `resident` app is parked and may run on at the side (§5.5), any other one is
   closed (`quit`: it saves). Too little memory for the chosen app is said before anything is closed.
-* **MENU waits.** To tell a press from a hold, the launcher acts on MENU's **release**: an app gets `key menu press` and `release` together then. Another key pressed
+* **MENU waits.** The button helper (§12) times the hold, inside Apps, too, and passes a short press on. While it does not run the launcher does it, inside Apps only. To tell a press from a hold, it acts on MENU's **release**: an app gets `key menu press` and `release` together then. Another key pressed
   meanwhile makes it a press at once. Should MENU ever arrive without its releases, the launcher notices at the second press and acts on the press again, without the hold.
 * **HOME** or anything else that takes Apps off the screen closes it.
 
