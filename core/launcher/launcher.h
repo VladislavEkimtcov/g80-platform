@@ -28,7 +28,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.20.0"
+#define L_VERSION      "1.21.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -492,7 +492,7 @@ typedef struct lstate {
     int key_swallow;                 /* a pop-up was up: drop key releases until the next press */
     int screen, focus;               /* focus = tile index on the grid */
     int set_focus, set_scroll;
-    int seek_apps;                   /* setting: SEEK goes to the app that has the music (spec 30 §12); off by default */
+    int seek_apps;                   /* setting: SEEK goes to the app that has the music (spec 30 §12); on by default */
     int confirm, confirm_focus;      /* dialog: CONFIRM_*, 0 = none; focus 0 = do it, 1 = Cancel */
     int app_menu, app_menu_focus;    /* app action menu on SCR_GRID */
     char app_menu_id[33];

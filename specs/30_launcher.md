@@ -327,8 +327,8 @@ Tests: `test.sh switch_`, `testapps/test_keydev.py`; `tests/emulator_switch.sh` 
 
 ## 6. Settings state
 
-`/usr_data/g80/state/launcher.json` (atomic write): `focus` = last focused tile id, `seek_apps` = "SEEK controls app music" (§12,
-default false). Read at start; missing/corrupt = defaults. A file from before 1.19.0 may have `hold_menu`: ignored, and gone at the next write.
+`/usr_data/g80/state/launcher.json` (atomic write): `focus` = last focused tile id, `seek_to_apps` = "SEEK controls app music" (§12,
+default true). Read at start; missing/corrupt = defaults. An older file may have `hold_menu` (before 1.19.0) and `seek_apps` (before 1.21.0): ignored, and gone at the next write.
 
 ## 7. Build
 
@@ -508,12 +508,13 @@ what the test tells them, `testapps/tsvc_say.py`).
 
 ## 12. SEEK and the wheel's other buttons (launcher 1.13.0, 2026-12-27; `keys.c`, `keydev.c`)
 
-**The setting "SEEK controls app music"** (Settings, above "Turn Apps off"; `seek_apps`; launcher 1.18.0) decides about SEEK alone. **Off by default:** SEEK is the car's, also while an
-app plays; over an app's music the car seeks its own source. On: as below. The helper runs in both cases (for MENU, §5.6), and `keys on` is served in both.
+**The setting "SEEK controls app music"** (Settings, above "Turn Apps off"; launcher 1.18.0) decides about SEEK alone. **On by default since 1.21.0.** Off is the way out: SEEK is the car's, also
+while an app plays, and over an app's music the car seeks its own source. The helper runs in both cases (for MENU, §5.6), and `keys on` is served in both.
 
+* **The saved value is called `seek_to_apps`.** 1.18 to 1.20 saved `seek_apps`, `false` whenever anything was saved, asked for or not: it says nothing about the driver's wish and is ignored.
 * **Switched live.** The helper stays. A SEEK press the app was told of still gets its release (`audio key next 0`), also when the helper crashed (then `keys up`, `keys call 0`, `keys end 0`, too).
-* **An app's own helper** (an older CarPlay, or one that was told `keys no …`) and ours cannot both hold the device: who comes second finds it in use. The launcher then logs `the buttons are in use` and
-  tries again after 2, 10, then every 60 s; until then MENU is not ours on the car's own screens. In CarPlay's own helper SEEK goes to the phone while its music plays; with ours, only with the setting on.
+* **An app's own helper** (CarPlay before 1.12.0) and ours cannot both hold the device: who comes second finds it in use. In a car CarPlay 1.11 never got it, since ours was there first: its held voice button
+  was the car's Bluetooth Siri (2026-12-28). If ours comes second it logs `the buttons are in use` and tries again after 2, 10, then every 60 s.
 
 **SEEK means "the next one of what is heard"**, on the wheel and on the panel, whatever is on the screen. What is heard is known here (§11), so
 no app reads the button or decides whose it is:
@@ -547,10 +548,16 @@ keys. Only one process can hold the device, so apps that need another of its but
 | L→S | `keys ready` | the buttons are held; again after each `on` |
 | L→S | `keys pre`, `hold`, `up`, `tap` | held for 250 ms; it is a hold (down now); released; it was short and went to the car |
 | L→S | `keys call 0\|1`, `keys end 0\|1` | CALL, END: down 1, up 0 |
-| L→S | `keys no busy` / `no device` | another app or program has them / they cannot be held here. The wish is dropped; the app may use a helper of its own |
+| L→S | `keys lost` | the helper ended: every button is the car's (1.21.0). The app keeps its place and its settings; `keys ready` comes by itself with the next helper |
+| L→S | `keys no busy` | another app has them. The wish is dropped; ask again after a while |
+| L→S | `keys no device` | only launchers before 1.21.0: they cannot be held here, the wish is dropped |
 | L→S | `keys no off`, `keys again` | only launcher 1.18: switched off in Settings / switched on, ask again |
 
-All start at 0. The app repeats its settings about once a second: 6 s without any of them and they are 0 again.
+All start at 0. The app repeats its settings about once a second: 6 s without any of them and they are 0 again. `keys on` gets no answer while the buttons are not held: say it again every few
+seconds until `keys ready`, and with each new line to a launcher. So it does not matter which of the two starts first, or starts again.
+
+**No screen matters here.** The voice button is the app's while it says `voice 1`: over another app, over the car's own screens, with Apps never opened. The car hears nothing of a hold (not its press, not the MICOM's
+"held" pulse), so its own Siri does not open beside the app's.
 
 **The helper**, `g80launcher --keys`: the launcher's own binary as a process of its own, so nothing more is installed. It runs as long as the launcher does,
 for MENU (§5.6; before 1.19.0 only while there was a use for it). It must never cost the driver a button:
@@ -560,12 +567,12 @@ for MENU (§5.6; before 1.19.0 only while there was a use for it). It must never
 * Every line from the launcher is a sign of life (at least one in 2 s). After 6 s without one, every key goes to the car.
 * Its input closes (the launcher ended or crashed): it gives back and ends. Its own loop hangs: `alarm()` ends it. In every case the kernel frees the
   device and removes the stand-in.
-* It ends by itself: logged, `keys no device`, started again after 2, 10, then every 60 s. Until then every button is the car's.
+* It ends by itself: logged, `keys lost`, started again after 2, 10, then every 60 s. Until then every button is the car's.
 * It runs as the launcher does (`meego`): the factory's udev rules give group `video` the event devices, and `meego` `/dev/uinput`.
 
 Key codes (evdev): panel SEEK 16, 17 and voice 59, 76 seen on the car; wheel SEEK 64, 65, CALL 61, END 62 and MENU 38 follow from the factory's table.
 
-**Log**: `keys: ready`, `keys: carplay wants buttons of its own`, `keys: ended by itself (exit 3): …`. State keys: `keys` (`ready:carplay`), `seekapps`. Tests: `test.sh keys_`
+**Log**: `keys: ready`, `keys: carplay wants buttons of its own`, `keys: ended by itself (exit 3): …`, `settings: SEEK controls app music on at the start`. State keys: `keys` (`ready:carplay`), `seekapps`. Tests: `test.sh keys_`
 (a stand-in for the helper, `testapps/tkeys.py`; each button's logic with random keys, `testapps/test_keydev.py`); `tests/emulator_keys.sh` (the real
 Xorg and UISM).
 

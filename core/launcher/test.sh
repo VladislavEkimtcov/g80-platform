@@ -2735,8 +2735,8 @@ fi
 
 # ------------------------------------------------------------------ SEEK and the wheel's other buttons (spec 30 §12, launcher 1.13.0)
 # aa and bb play and take SEEK, cc plays and does not, dd wants the voice button; "say.sh KEYS <line>" = the button helper
-# (it runs as long as the launcher). The setting "SEEK controls app music" (launcher 1.18.0) is off by default: seekmode turns it on for a case
-seekmode() { mkdir -p "$ROOT/state"; printf '{"focus": "aa", "seek_apps": %s}\n' "$1" > "$ROOT/state/launcher.json"; }
+# (it runs as long as the launcher). The setting "SEEK controls app music" (launcher 1.18.0) is on by default (1.21.0): seekmode sets it for a case
+seekmode() { mkdir -p "$ROOT/state"; printf '{"focus": "aa", "seek_to_apps": %s}\n' "$1" > "$ROOT/state/launcher.json"; }
 # the row in Settings, from the grid: down to the last one, and up again
 SEEKROW="key jog press 100
 key push press
@@ -2860,27 +2860,41 @@ await trace V> dd keys ready
 mark
 check $SAY KEYS 'EXIT 4'
 await trace keys-end
-expect-trace V> dd keys no device
-expect-state keys=off:-
+expect-trace V> dd keys lost
+expect-state keys=off:dd
+check $SAY dd 'keys on 400'
+await trace V< dd keys on 400
+check $SAY dd 'keys voice 1'
+await trace V< dd keys voice 1
 wait 1000
 expect-not keys-spawn
 wait 1500
 expect-trace keys-spawn
-await trace K< ready"
+await trace K< ready
+await trace V> dd keys ready
+await trace K> holdms 400
+await trace K> voice 1
+await trace K> media 1
+expect-state keys=ready:dd
+check $SAY KEYS hold
+await trace V> dd keys hold"
 export KEYS_MODE=busy
 run_case keys_busy 0 "wait 1000
 await trace svc-spawn dd
 check $SAY dd 'keys on'
-await trace V> dd keys no busy
-expect-state keys=off:-
+await trace V> dd keys lost
+expect-state keys=off:dd
+wait 4000
 mark
-wait 9000
+check $SAY dd 'keys on'
+await trace V< dd keys on
+wait 5000
 expect-not keys-spawn
 wait 60000
 expect-trace keys-spawn"
 unset KEYS_MODE
 
-# off, which is the default: SEEK is the car's, whatever the apps do; an app that asks for the other buttons gets them
+# off: SEEK is the car's, whatever the apps do; an app that asks for the other buttons gets them
 OFF="expect-state seekapps=0
 await trace K> menu 1
 wait 1000
@@ -2903,22 +2917,31 @@ await trace V> dd keys up
 wait 60000
 expect-not K> quit
 expect-state keys=ready:dd"
-rm -rf "$ROOT/state"; run_case keys_off_default 0 "$OFF"
-check_ok keys_off_default "no SEEK for the app, nobody refused" sh -c '! grep -qE "V> .. (audio key|keys no)|K> media 1" "$1"' _ "$W/keys_off_default/trace.txt"
-# files that are damaged, or older than 1.19.0 (hold_menu: the setting that went)
+seekmode false; run_case keys_off 0 "$OFF"
+check_ok keys_off "no SEEK for the app, nobody refused" sh -c '! grep -qE "V> .. (audio key|keys no)|K> media 1" "$1"' _ "$W/keys_off/trace.txt"
+# on is the default (1.21.0), also after a file that is damaged or older: 1.18 wrote "seek_apps": false without being asked
+ON="expect-state seekapps=1
+await trace K> menu 1
+wait 1000
+await trace svc-spawn dd
+check $SAY aa 'audio want music driver'
+await trace V> aa audio yes music
+await trace K> media 1
+check $SAY KEYS 'next 1'
+await trace V> aa audio key next 1"
+rm -rf "$ROOT/state"; run_case keys_on_default 0 "$ON"
 n=0
-for t in '{"focus": "aa", "seek_apps": tr' '{"focus": "aa", "seek_apps": "true"}' '{"focus": "aa", "seek_apps": 1}' '{"focus": "aa", "hold_menu": false}' '{"focus": "aa", "hold_menu": true, "seek_apps": false}' ''; do
+for t in '{"focus": "aa", "seek_to_apps": fal' '{"focus": "aa", "seek_to_apps": "false"}' '{"focus": "aa", "seek_to_apps": 0}' '{"focus": "aa", "hold_menu": false}' '{"focus": "aa", "hold_menu": true, "seek_apps": false}' ''; do
     n=$((n + 1)); mkdir -p "$ROOT/state"; printf '%s' "$t" > "$ROOT/state/launcher.json"
-    run_case keys_off_state$n 0 "$OFF"
-    check_ok keys_off_state$n "no SEEK for the app" sh -c '! grep -qE "V> .. audio key|K> media 1" "$1"' _ "$W/keys_off_state$n/trace.txt"
+    run_case keys_on_state$n 0 "$ON"
 done
-mkdir -p "$ROOT/state"; echo '{"focus": "bb", "hold_menu": false, "seek_apps": true}' > "$ROOT/state/launcher.json"
+mkdir -p "$ROOT/state"; echo '{"focus": "bb", "hold_menu": false, "seek_apps": false}' > "$ROOT/state/launcher.json"
 run_case keys_old_file 0 "expect-state focus=bb
 expect-state seekapps=1
 await trace K> menu 1
 key jog press 1
 key push press"
-check_ok keys_old_file "written without the old key" sh -c 'grep -q "\"focus\": \"cc\", \"seek_apps\": true" "$1" && ! grep -q hold_menu "$1"' _ "$ROOT/state/launcher.json"
+check_ok keys_old_file "written without the old keys" sh -c 'grep -q "\"focus\": \"cc\", \"seek_to_apps\": true" "$1" && ! grep -qE "hold_menu|seek_apps" "$1"' _ "$ROOT/state/launcher.json"
 # with no app that has the music SEEK is the open app's, as before 1.13.0; and with music, too, while the setting is off
 seekmode false; run_case keys_off_open_app 0 "wait 1000
 await trace svc-spawn dd
@@ -2932,18 +2955,18 @@ expect-not V> bb audio key"
 
 # the switch in Settings: kept, and off looks different from on
 rm -rf "$ROOT/state"; run_case keys_setting 0 "$SEEKROW
-shot off
+shot on
 key push press
-expect-state seekapps=1
+expect-state seekapps=0
 expect-state confirm=0
-shot on"
+shot off"
 check_ok keys_setting "on looks different from off" differ "$W/keys_setting/off.png" "$W/keys_setting/on.png"
-check_ok keys_setting "kept" grep -q '"seek_apps": true' "$ROOT/state/launcher.json"
-run_case keys_setting_kept 0 "expect-state seekapps=1
+check_ok keys_setting "off kept" grep -q '"seek_to_apps": false' "$ROOT/state/launcher.json"
+run_case keys_setting_kept 0 "expect-state seekapps=0
 $SEEKROW
 key push press
-expect-state seekapps=0"
-check_ok keys_setting_kept "off kept" grep -q '"seek_apps": false' "$ROOT/state/launcher.json"
+expect-state seekapps=1"
+check_ok keys_setting_kept "on kept" grep -q '"seek_to_apps": true' "$ROOT/state/launcher.json"
 
 # live, while music plays and an app has the voice button: only SEEK changes hands, the helper stays
 seekmode true; run_case keys_live 0 "$SEEKROW
@@ -2973,7 +2996,7 @@ check $SAY KEYS 'next 1'
 await trace V> aa audio key next 1
 expect-state keys=ready:dd"
 check_ok keys_live "one helper, nobody refused" sh -c '[ "$(grep -c keys-spawn "$1")" = 1 ] && ! sed "/ quit end of script/,\$d" "$1" | grep -qE "K> quit|V> dd keys no"' _ "$W/keys_live/trace.txt"
-# buttons held down when the helper dies: their releases come, before the "no"
+# buttons held down when the helper dies: their releases come, before the "lost"
 seekmode true; run_case keys_dies_held 0 "await trace K> menu 1
 wait 1000
 await trace svc-spawn dd
@@ -2996,7 +3019,7 @@ check $SAY KEYS 'EXIT 4'
 await trace V> aa audio key next 0
 await trace V> dd keys up
 await trace V> dd keys call 0
-await trace V> dd keys no device"
+await trace V> dd keys lost"
 check_ok keys_dies_held "one release for each press" sh -c '[ "$(grep -v " # " "$1" | grep -c "V> dd keys end 0")" = 1 ] && [ "$(grep -v " # " "$1" | grep -c "V> dd keys up")" = 1 ]' _ "$W/keys_dies_held/trace.txt"
 unset G80_KEYS_CMD
 fi

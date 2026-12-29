@@ -104,7 +104,7 @@ static void settings_text(char *out, size_t n, const char *focus)
 {
     char q[80] = "";
     g80j_quote(q, sizeof q, focus);
-    snprintf(out, n, "{\"focus\": %s, \"seek_apps\": %s}\n", q, G.seek_apps ? "true" : "false");
+    snprintf(out, n, "{\"focus\": %s, \"seek_to_apps\": %s}\n", q, G.seek_apps ? "true" : "false");
 }
 
 void settings_save(void)
@@ -130,11 +130,12 @@ static void settings_load(char *id, size_t n)
     g80j *j;
     const char *s;
     id[0] = 0;
+    G.seek_apps = 1;
     if (!text) return;
     j = g80j_parse(text, len, err, sizeof err);
     s = g80j_gets(j, "focus", "");
     if (s && strlen(s) < n && strlen(s) <= 32 && line_valid(s)) snprintf(id, n, "%s", s);
-    G.seek_apps = g80j_getb(j, "seek_apps", 0);
+    G.seek_apps = g80j_getb(j, "seek_to_apps", 1);   /* 1.18 to 1.20 wrote "seek_apps", false without being asked */
     settings_text(saved, sizeof saved, id);
     g80j_free(j);
     free(text);
@@ -815,6 +816,7 @@ int main(int argc, char **argv)
             L_VERSION);
 
     settings_load(focus, sizeof focus);
+    g80_log("settings: SEEK controls app music %s at the start", G.seek_apps ? "on" : "off");
     G.screen = SCR_GRID;
     media_poll(1);                      /* the media, then the apps on them */
     G.t_mounts = now_ms() + 2000;

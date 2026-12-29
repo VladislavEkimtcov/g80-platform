@@ -9,8 +9,10 @@
  * process of its own that runs as long as the launcher: holding MENU is the app switcher on the car's own screens, too
  * (spec 30 §5.6; since launcher 1.19.0 always, before that a setting). When it fails, the buttons are the car's until the next try.
  *
- * The setting "SEEK controls app music" (launcher 1.18.0; off unless the driver turns it on) stands before the SEEK part until it
- * has been proven in a car. Off: SEEK is the car's; the apps' other buttons are served all the same. */
+ * The setting "SEEK controls app music" (launcher 1.18.0; on unless the driver turns it off, since 1.21.0) stands before the SEEK
+ * part. Off: SEEK is the car's; the apps' other buttons are served all the same.
+ *
+ * The owner keeps its place and its wishes when the helper ends ("keys lost"): the next helper is told them and it hears "keys ready". */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -35,7 +37,7 @@ static const char *const FN[F_N] = { "voice", "siri", "call", "pass", "media", "
 static struct {
     pid_t pid;
     chan ch;
-    int ready, quitting, fails, busy;
+    int ready, quitting, fails;
     uint64_t t_start, t_beat, t_kill;
     int owner;                        /* the service that asked with "keys on"; -1 */
     uint64_t t_owner;
@@ -110,13 +112,12 @@ static void on_line(void *ud, const char *line)
     if (!strcmp(line, "ready")) {
         if (K.quitting) return;       /* it was told to quit while it was starting */
         K.ready = 1;
-        K.fails = K.busy = 0;
+        K.fails = 0;
         g80_log("keys: ready");
     } else if (!strcmp(line, "next 1") || !strcmp(line, "next 0")) { seek(0, line[5] == '1'); return; }
     else if (!strcmp(line, "prev 1") || !strcmp(line, "prev 0")) { seek(1, line[5] == '1'); return; }
     else if (!strcmp(line, "menu hold")) { switch_open("held on a screen of the car's or ours"); return; }
     else if (!strncmp(line, "error ", 6)) {
-        K.busy = strstr(line, "in use") != NULL;
         if (K.fails < MAX_FAILS) g80_log("keys: %.120s", line + 6);
         return;
     }
@@ -242,10 +243,7 @@ int keys_reaped(pid_t p, int st)
                 WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
     K.t_start = now + 1000 * wait_s[K.fails < 2 ? K.fails : 2];
     K.fails++;
-    if (K.owner >= 0) {               /* it may have a way of its own */
-        svc_say(K.owner, K.busy ? "keys no busy" : "keys no device");
-        lose_owner();
-    }
+    if (K.owner >= 0) svc_say(K.owner, "keys lost");
     return 1;
 }
 
@@ -259,10 +257,10 @@ int keys_line(int s, const char *p)
         if (p[2] && parse_int(p + 3, 200, 900, &ms)) return -1;
         if (K.owner >= 0 && K.owner != s) { svc_say(s, "keys no busy"); return 0; }
         if (K.owner < 0) g80_log("keys: %s wants buttons of its own", name(s));
+        if (K.owner < 0 && K.pid <= 0) K.t_start = now;     /* asked again: not before its turn */
         K.owner = s;
         K.t_owner = now;
         K.hold_ms = (int)ms;
-        if (K.pid <= 0) K.t_start = now;
         if (K.ready) {
             char b[32];
             snprintf(b, sizeof b, "holdms %d", K.hold_ms);

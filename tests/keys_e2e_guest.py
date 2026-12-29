@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Emulator only (emulator_keys.sh): SEEK and the wheel's other buttons through the real launcher (1.13.0), Xorg and UISM, with the
-setting "SEEK controls app music" (1.18.0; off by default) off and on. The
+setting "SEEK controls app music" (1.18.0; on by default since 1.21.0) off and on. The
 button device is a uinput stand-in with the car's ids, the app a test service (say.py) that says what is asked here.
 Guest root, Python 2.6; the launcher and its helper run as meego.
 
@@ -152,7 +152,7 @@ def put_back(was):
 
 
 def seek_setting(on, apps=('keysapp',)):
-    return setting('{"focus": "settings", "seek_apps": %s}' % (on and 'true' or 'false'), apps)
+    return setting('{"focus": "settings", "seek_to_apps": %s}' % (on and 'true' or 'false'), apps)
 
 
 def nobody_holds():
@@ -174,7 +174,7 @@ def tails():
 
 
 def switched_off(b):
-    """The setting off, as a new unit has it: the helper runs (for MENU, launcher 1.19.0), and SEEK is the car's."""
+    """The setting off: the helper runs (for MENU, launcher 1.19.0), and SEEK is the car's."""
     check(seek_setting(False), 'the launcher runs, the setting is off')
     time.sleep(4)
     car, app, llog = tails()
@@ -330,6 +330,31 @@ def main():
     b.press(NEXT)
     got = car.new(1.0)
     check(got == ['KEY P[F6]'] and app.new() == [], 'the music ended: SEEK is the car\'s at once: %r' % got)
+
+    # the helper dies while an app has the voice button: the car's at once, the app's again by itself
+    say('keys on')
+    say('keys voice 1')
+    check(app.until('keys ready'), 'the app has the voice button')
+    old = helper()
+    os.kill(old[0][0], signal.SIGKILL)
+    check(app.until('keys lost'), 'its helper is killed: the app is told')
+    car.new()
+    b.press(MUTE)
+    got = car.new(1.0)
+    check(got == ['KEY P[F5]'], 'the buttons are the car\'s: %r' % got)
+    b.press(MUTE)
+    check(app.until('keys ready', 15) and helper() not in ([], old), 'and the app has them again, without asking')
+    for _ in range(3):
+        say('keys voice 1')
+        time.sleep(1)
+    car.new()
+    app.new()
+    b.key(VOICE, 1)
+    time.sleep(1.2)
+    b.key(VOICE, 0)
+    got = app.new(1.0)
+    check('keys hold' in got and 'keys up' in got and car.new() == [], 'the voice button held is the app\'s, the car sees nothing: %r' % got)
+    say('keys off')
 
     say('audio want music driver')
     kill()
