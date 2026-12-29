@@ -234,6 +234,49 @@ def slow_module():      # the names come long after the time of the search; busy
     b.close()
 
 
+def limits():           # the module refuses a search for more than 20 devices, whole: no search of launcher 1.16.0 to 1.19.0 ever began
+    b = Bench("noname")
+    b.ask("search 5", "ok")
+    n = [int(x) for x in re.findall(r"^AT&BDI=1,5,(\d+)$", b.log(), re.M)]
+    assert n and max(n) <= 20, n
+    assert f"found {OBD} 001F00 Unknown" in b.text
+    assert "log < &BDIN:I1,7,\"..\",00197D......,001f00" in b.text and "Mazda" not in "".join(x for x in b.text.splitlines() if x.startswith("log"))
+    b.ask(f"pair {OBD} auto", "ok")
+    b.close()
+
+
+def after_start():      # the car connects its phones by itself: refused (1004) until it is done, then all goes on
+    b = Bench("boot")
+    t = time.time()
+    b.ask("search 5", "ok")
+    assert f"found {OBD}" in b.text and time.time() - t > 4
+    assert "log < &ECA:1004:BDI" in b.text and "log < &BTSTATE:" in b.text
+    b.close()
+
+
+def error_lines():      # with and without a number; each ends the command at once
+    b = Bench("nocodes", "boot")
+    t = time.time()
+    b.ask("search 5", "failed")
+    assert time.time() - t < 2
+    b.close()
+    b = Bench("other")                          # beside a connected phone the module connects no second device
+    b.ask("search 5", "ok")
+    b.ask(f"pair {OBD} auto", "ok")
+    b.ask(f"serial {OBD}", "ok")
+    b.ask(f"connect {OBD}", "refused 1011")
+    assert b.log().count("AT&BSCQ=P1,0,32") == b.text.count("&ECA:1011") == 1
+    b.close()
+    b = Bench("mute")
+    b.ask("search 5", "ok")
+    b.ask(f"pair {OBD} auto", "timeout")        # not a wrong PIN
+    assert b.log().count("PAIRQ") == 1
+    b.close()
+    b = Bench("left")
+    b.link()
+    b.close()
+
+
 def silence():
     b = Bench()
     b.link()
@@ -274,7 +317,7 @@ def phone_app():                                # app.json "bluetooth": "phone"
     assert "AT&BSCQ=P0,1,32" in b.log()         # the serial link only: the phone stays connected otherwise
 
 
-CASES = [slow_module, silence, long_link, phone_app, normal, refused, pins, odd_devices, calls, lost, dead, in_the_middle]
+CASES = [limits, after_start, error_lines, slow_module, silence, long_link, phone_app, normal, refused, pins, odd_devices, calls, lost, dead, in_the_middle]
 
 
 def one(f):

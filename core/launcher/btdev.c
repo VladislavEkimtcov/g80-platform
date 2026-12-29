@@ -54,6 +54,8 @@
 #define IDLE_MS 90000
 #define IDLE_LINK_MS 600000
 #define NAMES_MS 40000                  /* after a search: for the names of what was found */
+#define WAIT_MS 15000                   /* so long a command waits for a module that connects something else (1004) */
+#define MOST 20                         /* devices of one search: the module refuses the whole command (1003) if it is asked for more */
 #define CHUNK 512                       /* bytes in one AT&SPTX */
 
 typedef struct { char addr[13], name[64]; int idx, cod; } dev;
@@ -73,8 +75,9 @@ static struct {
     /* from the module */
     uint8_t in[4096]; size_t nin;
     char lines[4096]; size_t nlines;    /* answer lines since the last command */
-    int ok, err, call, ask_call, prompt, phone_lines;
-    char resp[160], prompt_line[160];
+    int ok, err, code, call, ask_call, prompt, phone_lines;     /* code: the number of its error, 0 = it gave none */
+    int sending;                        /* AT&SPTX runs: its answers are not worth a log line */
+    char prompt_line[160];
     uint8_t rx[16384]; size_t nrx;      /* from the device, for the app */
     uint8_t tx[CHUNK]; size_t ntx;      /* from the app, for the device */
     dev found[32]; int nfound;
@@ -210,14 +213,30 @@ static int hold(long phone) { return kill((pid_t)phone, SIGSTOP); }
 #endif
 
 /* ------------------------------------------------------------------ reading the module */
-/* What was said about the link we make, for the app's own log: no names, no numbers, nothing about anybody's phone. */
+/* Everything it says goes into the app's own log, without what belongs to people: texts in quotes (names, numbers) and codes to compare are
+ * left out, and of an address only the maker's half stays. */
 static void log_line(const char *l)
 {
-    static const char *const SHOW[] = { "&SDP:", "&BDIN:END", "&PAIRR:1", "&LPBD:END" };
-    int p, show = strstr(l, "ERROR") != NULL;
-    for (size_t i = 0; i < sizeof SHOW / sizeof SHOW[0]; i++) show |= !strncmp(l, SHOW[i], strlen(SHOW[i]));
-    if (!strncmp(l, "&BSCR:", 6)) show = S.p >= 0 && sscanf(l, "&BSCR:P%d", &p) == 1 && p == S.p && !strchr(l, '"');
-    if (show) say("log < %.120s", l);
+    char t[200];
+    const char *q = strchr(l, '"'), *z = strrchr(l, '"'), *num = strrchr(l, ',');
+    size_t w = 0;
+    for (const char *p = l; *p && w + 1 < sizeof t; p++) {
+        size_t hex = strspn(p, "0123456789abcdefABCDEF");
+        if (p == q && z > q) { w += (size_t)snprintf(t + w, sizeof t - w, "\"..\""); p = z; if (w >= sizeof t) w = sizeof t - 1; continue; }
+        if (hex == 12 && p > l && !isalnum((unsigned char)p[-1])) { w += (size_t)snprintf(t + w, sizeof t - w, "%.6s......", p); p += 11; if (w >= sizeof t) w = sizeof t - 1; continue; }
+        if (!strncmp(l, "&SSPP:", 6) && p == num) break;
+        t[w++] = *p;
+    }
+    t[w] = 0;
+    say("log < %s", t);
+}
+
+/* The number of an error line, 0 if it has none, -1 if the line is no error. The module says "&ECA:<number>:<command>", and a plain "ERROR" only
+ * when its error numbers are switched off. */
+static int error_of(const char *l)
+{
+    if (!strncmp(l, "&ECA:", 5)) return atoi(l + 5);
+    return strncmp(l, "ERROR", 5) ? -1 : l[5] == ':' ? atoi(l + 6) : 0;
 }
 
 static void link_down(void)
@@ -231,10 +250,10 @@ static void link_down(void)
 
 static void on_line(const char *l)
 {
-    int p, a, c, s = 0;
-    log_line(l);
+    int p, a, c, s = 0, err = error_of(l);
+    if (!S.sending || (strcmp(l, "OK") && err != 1004)) log_line(l);
     if (!strcmp(l, "OK")) { S.ok = 1; return; }
-    if (strstr(l, "ERROR")) { S.err = 1; snprintf(S.resp, sizeof S.resp, "%s", l); return; }
+    if (err >= 0) { S.err = 1; S.code = err; return; }
     if (!strncmp(l, "RING", 4) || !strncmp(l, "+RING", 5) || !strncmp(l, "&RING", 5) || !strncmp(l, "+CLIP", 5) ||
         !strncmp(l, "+CCWA", 5) || !strncmp(l, "&CLCC", 5)) { S.call = 1; return; }
     if (!strncmp(l, "+CIEV", 5)) { S.ask_call = 1; return; }    /* something at the phone changed: is it a call? */
@@ -372,9 +391,9 @@ static int at(int ms, const char *f, ...)       /* 1 OK, -1 ERROR, 0 no answer *
     va_start(v, f);
     int n = vsnprintf(t, sizeof t - 1, f, v);
     va_end(v);
-    S.ok = S.err = 0;
+    S.ok = S.err = S.code = 0;
     S.nlines = 0;
-    S.lines[0] = S.resp[0] = 0;
+    S.lines[0] = 0;
     say("log > %s", strncmp(t, "AT&PAIR", 7) ? t : "AT&PAIR...");
     t[n++] = '\r';
     if (put(t, (size_t)n)) return 0;
@@ -384,6 +403,30 @@ static int at(int ms, const char *f, ...)       /* 1 OK, -1 ERROR, 0 no answer *
         if (S.err) return -1;
     }
     return 0;
+}
+
+static int busy_code(int c) { return c == 1004 || c == 1009 || c == 1014; }     /* wrong state, another command runs, it is starting */
+
+/* at(), again and again while the module is busy. It searches, pairs and connects only when it is at rest or connected, not while it
+ * connects: that is what it does by itself after the car has started, and after a pairing. */
+static int at_rest(int ms, const char *cmd)
+{
+    uint64_t end = ms_now() + WAIT_MS;
+    for (int i = 0;; i++) {
+        int r = at(ms, "%s", cmd);
+        if (r != -1 || !busy_code(S.code) || stop() || ms_now() > end) return r;
+        if (!i) at(1000, "AT&BTSTATE?");        /* what it is at, for the log */
+        for (uint64_t t = ms_now() + 700; !stop() && ms_now() < t;) turn(200);
+    }
+}
+
+static const char *refused(void)                /* the answer for the app after a command that did not get its OK */
+{
+    static char r[24];
+    if (stop()) return "canceled";
+    if (!S.err || !S.code) return "failed";
+    snprintf(r, sizeof r, "refused %d", S.code);
+    return r;
 }
 
 static char *answer(const char *key)            /* a whole line that begins so */
@@ -455,12 +498,11 @@ static const char *do_search(const char *arg)
     int secs = *arg ? atoi(arg) : 20, r = 0, lines = 0, odd = 0;
     if (secs < 5 || secs > 60) return "bad";
     S.nfound = 0;
-    for (int i = 0; i < 5 && !stop(); i++) {        /* busy: it is calling a phone, or still ends the last search */
-        if ((r = at(3000, "AT&BDI=1,%d,30", secs)) != -1 || !strstr(S.resp, "1004")) break;
-        for (uint64_t end = ms_now() + 1000; !stop() && ms_now() < end;) turn(200);
-    }
+    char cmd[32];
+    snprintf(cmd, sizeof cmd, "AT&BDI=1,%d,%d", secs, MOST);
+    r = at_rest(3000, cmd);
     if (stop()) { if (r == 1) at(1500, "AT&BDI=0"); return "canceled"; }
-    if (r != 1) return "failed";
+    if (r != 1) return refused();
     /* its END ends this. The names are asked after the looking around, some seconds for a device that does not answer: a long wait, not a cut */
     for (uint64_t end = ms_now() + (uint64_t)secs * 1000 + NAMES_MS; !stop() && ms_now() < end;) {
         char *e = strchr(S.lines, '\n');
@@ -503,19 +545,17 @@ static const char *do_paired(void)
     return r;
 }
 
-static int pair_once(int inq, const char *addr, const char *pin)    /* 1 paired, 0 refused, -1 no answer or stopped */
+/* The module's result: 0 paired, 1 failed (also a wrong PIN), 2 wrong PIN, 3 no answer from the device, 4 other; -1 it did not start, or stopped */
+static int pair_once(int inq, const char *addr, const char *pin)
 {
-    int r = -1;
-    for (int i = 0; i < 6 && !stop(); i++) {        /* busy (1004): it still ends the search */
-        S.prompt = 0;
-        r = at(4000, "AT&PAIRQ=I%d,%d,\"%s\"", inq, (int)strlen(pin), pin);
-        if (r != -1 || !strstr(S.resp, "1004")) break;
-        for (uint64_t end = ms_now() + 700; !stop() && ms_now() < end;) turn(200);
-    }
-    if (r != 1) return -1;
+    char cmd[60];
+    int r;
+    S.prompt = 0;
+    snprintf(cmd, sizeof cmd, "AT&PAIRQ=I%d,%d,\"%s\"", inq, (int)strlen(pin), pin);
+    if (at_rest(4000, cmd) != 1) return -1;
     for (uint64_t end = ms_now() + 35000; !stop() && ms_now() < end;) {
         char *l = answer("&PAIRR:");
-        if (l) return atoi(l + 7) == 0;
+        if (l) return atoi(l + 7);
         if (S.prompt) {
             /* only the device that was asked for gets a yes; the module may ask about a phone at the same moment */
             int ssp = S.prompt == 2;
@@ -534,7 +574,7 @@ static int pair_once(int inq, const char *addr, const char *pin)    /* 1 paired,
         }
         turn(200);
     }
-    return -1;
+    return 3;
 }
 
 static const char *do_pair(const char *addr, const char *pin)
@@ -550,17 +590,20 @@ static const char *do_pair(const char *addr, const char *pin)
     if (i == S.nfound) return "unknown";
     int any = !strcmp(pin, "auto");
     r = pair_once(S.found[i].idx, addr, any ? "1234" : pin);
-    if (r == 0 && any) r = pair_once(S.found[i].idx, addr, "0000");
+    if ((r == 1 || r == 2) && any) r = pair_once(S.found[i].idx, addr, "0000");
     if (stop()) return "canceled";
-    if (r == 1 || (r == -1 && place_of(addr, NULL, 0) >= 0)) return "ok";      /* it may be paired all the same */
-    return r == 0 ? "pin" : "failed";
+    if (r == -1) return S.code == 1010 ? "full" : S.code == 1003 ? "unknown" : refused();     /* 1003: no such number in its last search */
+    if (r == 0 || (r > 2 && place_of(addr, NULL, 0) >= 0)) return "ok";        /* it may be paired all the same */
+    return r < 3 ? "pin" : r == 3 ? "timeout" : "failed";
 }
 
 static const char *do_serial(const char *addr)
 {
     int p = addr_ok(addr) ? place_of(addr, NULL, S.phones) : -1, q, res, bits;
+    char cmd[32];
     if (p < 0) return "unknown";
-    if (at(8000, "AT&SDP=P%d", p) != 1) return "failed";
+    snprintf(cmd, sizeof cmd, "AT&SDP=P%d", p);
+    if (at_rest(8000, cmd) != 1) return refused();
     for (uint64_t end = ms_now() + 12000; !stop() && ms_now() < end; turn(200)) {
         char *l = answer("&SDP:");
         if (l && sscanf(l, "&SDP:P%d,%d,%d", &q, &res, &bits) == 3 && q == p) return res == 0 && (bits & SPP) ? "ok" : "none";
@@ -570,8 +613,10 @@ static const char *do_serial(const char *addr)
 
 static int link_try(int p, int *why)            /* 1 up, 0 refused, -1 no answer or stopped */
 {
-    int r = at(5000, "AT&BSCQ=P%d,0,%d", p, SPP);
-    if (r == -1) { *why = atoi(S.resp + strcspn(S.resp, "0123456789")); return 0; }
+    char cmd[40];
+    snprintf(cmd, sizeof cmd, "AT&BSCQ=P%d,0,%d", p, SPP);
+    int r = at_rest(5000, cmd);
+    if (r == -1) { *why = S.code; return 0; }
     for (uint64_t end = ms_now() + 20000; r == 1 && !stop() && ms_now() < end; turn(200)) {
         for (char *l = S.lines, *e; (e = strchr(l, '\n')); l = e + 1) {
             int q, a, res, s = 0, x = 0;
@@ -600,7 +645,11 @@ static const char *do_connect(const char *addr)
     unlink_dongle(1000);
     S.p = p;
     k = link_try(p, &why);
-    if (k == 0 && !stop()) k = link_try(p, &why);
+    if (k == 0 && why == 1005) {        /* it is connected: left so by a helper that was killed */
+        at(2000, "AT&BSCQ=P%d,1,%d", p, SPP);
+        for (uint64_t end = ms_now() + 1500; !answer("&BSCR:") && !stop() && ms_now() < end;) turn(100);
+    }
+    if (k == 0 && why != 1011 && !stop()) k = link_try(p, &why);     /* 1011: another device is connected, and the module takes one only */
     if (k != 1) { snprintf(r, sizeof r, "refused %d", why); return stop() ? "canceled" : k ? "timeout" : r; }
     S.linked = 1;
     memset(&a, 0, sizeof a);
@@ -646,23 +695,25 @@ static void run_command(void)
 /* What the app wrote goes to the device; the module takes one piece at a time. */
 static void send_piece(void)
 {
-    for (int tries = 0; tries < 6 && S.linked == 1 && !S.quit && !S.call; tries++) {
+    S.sending = 1;
+    for (uint64_t last = ms_now() + 5000; S.linked == 1 && !S.quit && !S.call && ms_now() < last;) {
         char t[CHUNK + 40];
         int k = snprintf(t, 32, "AT&SPTX=%d,\"", (int)S.ntx);
         memcpy(t + k, S.tx, S.ntx);
         k += (int)S.ntx;
         t[k++] = '"';
         t[k++] = '\r';
-        S.ok = S.err = 0;
-        S.resp[0] = 0;
+        S.ok = S.err = S.code = 0;
         S.nlines = 0;
         S.lines[0] = 0;
-        if (put(t, (size_t)k)) return;
+        if (put(t, (size_t)k)) break;
         for (uint64_t end = ms_now() + 2500; !S.ok && !S.err && ms_now() < end;) turn(100);
-        if (S.ok) { S.ntx = 0; return; }
-        if (strstr(S.resp, "5001")) break;      /* not connected */
+        if (S.ok) { S.ntx = 0; break; }
+        if (S.err && S.code && !busy_code(S.code)) break;       /* 5001: not connected */
         turn(60);                               /* 1004: still sending the last one */
     }
+    S.sending = 0;
+    if (!S.ntx) return;
     if (S.linked == 1 && !S.quit && !S.call) { say("log the module takes no more data"); S.linked = 2; }
 }
 
@@ -713,6 +764,7 @@ int btdev_main(int argc, char **argv)
         else if (!S.quit) say("no module");
         return 3;
     }
+    say("log launcher %s", L_VERSION);
     say("ready");
     while (!S.quit && !S.call) {
         if (S.cmd[0]) run_command();

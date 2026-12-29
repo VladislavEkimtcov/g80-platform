@@ -10,7 +10,10 @@ every byte. Scenarios:
   the middle), blockread (the phone app sits in a blocking read, as the real one does), incall (a call is on from the start)
   call, dial, drop: after 40 pieces of data (after=N) it rings / a call is dialled on the phone / the link is lost
   old (the device knows no ATFC commands)
-  names (a search tells what it found only 6 s after its time is over), late (the dongle is not there before the third search), half (it is there in
+  noname (the dongle never tells its name), mute (the dongle does not answer a pairing), nocodes (error numbers are off: a bare ERROR)
+  boot (the module connects phones by itself for the first 5 s after the first command), other (a phone is connected: no second device)
+  left (the serial link is still up from before)
+  names (a search tells what it found only 6 s after its time is over), late (the dongle is not there before the third search), away (it never is), half (it is there in
   every other search), hold (busy, 1004, for 1.5 s after a search was stopped, and at a first search of 5 s)
   phoneapp (the paired phone has a serial port, too: an app is open there; the device program, or phone=<program>, is behind it)
   unit (in the emulator: /dev/ttyPCH0 leads here and the unit's own phone app is the other reader; every unknown command gets OK)
@@ -53,7 +56,8 @@ OBD, PHONE = "00197D0A1B2C", "A4C3F0112233"
 paired = {0: (PHONE, 'Some "Phone', "7A020C")}
 if "full" in sc:
     paired.update((i, ("00000000000%d" % i, "Other %d" % i, "7A020C")) for i in range(1, 5))
-state = {"call": "incall" in sc, "linked": None, "tx": 0, "fails": 1 if "busy" in sc else 0, "out": b"", "searches": 0, "until": 0.0}
+RULED = {"AT&BDI": "BDI", "AT&PAIRQ": "PAIRQ", "AT&SDP": "SDP", "AT&BSCQ": "BSCQ"}       # only at rest or connected, else 1004
+state = {"call": "incall" in sc, "linked": None, "tx": 0, "fails": 1 if "busy" in sc else 0, "out": b"", "searches": 0, "until": 0.0, "looking": 0.0, "found": 0, "booted": 0.0}
 later = []              # (time, bytes)
 rnd = random.Random(3)
 
@@ -62,15 +66,27 @@ def send(t, wait=0.0):
     later.append((time.time() + wait, ("\r\n" + t + "\r\n").encode()))
 
 
+def error(n, c):                # as the module's firmware writes it
+    send("ERROR" if "nocodes" in sc else "&ECA:%d:%s" % (n, re.sub(r"[^A-Z].*", "", c[3:])))
+
+
 def add_pair():
     p = min(i for i in range(5) if i not in paired)
-    paired[p] = (OBD, "OBDII", "1F00")
+    paired[p] = (OBD, "Unknown" if "noname" in sc else "OBDII", "1F00")
+    state["until"] = time.time() + 1.5          # it tries to connect what it has paired [length made up]
     return p
 
 
 def command(c):
     log.write(c + "\n")
     if "dead" in sc:
+        return
+    now = time.time()
+    if not state["booted"]:
+        state["booted"] = now + (5 if "boot" in sc else 0)
+    looking = now < state["looking"]
+    if c.split("=")[0] in RULED and c != "AT&BDI=0" and (now < max(state["booted"], state["until"]) or looking):
+        error(1004, c)
         return
     if c == "AT&LPBD":
         for p, (a, n, cod) in sorted(paired.items()):
@@ -81,28 +97,47 @@ def command(c):
         if state["call"]:
             send('&CLCC:1,0,0,0,0,12,"+15550100123",145')
         send("OK")
-    elif "hold" in sc and (c == "AT&BDI=1,5,30" and not state["searches"] or c.startswith(("AT&BDI=1", "AT&PAIRQ")) and time.time() < state["until"]):
+    elif c == "AT&BTSTATE?":
+        send("&BTSTATE:0,0,0,0,0,0,0,%d" % (8 if now < state["booted"] else 1))      # what each number says is not known
+        send("OK")
+    elif "hold" in sc and c.startswith("AT&BDI=1,5,") and not state["searches"]:
         state["searches"] += 1
-        send("ERROR:1004")
+        error(1004, c)
     elif c.startswith("AT&BDI=1"):
+        a = [int(x) for x in c.split("=")[1].split(",")] + [15, 20]
+        if not (1 <= a[1] <= 600 and 1 <= a[2] <= 20):      # the firmware's own limits
+            error(1003, c)
+            return
         state["searches"] += 1
         n = state["searches"]
-        w = int(c.split(",")[1]) + 6 if "names" in sc else 0
+        w = a[1] + 6 if "names" in sc else 0
         send("OK")
         send('&BDIN:I0,5,"Mazda",112233445566,240404', w + 0.1)
-        if not ("late" in sc and n < 3 or "half" in sc and n % 2 == 0):
-            send('&BDIN:I1,5,"OBDII",%s,001f00' % OBD, w + 0.2)
-        send('&BDIN:I2,0,"",0011223344AA,5a020c', w + 0.25)
+        there = not ("away" in sc or "late" in sc and n < 3 or "half" in sc and n % 2 == 0)
+        if there:
+            send('&BDIN:I1,%s,%s,001f00' % ('7,"Unknown"' if "noname" in sc else '5,"OBDII"', OBD), w + 0.2)
+        send('&BDIN:I2,7,"Unknown",0011223344AA,5a020c', w + 0.25)
         send("&BDIN:END", w + 0.5)
+        state["looking"], state["found"] = now + w + 0.5, there
     elif c.startswith("AT&BDI=0"):
-        state["until"] = time.time() + 1.5
+        if not looking:
+            error(1004, c)
+            return
+        state["looking"] = 0.0
+        if "hold" in sc:
+            state["until"] = now + 1.5
         later[:] = [x for x in later if b"BDIN" not in x[1]]
         send("OK")
+        send("&BDIN:END", 0.05)
     elif c.startswith("AT&PAIRQ="):
         g = re.match(r'AT&PAIRQ=I1,(\d+),"(\d+)"$', c)
-        send("OK" if g else "ERROR:1003")
-        if g:
-            if "prompt" in sc:
+        if not g or not state["found"]:
+            error(1003, c)
+        else:
+            send("OK")
+            if "mute" in sc:
+                send("&PAIRR:3,R0", 1)
+            elif "prompt" in sc:
                 send('&PAIRP:R0,112233445566,5,"Mazda"', 0.05)
                 send('&SSPP:R0,1,%s,5,"OBDII",123456' % OBD, 0.1)
                 state["pin"] = True
@@ -123,8 +158,16 @@ def command(c):
     elif c.startswith("AT&BSCQ="):
         p, mode, bits = c[8:].split(",")
         if bits != "32" or (p == "P0" and "phoneapp" not in sc):
-            send("ERROR:1003")
+            error(1003, c)
             log.write("!! touched another link\n")
+            return
+        if mode == "0" and "other" in sc and p != "P0":
+            error(1011, c)
+            return
+        if mode == "0" and "left" in sc:
+            sc.discard("left")
+            state["linked"] = p
+            error(1005, c)
             return
         send("OK")
         if mode == "0":
@@ -142,7 +185,7 @@ def command(c):
         paired.pop(int(c[8:]), None)
         send("OK")
     else:
-        send("OK" if "unit" in sc else "ERROR:1002")
+        send("OK" if "unit" in sc else "&ECA:1002")
 
 
 def data(b):            # AT&SPTX
@@ -156,11 +199,11 @@ def data(b):            # AT&SPTX
     if not elm and prog != "echo":
         elm = subprocess.Popen([prog], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
     if not state["linked"]:
-        send("ERROR:5001")
+        error(5001, "AT&SPTX")
         return
     state["tx"] += 1
     if state["tx"] % 17 == 5:
-        send("ERROR:1004")      # still sending: must be tried again
+        error(1004, "AT&SPTX")      # still sending: must be tried again
         return
     send("OK")
     if "old" in sc and b.startswith(b"ATFC"):

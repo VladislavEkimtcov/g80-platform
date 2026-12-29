@@ -597,11 +597,15 @@ class of device in hex:
 | L→A | `bt done <command> ok\|<why> [more]` | exactly one for each command |
 | L→A | `bt lost` | the device is gone; the module is still yours |
 | L→A | `bt gone <why>` | it is over: `off`, `screen`, `call`, `idle`, `launcher`, `error` |
-| L→A | `bt log <text>` | the talk with the module, without names, numbers and PINs, for the app's own log |
+| L→A | `bt log <text>` | every line to and from the module (1.19.1; before, a few), without names, numbers, PINs and the second half of addresses, for the app's own log |
 
 `no`: `manifest`, `screen` (not in front), `call`, `phone` (the car's phone app is not up yet), `module` (silent), `device` (cannot be had here).
 `done`: `busy` (another command runs), `off` (you do not have it), `bad` (not a command I understand), `failed`, `canceled`, `unknown` (not paired), `full` (all five
-places taken), `pin` (wrong), `none`, `refused <n>` (the module's error number), `timeout`.
+places taken), `pin` (wrong), `none`, `refused <n>` (the module's error number; also of `search`, `pair` and `serial` since 1.19.1), `timeout` (also: the device does not answer a pairing).
+
+**Busy and refused (1.19.1).** The module does nothing new while it connects something, as it does by itself after the car has started: the launcher asks again for 15 s, then
+says `refused 1004`; the app can ask again. `refused 1011`: a phone is connected, and the module connects no second device; only the driver can change that
+(the phone's Bluetooth off). A search finds 20 devices at most.
 
 The link and the socket live and die together: close the socket and the device is disconnected; the device goes and the socket ends.
 In C: `g80_bt_there`, `g80_bt`, `on_bt`, `g80_bt_open` (spec 20 §5); `sdk/c/tests/t_bt.c` is a whole example.
@@ -618,5 +622,5 @@ this one ends:
 Tests: `test.sh bt_`; `testapps/test_btdev.py` (the helper against a stand-in module, `emulator/bt_sim.py`); `tests/emulator_bt.sh` (the unit's real phone
 app). On the Mac the helper holds with SIGSTOP, so **only the emulator tests the ptrace part**: run it after a change to `btdev.c`.
 
-**Not known yet** (needs a car): whether the module takes a serial link beside a connected phone, how fast the link is, what the phone app makes of a phone
+**Not known yet** (needs a car): how fast the link is, what the phone app makes of a phone
 that came or went while it was paused (the helper logs how many such lines there were), and whether another factory program waits for it.
