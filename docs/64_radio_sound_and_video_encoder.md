@@ -1,7 +1,7 @@
 # 64. Can our software get the radio's sound? Can the video chip encode?
 
-Desk study, 2026-12-29. **[S]** factory source or header, **[C]** seen in the unit's binaries, **[M]** measured on a car, **[I]** inferred. Nothing here was tried on a car for
-this purpose.
+Desk study, 2026-12-29. **[S]** factory source or header, **[C]** seen in the unit's binaries, **[M]** measured on a car, **[I]** inferred. The sound
+inputs and outputs were tried on a car on 2026-12-29 (section 2); the encoder was not.
 
 ## 1. FM, AM and SiriusXM do not pass the processor
 
@@ -17,11 +17,11 @@ this purpose.
 
 | Input | What is known |
 |---|---|
-| `hw:0,1` capture (S/PDIF) | the disc deck: its status word says DVD (`AES1=0x19`) [M]; UISM can loop it to the output |
-| `hw:0,0` capture (analog) | does not open in either format tried [M]: probably not wired [I] |
+| `hw:0,1` capture (S/PDIF) | the disc deck: its status word says DVD (`AES1=0x19`) [M]; UISM can loop it to the output. Only zeros with FM and SiriusXM [M] |
+| `hw:0,0` capture (analog) | does not open [M]; the codec's own pin table marks every analog input "not connected" [M] |
 | `hw:1,0,3` left | the cabin microphone, only while a mixed channel is open [M]; right is silent |
-| `hw:1,0,2` | the phone app and Settings **play** the ring tone there [C]; its input: never tried |
-| `hw:1,0,0`, `,1`, `,4`, `,5` | **capture never tried on a car** |
+| `hw:1,0,2` | the phone app and Settings **play** the ring tone there [C]; its input: only zeros [M] |
+| `hw:1,0,0`, `,1`, `,4`, `,5` | only zeros [M] |
 
 The kernel's name `radio-i2s-in` is no hint: the driver uses it for every one of these inputs [C].
 
@@ -30,8 +30,15 @@ The kernel's name `radio-i2s-in` is no hint: the driver uses it for every one of
 connected. The first open of a substream after a boot also writes a codec's registers over I2C (bus 1, address 0x1A), with a table that depends on the rate; the factory's apps cause this
 at 16 kHz and in the 44.1 kHz family. To add no new kind of write, open 1, 4 and 5 at 16 kHz once before 48 kHz: the driver does it only once per boot.
 
-**Open, for a car:** record each untried input for some seconds with FM and with SiriusXM on. Silence on all of them = no way without changing MICOM's firmware, which we do not do. In the
-emulator such a recording hangs its program until a restart, so a card must not wait for it.
+**Result, measured on a car: no input carries the radio.** Every input was recorded for 3 s with FM, with SiriusXM and with silence. All but the microphone gave only zeros, and the microphone was the same each
+time. So there is no way to the radio's sound as the car sets things up; only a route inside MICOM's sound chip that somebody would have to switch on first is not excluded [I]. In the emulator such a recording
+hangs its program until a restart, so a program must not wait for it.
+
+**Set the clock first.** Without `_IO('t', 27)` on `/dev/gpio_ctl` (12.288 MHz, as `AppVR` does it) the rates were wrong [M]: the microphone ran at about 44.1 kHz instead of 16, substreams 1, 4 and 5 at about
+44.1 instead of 48, substream 0 at about 22 instead of 44.1. That the missing clock is the cause is inferred.
+
+**The outputs:** with tones on `hw:1,0,0`, `1`, `2`, `4` and `5` together and nothing on `hw:0,1`, a person heard them with the sources `0x60`, `0x30` and `0x40` (the I2S twins of Jukebox, USB and iPod), and not
+with `0x61`. So at least one of these outputs reaches the speakers. Which one is not known.
 
 ## 3. The video chip can encode, by all signs
 
