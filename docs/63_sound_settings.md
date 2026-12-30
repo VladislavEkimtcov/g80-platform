@@ -49,3 +49,16 @@ amplifier, each channel to its own speakers [car]. Nothing on the unit filters i
 
 The unit's kernel is built without `/proc/asound/card*/pcm*` (no `status`, no `hw_params`) [car], so a program cannot look up the rate or format another program plays at. For its own
 sound, `aplay -v` prints what the device really took; `/proc/<pid>/fd` shows which program has `/dev/snd/pcm*` open.
+
+## 5. What the amplifier makes of stereo
+
+Measured on one car [car] (2017 G80, Lexicon, settings of §2; microphone at the passenger seat, 250 Hz to 2 kHz): each of the six channels alone by AC-3, then stereo sweeps, and the
+stereo explained as copies of the channels. Gains are against the same channel played alone.
+
+* **Surround Sound off** is a fixed mix, not front stereo: left goes to front left 0.53, surround left 0.5 and center 0.23, all at the same time; right the same way.
+* **Surround Sound on** depends on the signal (a steered matrix): front 0.7, center more for sound that is the same in both channels, and the surrounds get the sound about 5.6 ms late and
+  inverted (-0.3 to -0.4), with weaker copies at about 10 and 12 ms. Sound that is the same in both channels keeps a late copy in the rear.
+* At the seat the sound that comes 5 to 30 ms late is then about as strong as the direct sound or stronger (left +4 dB, both the same +1 dB; with Surround off -6 dB both). No tone control removes that.
+* A 5.1 AC-3 stream gives a program each channel by itself (§4, measured with Surround Sound off; whether the switch does anything to AC-3 was not measured).
+
+Which product does this is not known: the head unit's software has a setting named Quantum Logic, but this car's menu shows only "Surround Sound".
