@@ -58,7 +58,7 @@
 #define MOST 20                         /* devices of one search: the module refuses the whole command (1003) if it is asked for more */
 #define CHUNK 512                       /* bytes in one AT&SPTX */
 
-typedef struct { char addr[13], name[64]; int idx, cod; } dev;
+typedef struct { char addr[13], name[64]; int idx, cod, up; } dev;      /* up: connected now (only in the list of what is paired) */
 
 static struct {
     int uart, lis, app;                 /* the module; the socket the app connects to; the app */
@@ -441,7 +441,7 @@ static int addr_ok(const char *a)
     return strlen(a) == 12 && strspn(a, "0123456789ABCDEF") == 12;
 }
 
-/* <n>,"<n bytes>",<addr>,<class>: by length, names may hold quotes */
+/* <n>,"<n bytes>",<addr>,<class>[,<connected>,<the last one>]: by length, names may hold quotes */
 static int device(const char *l, dev *d)
 {
     int n = atoi(l), i;
@@ -455,7 +455,8 @@ static int device(const char *l, dev *d)
         if (!isxdigit((unsigned char)q[i])) return -1;
         d->addr[i] = (char)toupper((unsigned char)q[i]);
     }
-    if (q[12] == ',') d->cod = (int)strtol(q + 13, NULL, 16);
+    char *e;
+    if (q[12] == ',') { d->cod = (int)strtol(q + 13, &e, 16); if (*e == ',') d->up = atoi(e + 1); }
     return 0;
 }
 
@@ -474,13 +475,16 @@ static int paired(dev *d)               /* the module's list; -1 = it did not sa
     return n;
 }
 
-/* The place of a device we may touch; -1 = the module does not know it, or it is a phone (and those are not ours now); -2 = no answer. */
-static int place_of(const char *addr, int *count, int phones)
+/* The place of a device we may touch; -1 = the module does not know it, or it is a phone (and those are not ours now); -2 = no answer.
+ * other: the place of another device that is connected now, or -1. */
+static int place_of(const char *addr, int *count, int phones, int *other)
 {
     dev d[PLACES];
     int n = paired(d);
     if (count) *count = n;
+    if (other) *other = -1;
     if (n < 0) return -2;
+    for (int i = 0; other && i < n; i++) if (d[i].up && strcmp(d[i].addr, addr)) *other = d[i].idx;
     for (int i = 0; i < n; i++) if (!strcmp(d[i].addr, addr)) return is_phone(d[i].cod) && !phones ? -1 : d[i].idx;
     return -1;
 }
@@ -545,24 +549,45 @@ static const char *do_paired(void)
     return r;
 }
 
-/* The module's result: 0 paired, 1 failed (also a wrong PIN), 2 wrong PIN, 3 no answer from the device, 4 other; -1 it did not start, or stopped */
+/* Is the question it asked (S.prompt) about this device? Only that one gets an answer; the module may ask about a phone at the same moment. */
+static int asked_for(const char *addr)
+{
+    const char *q = strchr(S.prompt_line, ',');
+    if (S.prompt == 2 && q) q = strchr(q + 1, ',');
+    while (q && (*q == '"' || *q == ',')) q++;
+    return S.prompt && q && !strncasecmp(q, addr, 12);
+}
+
+/* Stopped in the middle: the question for the PIN gets a no. Without an answer the module stays busy, and the phone app would get the question. */
+static void pair_stop(const char *addr)
+{
+    for (uint64_t end = ms_now() + (S.call ? 200 : 1000); !answer("&PAIRR:") && ms_now() < end; turn(50)) {
+        if (!asked_for(addr)) continue;
+        int ssp = S.prompt == 2;
+        S.prompt = 0;
+        at(500, "%s", ssp ? "AT&SSPP=R0,0" : "AT&PAIRP=R0,1");
+    }
+}
+
+/* AT&PAIRQ always says OK, and says how it ended only if it has asked something before (&PAIRP, &SSPP) or if it worked: when the device does not
+ * answer, or when the module itself says no to it, there is never a line (docs/62). Its state tells: the first number of &BTSTATE is 3 while it pairs.
+ * 0 paired, 1 failed, mostly a wrong PIN; 3 it ended without a word; 4 no end in 35 s; -1 it did not start, or stopped */
 static int pair_once(int inq, const char *addr, const char *pin)
 {
-    char cmd[60];
-    int r;
+    char cmd[80];
+    int r, seen = 0, k = (int)strlen(pin);
     S.prompt = 0;
-    snprintf(cmd, sizeof cmd, "AT&PAIRQ=I%d,%d,\"%s\"", inq, (int)strlen(pin), pin);
+    /* It keeps as many characters of the PIN as the length has DIGITS, a fault of the module: so 0004 for "1234". It matters when it answers a PIN
+     * question by itself (AT&PAIRM=1); the car has it ask (AT&PAIRM=2), and we answer. */
+    snprintf(cmd, sizeof cmd, "AT&PAIRQ=I%d,%0*d,\"%s\"", inq, k, k, pin);
     if (at_rest(4000, cmd) != 1) return -1;
-    for (uint64_t end = ms_now() + 35000; !stop() && ms_now() < end;) {
+    uint64_t t0 = ms_now(), look = t0;          /* it is in state 3 before it says OK */
+    while (!stop() && ms_now() < t0 + 35000) {
         char *l = answer("&PAIRR:");
         if (l) return atoi(l + 7);
         if (S.prompt) {
-            /* only the device that was asked for gets a yes; the module may ask about a phone at the same moment */
-            int ssp = S.prompt == 2;
-            const char *q = strchr(S.prompt_line, ','), *num = strrchr(S.prompt_line, ',');
-            if (ssp && q) q = strchr(q + 1, ',');
-            while (q && (*q == '"' || *q == ',')) q++;
-            int mine = q && !strncasecmp(q, addr, 12);
+            int ssp = S.prompt == 2, mine = asked_for(addr);
+            const char *num = strrchr(S.prompt_line, ',');
             S.prompt = 0;
             if (mine && ssp && num && strlen(num + 1) == 6 && isdigit((unsigned char)num[1])) say("code %s", num + 1);
             if (mine && ssp) {
@@ -570,36 +595,65 @@ static int pair_once(int inq, const char *addr, const char *pin)
                 if (r == -1 && !answer("&PAIRR:")) at(3000, "AT&SSPP=P1,1");        /* the form seen in a car's log */
                 continue;
             }
-            if (mine) { at(3000, "AT&PAIRP=R0,0,%d,\"%s\"", (int)strlen(pin), pin); continue; }
+            if (mine) { at(3000, "AT&PAIRP=R0,0,%d,\"%s\"", k, pin); continue; }
+        }
+        if (ms_now() >= look) {
+            int g = 0;
+            look = ms_now() + 1500;
+            r = at(1500, "AT&BTSTATE?");
+            for (uint64_t end = ms_now() + 300; r == 1 && !(l = answer("&BTSTATE:")) && ms_now() < end;) turn(50);
+            l = answer("&BTSTATE:");
+            if (l) g = atoi(l + 9);
+            if (g == 3) seen = 1;
+            else if (g && seen > 0 && !S.prompt && !answer("&PAIRR:")) {
+                int ms = (int)(ms_now() - t0);
+                for (uint64_t end = ms_now() + 500; !answer("&PAIRR:") && ms_now() < end;) turn(100);     /* its line may be on the way */
+                if (answer("&PAIRR:")) continue;
+                say("log pair: it ended without a word after %d ms", ms);
+                return 3;
+            } else if (g && !seen) { seen = -1; say("log pair: state %d right after the OK", g); }
+            continue;
         }
         turn(200);
     }
-    return 3;
+    if (stop()) { pair_stop(addr); return -1; }
+    return 4;
 }
+
+static void unlink_dongle(int ms);
 
 static const char *do_pair(const char *addr, const char *pin)
 {
-    int n, i, p, r;
+    int n, i, p, r = 1, up;
     size_t k = strlen(pin);
     if (!addr_ok(addr) || k < 1 || k > 16 || strspn(pin, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != k) return "bad";
-    p = place_of(addr, &n, 0);
+    unlink_dongle(1000);
+    p = place_of(addr, &n, 0, &up);
     if (p >= 0) return "ok";
     if (p == -2) return "failed";
     if (n >= PLACES) return "full";
+    /* Beside a connected device the module says OK to the pairing, then no to the device, and nothing to us (seen on a car, 2026-12-29) */
+    if (up >= 0) { say("log pair: P%d is connected, the module would reject any other device", up); return "refused 1011"; }
     for (i = 0; i < S.nfound && strcmp(S.found[i].addr, addr); i++) { }
     if (i == S.nfound) return "unknown";
     int any = !strcmp(pin, "auto");
-    r = pair_once(S.found[i].idx, addr, any ? "1234" : pin);
-    if ((r == 1 || r == 2) && any) r = pair_once(S.found[i].idx, addr, "0000");
+    const char *const pins[2] = { any ? "1234" : pin, "0000" };
+    for (int j = 0, quiet = 0; j <= any && !stop();) {
+        r = pair_once(S.found[i].idx, addr, pins[j]);
+        if (r == 1 || r == 2) { j++; quiet = 0; continue; }         /* wrong PIN: the next one */
+        if (r != 3 || quiet++) break;                               /* no answer: once more, a single call can be missed */
+        if (place_of(addr, NULL, 0, &up) >= 0) return "ok";
+        if (up >= 0) { say("log pair: P%d has connected meanwhile", up); return "refused 1011"; }
+    }
     if (stop()) return "canceled";
     if (r == -1) return S.code == 1010 ? "full" : S.code == 1003 ? "unknown" : refused();     /* 1003: no such number in its last search */
-    if (r == 0 || (r > 2 && place_of(addr, NULL, 0) >= 0)) return "ok";        /* it may be paired all the same */
-    return r < 3 ? "pin" : r == 3 ? "timeout" : "failed";
+    if (r == 0 || (r > 2 && place_of(addr, NULL, 0, NULL) >= 0)) return "ok";        /* it may be paired all the same */
+    return r < 3 ? "pin" : "timeout";
 }
 
 static const char *do_serial(const char *addr)
 {
-    int p = addr_ok(addr) ? place_of(addr, NULL, S.phones) : -1, q, res, bits;
+    int p = addr_ok(addr) ? place_of(addr, NULL, S.phones, NULL) : -1, q, res, bits;
     char cmd[32];
     if (p < 0) return "unknown";
     snprintf(cmd, sizeof cmd, "AT&SDP=P%d", p);
@@ -640,7 +694,7 @@ static const char *do_connect(const char *addr)
 {
     static char r[140];
     struct sockaddr_un a;
-    int p = addr_ok(addr) ? place_of(addr, NULL, S.phones) : -1, why = 0, k;
+    int p = addr_ok(addr) ? place_of(addr, NULL, S.phones, NULL) : -1, why = 0, k;
     if (p < 0) return "unknown";
     unlink_dongle(1000);
     S.p = p;
@@ -668,7 +722,7 @@ static const char *do_connect(const char *addr)
 
 static const char *do_forget(const char *addr)
 {
-    int p = addr_ok(addr) ? place_of(addr, NULL, 0) : -1;
+    int p = addr_ok(addr) ? place_of(addr, NULL, 0, NULL) : -1;
     if (p < 0) return "unknown";
     if (S.linked && p == S.p) unlink_dongle(1000);
     return at(4000, "AT&DPA=P%d", p) == 1 ? "ok" : "failed";

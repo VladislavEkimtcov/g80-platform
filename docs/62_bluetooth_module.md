@@ -2,7 +2,8 @@
 
 2026-12-28. How the head unit talks to its Bluetooth module, and how a program of ours can use it for a while without breaking the phone.
 Sources: the factory Bluetooth library and phone app (disassembly), the module's firmware, and the module's lines in a car's logs. **[car]** = seen
-on a car, **[emu]** = seen in the emulator with the unit's real phone app, the rest is read from code and **not yet tried on a car**.
+on a car, **[emu]** = seen in the emulator with the unit's real phone app, **[code]** = read from code, or the module's own code run on a desk in an interpreter; what has no mark is
+from code, too. The firmware read here is 02.03.29 of 20.05.21; a car's module says the same version of itself (`AT&GBTMIF?`) [car].
 
 An app does not need any of this: it asks the launcher (`specs/30_launcher.md` §13).
 
@@ -25,18 +26,19 @@ are on from the start. The numbers that matter here:
 
 **What it takes when [module's firmware]:** `AT&BDI=1`, `AT&PAIRQ`, `AT&SDP` and a serial `AT&BSCQ=...,0,32` are taken only at rest or with a device connected. While it
 connects something, looks for a lost phone or searches, the answer is 1004. It connects by itself after the car has started and after a pairing. So 1004 means: ask again
-in a moment. `AT&BTSTATE?` is always answered: `&BTSTATE:` and eight numbers, whose meaning is not worked out.
+in a moment. `AT&BTSTATE?` is always answered: `&BTSTATE:` and eight numbers. **The first is what it is doing [code]:** 1 at rest, 3 pairing, 5 connecting after a pairing, 8 looking for a lost
+phone, 10 connecting the rest of a phone's services, 12 connected. The others are the states of the phone's services (hands-free, music, ...).
 
-**A second device cannot be connected beside a phone [module's firmware]:** with one device connected, `AT&BSCQ=P<other>,0,<bits>` is refused with 1011. Searching, pairing and
-`AT&SDP` go on beside a connected phone, the serial link of a dongle does not. The way out is the phone's: its Bluetooth off, or its link to the car ended.
+**One device at a time [code]:** with one device connected, `AT&BSCQ=P<other>,0,<bits>` is refused with 1011, and a pairing with another device cannot succeed (§1a). Searching and
+`AT&SDP` go on beside a connected phone. The way out is the phone's: its Bluetooth off, or its link to the car ended.
 
 | What | Command | Answers |
 |---|---|---|
 | search | `AT&BDI=1,<seconds, 1 to 600>,<devices, 1 to 20>` (without them: 15 s, 20 devices); `AT&BDI=0` stops, or 1004 when none runs | `&BDIN:I<n>,<len>,"<name>",<addr>,<class>` ... `&BDIN:END` |
-| pair | `AT&PAIRQ=I<n>,<len>,"<pin>"` | `&PAIRR:0,R0,P<p>,<len>,"<name>"`, or `&PAIRR:<n>,R0`: 1 failed (a wrong PIN can be this, too), 2 wrong PIN, 3 no answer, 4 other |
-| asked for a PIN | `AT&PAIRP=R0,0,<len>,"<pin>"` | the question: `&PAIRP:R0,...` |
-| asked to compare a code | `AT&SSPP=R0,1` | the question: `&SSPP:R0,<type>,<addr>,...` |
-| paired devices | `AT&LPBD` | `&LPBD:P<p>,<len>,"<name>",<addr>,<class>,...` ... `&LPBD:END` |
+| pair | `AT&PAIRQ=I<n>,<len>,"<pin>"` | `&PAIRR:0,R0,P<p>,<len>,"<name>"`, `&PAIRR:1,R0` (failed, mostly a wrong PIN), **or no line at all**: §1a. The factory's header has 2, 3 and 4, too; this firmware never sends them |
+| asked for a PIN | `AT&PAIRP=R0,0,<len>,"<pin>"`; no: `AT&PAIRP=R0,1` | the question: `&PAIRP:R0,<addr>,<len>,"<name>"` |
+| asked for a yes, or to compare a code | `AT&SSPP=R0,1`; no: `AT&SSPP=R0,0` | the question: `&SSPP:R0,<type>,<addr>,<len>,"<name>"[,<6 digits>]` |
+| paired devices | `AT&LPBD` | `&LPBD:P<p>,<len>,"<name>",<addr>,<class>,<connected now>,<the last one that was>` ... `&LPBD:END` |
 | services of a device | `AT&SDP=P<p>` | `&SDP:P<p>,...,<bits>`; bit 32 = serial port |
 | connect, disconnect | `AT&BSCQ=P<p>,0,32`; `AT&BSCQ=P<p>,1,32` | `&BSCR:P<p>,...` |
 | send | `AT&SPTX=<len>,"<bytes>"` | `OK` |
@@ -47,6 +49,26 @@ in a moment. `AT&BTSTATE?` is always answered: `&BTSTATE:` and eight numbers, wh
 `AT&BDI=1,12,30` with 1003 and does not search. Checked by running the module's own code for this command on the arguments. Launchers 1.16.0 to 1.19.0 asked for 30.
 
 A phone is major class 2: `(class & 0x1F00) == 0x0200`.
+
+### 1a. Pairing from the car, and its silence
+
+The factory never does it: "Add new" in the car makes the car visible, the *phone* starts, and before that the phone app ends the link to the connected phone. The library can send `AT&PAIRQ`, but
+no screen calls it [code]. So nobody at the factory met what follows. All of it is the module's own code, run on a desk with each case:
+
+* **A phone is connected: the module rejects the other device by itself.** `AT&PAIRQ` gets its `OK`; when the device then asks for a PIN or for a yes, the module says no to it and
+  tells us nothing. No `&PAIRP`, no `&SSPP`, no `&PAIRR`. This is what happened on 2026-12-29: four tries, each `OK` and then 35 s of nothing, and `&LPBD` said each time that P0 was
+  connected [car].
+* **`&PAIRR:1` comes only if it has asked us something before** (or has answered a PIN by itself). A device that does not answer at all (out of reach, busy with a phone) ends in the same silence. The end can be seen all the
+  same: the first number of `&BTSTATE` is no longer 3.
+* **Who answers the PIN:** the phone app sends `AT&PAIRM=2,4,"<pin>"` at each start [car]; with 2 the module asks (`&PAIRP`), and the PIN given in `AT&PAIRQ` is not used. With 1 it answers by itself, with 0 it
+  says no.
+* **The PIN in `AT&PAIRQ` is cut:** the module copies as many characters as the length has *digits*, over a `0000`. `4,"1234"` keeps `1000`; `0004,"1234"` keeps `1234`. Matters with `AT&PAIRM=1` only.
+  `AT&PAIRP` counts correctly.
+* Stopping the search (`AT&BDI=0`) does not spoil the numbers it gave: they count until the next search begins.
+* After a pairing it connects the new device by itself (state 5), so 1004 for a moment.
+
+Launcher 1.21.1 follows this (spec 30 §13): it does not try beside a connected phone but says so, and it looks at the state while it waits. Whether the dongle of that day pairs once no phone is connected is
+**not yet tried on a car**.
 
 **A search, step by step [code]:** the module looks around for the seconds given, then may still ask for names (a device that does not tell one is called `Unknown`), and only `&BDIN:END` says that it has ended. Until then
 other orders meet 1004. So wait for the END, not for the time. How long the names take on a car is not known; the launcher waits up to 40 s more (1.18.1;
@@ -82,9 +104,11 @@ stand-in on `/dev/ttyPCH0`; then the phone app stays (`emulator/SHIMS.md` 5.13, 
 
 ## 5. Open, for a car
 
-**No search of ours has worked on a car yet.** On 2026-12-28 an app looked for an OBD dongle (classic Bluetooth, serial port) and found nothing; a phone paired with the
-same dongle minutes later. The launchers up to 1.19.0 asked for 30 devices, which the module refuses, and did not know its error lines, so they saw only silence. Launcher 1.19.1
-asks for 20 and logs every line of the module. Whether that car's module runs the firmware read here was not checked (its software version ships it).
+**The search works on a car** (2026-12-29, launcher 1.21.0: an OBD dongle found by name; also beside a connected phone). The day before it found nothing: the launchers up to 1.19.0 asked for 30
+devices, which the module refuses, and did not know its error lines.
+
+**No pairing of ours has worked on a car yet:** the four tries were made beside a connected phone (§1a). Open: does the dongle pair without one, does it ask for a PIN or only for a yes, and
+how long is the module busy after the phone has gone and after the pairing?
 
 Does the module take a serial link to the connected phone itself (the factory code says yes)? How fast is it? What does the phone app do about a phone that came or went while it
 stood still? Does another factory program wait for it?

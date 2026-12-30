@@ -616,8 +616,13 @@ class of device in hex:
 `done`: `busy` (another command runs), `off` (you do not have it), `bad` (not a command I understand), `failed`, `canceled`, `unknown` (not paired), `full` (all five
 places taken), `pin` (wrong), `none`, `refused <n>` (the module's error number; also of `search`, `pair` and `serial` since 1.19.1), `timeout` (also: the device does not answer a pairing).
 
+**Pairing beside a phone (1.21.1).** While a phone is connected the module rejects every other device, says `OK` to us and then nothing (docs/62 §1a; seen on a car). So `pair` answers
+`refused 1011` at once then, without trying, also before `unknown`. What an app does: ask the driver to turn off the phone's Bluetooth, **give the module back (`bt off`) meanwhile, so that the
+phone app sees the phone go**, and ask again every few seconds. A device that does not answer is called twice, then `timeout`; this takes as long as the module tries, not 35 s
+each time. An app that leaves in the middle of a pairing: the module's question for a PIN is answered with no.
+
 **Busy and refused (1.19.1).** The module does nothing new while it connects something, as it does by itself after the car has started: the launcher asks again for 15 s, then
-says `refused 1004`; the app can ask again. `refused 1011`: a phone is connected, and the module connects no second device; only the driver can change that
+says `refused 1004`; the app can ask again. `refused 1011`: a phone is connected, and the module connects and pairs no second device; only the driver can change that
 (the phone's Bluetooth off). A search finds 20 devices at most.
 
 The link and the socket live and die together: close the socket and the device is disconnected; the device goes and the socket ends.

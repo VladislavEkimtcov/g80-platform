@@ -260,21 +260,62 @@ def error_lines():      # with and without a number; each ends the command at on
     b.ask("search 5", "failed")
     assert time.time() - t < 2
     b.close()
-    b = Bench("other")                          # beside a connected phone the module connects no second device
-    b.ask("search 5", "ok")
-    b.ask(f"pair {OBD} auto", "ok")
-    b.ask(f"serial {OBD}", "ok")
-    b.ask(f"connect {OBD}", "refused 1011")
-    assert b.log().count("AT&BSCQ=P1,0,32") == b.text.count("&ECA:1011") == 1
-    b.close()
-    b = Bench("mute")
-    b.ask("search 5", "ok")
-    b.ask(f"pair {OBD} auto", "timeout")        # not a wrong PIN
-    assert b.log().count("PAIRQ") == 1
-    b.close()
     b = Bench("left")
     b.link()
     b.close()
+
+
+def beside_a_phone():   # as on the car, 2026-12-29: AT&PAIRQ gets its OK, the module rejects the dongle and says nothing, for ever
+    b = Bench("other", "leaves=6")
+    t = time.time()
+    b.ask("search 5", "ok")
+    b.ask(f"pair {OBD} auto", "refused 1011")
+    assert time.time() - t < 4 and "PAIRQ" not in b.log(), "told at once, and nothing is tried that cannot work"
+    assert "log pair: P0 is connected" in b.text
+    time.sleep(6)
+    b.ask(f"pair {OBD} auto", "ok")             # it has gone: the same search still counts
+    b.ask(f"serial {OBD}", "ok")
+    b.ask(f"connect {OBD}", "ok .*")
+    b.close()
+    b = Bench("other", "leaves=6")              # paired already: the module says it itself
+    b.ask("search 5", "ok")
+    time.sleep(6)
+    b.ask(f"pair {OBD} auto", "ok")
+    b.close()
+
+
+def no_answer():        # the dongle does not answer: the module says nothing here, too, but its state shows the end
+    b = Bench("mute")
+    b.ask("search 5", "ok")
+    t = time.time()
+    b.ask(f"pair {OBD} auto", "timeout", 40)    # not a wrong PIN
+    assert b.log().count("PAIRQ") == 2 and time.time() - t < 20, "tried twice, and no longer than it takes"
+    assert len(re.findall(r"^log pair: it ended without a word after \d+ ms$", b.text, re.M)) == 2
+    b.close()
+    b = Bench("mute", "soon")                   # over before one has looked twice
+    b.ask("search 5", "ok")
+    t = time.time()
+    b.ask(f"pair {OBD} auto", "timeout", 40)
+    assert time.time() - t < 8
+    b.close()
+
+
+def own_pin():          # the module answers by itself: it keeps as many digits as the length has characters
+    b = Bench("autopin")
+    b.ask("search 5", "ok")
+    b.ask(f"pair {OBD} 1234", "ok")
+    assert 'AT&PAIRQ=I1,0004,"1234"' in b.log()
+    b.close()
+
+
+def left_alone():       # the person leaves in the middle of a pairing: the module's question is answered with no, not left to the phone app
+    for sc, no in (("normal", "AT&PAIRP=R0,1"), ("prompt", "AT&SSPP=R0,0")):
+        b = Bench(sc)
+        b.ask("search 5", "ok")
+        b.say(f"pair {OBD} auto")
+        b.wait("^log > AT&PAIR")
+        b.close()
+        assert no in b.log(), b.log()
 
 
 def silence():
@@ -317,7 +358,7 @@ def phone_app():                                # app.json "bluetooth": "phone"
     assert "AT&BSCQ=P0,1,32" in b.log()         # the serial link only: the phone stays connected otherwise
 
 
-CASES = [limits, after_start, error_lines, slow_module, silence, long_link, phone_app, normal, refused, pins, odd_devices, calls, lost, dead, in_the_middle]
+CASES = [limits, after_start, error_lines, beside_a_phone, no_answer, own_pin, left_alone, slow_module, silence, long_link, phone_app, normal, refused, pins, odd_devices, calls, lost, dead, in_the_middle]
 
 
 def one(f):

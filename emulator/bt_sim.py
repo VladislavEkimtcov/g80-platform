@@ -10,8 +10,10 @@ every byte. Scenarios:
   the middle), blockread (the phone app sits in a blocking read, as the real one does), incall (a call is on from the start)
   call, dial, drop: after 40 pieces of data (after=N) it rings / a call is dialled on the phone / the link is lost
   old (the device knows no ATFC commands)
-  noname (the dongle never tells its name), mute (the dongle does not answer a pairing), nocodes (error numbers are off: a bare ERROR)
-  boot (the module connects phones by itself for the first 5 s after the first command), other (a phone is connected: no second device)
+  noname (the dongle never tells its name), mute (the dongle does not answer: no line ever comes, as from the real module; with soon: after 0.4 s), nocodes (error numbers are off: a bare ERROR)
+  boot (the module connects phones by itself for the first 5 s after the first command)
+  other (a phone is connected: no second device, and a pairing gets its OK and then no line at all), leaves=N (it goes N s after the first command)
+  autopin (AT&PAIRM=1: the module answers a PIN question by itself with the PIN of AT&PAIRQ; without it, it asks, as the car sets it: AT&PAIRM=2)
   left (the serial link is still up from before)
   names (a search tells what it found only 6 s after its time is over), late (the dongle is not there before the third search), away (it never is), half (it is there in
   every other search), hold (busy, 1004, for 1.5 s after a search was stopped, and at a first search of 5 s)
@@ -57,7 +59,8 @@ paired = {0: (PHONE, 'Some "Phone', "7A020C")}
 if "full" in sc:
     paired.update((i, ("00000000000%d" % i, "Other %d" % i, "7A020C")) for i in range(1, 5))
 RULED = {"AT&BDI": "BDI", "AT&PAIRQ": "PAIRQ", "AT&SDP": "SDP", "AT&BSCQ": "BSCQ"}       # only at rest or connected, else 1004
-state = {"call": "incall" in sc, "linked": None, "tx": 0, "fails": 1 if "busy" in sc else 0, "out": b"", "searches": 0, "until": 0.0, "looking": 0.0, "found": 0, "booted": 0.0}
+leaves = float(([x[7:] for x in sc if x.startswith("leaves=")] or [1e9])[0])
+state = {"pairing": 0.0, "asked": None, "first": 0.0, "call": "incall" in sc, "linked": None, "tx": 0, "fails": 1 if "busy" in sc else 0, "out": b"", "searches": 0, "until": 0.0, "looking": 0.0, "found": 0, "booted": 0.0}
 later = []              # (time, bytes)
 rnd = random.Random(3)
 
@@ -68,6 +71,22 @@ def send(t, wait=0.0):
 
 def error(n, c):                # as the module's firmware writes it
     send("ERROR" if "nocodes" in sc else "&ECA:%d:%s" % (n, re.sub(r"[^A-Z].*", "", c[3:])))
+
+
+def phone_up(now):
+    return "other" in sc and now < (state["first"] or now) + leaves
+
+
+def gap(now):                   # the first number of &BTSTATE: 1 at rest, 3 pairing, 5 connecting what it has paired, 8 connecting by itself, 12 connected
+    return 3 if now < state["pairing"] else 5 if now < state["until"] else 8 if now < state["booted"] else 12 if phone_up(now) or state["linked"] else 1
+
+
+def pin_is(pin, wait):          # the end of a pairing with a PIN; the module's only failure number is 1
+    state["pairing"] = time.time() + wait
+    if pin == ("9876" if "pin" in sc else "1234"):
+        send('&PAIRR:0,R0,P%d,5,"OBDII"' % add_pair(), wait)
+    else:
+        send("&PAIRR:1,R0", wait)
 
 
 def add_pair():
@@ -83,14 +102,16 @@ def command(c):
         return
     now = time.time()
     if not state["booted"]:
+        state["first"] = now
         state["booted"] = now + (5 if "boot" in sc else 0)
     looking = now < state["looking"]
-    if c.split("=")[0] in RULED and c != "AT&BDI=0" and (now < max(state["booted"], state["until"]) or looking):
+    if c.split("=")[0] in RULED and c != "AT&BDI=0" and (now < max(state["booted"], state["until"], state["pairing"]) or looking):
         error(1004, c)
         return
     if c == "AT&LPBD":
         for p, (a, n, cod) in sorted(paired.items()):
-            send('&LPBD:P%d,%d,"%s",%s,%s,0,%d' % (p, len(n), n, a, cod, 1 if p == 0 else 0))
+            up = state["linked"] == "P%d" % p or p == 0 and phone_up(now)
+            send('&LPBD:P%d,%d,"%s",%s,%s,%d,%d' % (p, len(n), n, a, cod, up, p == 0))       # connected now; the last one that was
         send("&LPBD:END")
         send("OK")
     elif c == "AT&CLCC?":           # seen on the car: OK alone when there is no call
@@ -98,7 +119,7 @@ def command(c):
             send('&CLCC:1,0,0,0,0,12,"+15550100123",145')
         send("OK")
     elif c == "AT&BTSTATE?":
-        send("&BTSTATE:0,0,0,0,0,0,0,%d" % (8 if now < state["booted"] else 1))      # what each number says is not known
+        send("&BTSTATE:%d,1,1,1,1,1,1,1" % gap(now))
         send("OK")
     elif "hold" in sc and c.startswith("AT&BDI=1,5,") and not state["searches"]:
         state["searches"] += 1
@@ -131,23 +152,46 @@ def command(c):
         send("&BDIN:END", 0.05)
     elif c.startswith("AT&PAIRQ="):
         g = re.match(r'AT&PAIRQ=I1,(\d+),"(\d+)"$', c)
-        if not g or not state["found"]:
+        if not g or not state["found"] or len(g.group(1)) > 16:
             error(1003, c)
+            return
+        send("OK")
+        n = len(g.group(1))         # a fault of the module: it copies as many characters of the PIN as the LENGTH has digits, over "0000"
+        kept = g.group(2)[:n] + "0000"[n:]
+        state["pairing"] = now + 30
+        if "mute" in sc:            # the page is not answered. It tells the end of a pairing only if it has asked something before
+            state["pairing"] = now + (0.4 if "soon" in sc else 5)
+        elif phone_up(now):         # it says no to the dongle by itself
+            state["pairing"] = now + 0.8
+        elif "prompt" in sc:
+            send('&PAIRP:R0,112233445566,5,"Mazda"', 0.05)
+            send('&SSPP:R0,1,%s,5,"OBDII",123456' % OBD, 0.1)
+            state["asked"] = "ssp"
+        elif "autopin" in sc:
+            pin_is(kept, 0.2)
         else:
+            send('&PAIRP:R0,%s,5,"OBDII"' % OBD, 0.1)
+            state["asked"] = "pin"
+    elif c.startswith("AT&PAIRP=") and state["asked"] == "pin":
+        if c == "AT&PAIRP=R0,1":            # no
             send("OK")
-            if "mute" in sc:
-                send("&PAIRR:3,R0", 1)
-            elif "prompt" in sc:
-                send('&PAIRP:R0,112233445566,5,"Mazda"', 0.05)
-                send('&SSPP:R0,1,%s,5,"OBDII",123456' % OBD, 0.1)
-                state["pin"] = True
-            elif g.group(2) == ("9876" if "pin" in sc else "1234"):
-                send('&PAIRR:0,R0,P%d,5,"OBDII"' % add_pair(), 0.2)
-            else:
-                send("&PAIRR:1,R0", 0.2)
+            state["asked"] = None
+            pin_is("no", 0.1)
+            return
+        g = re.match(r'AT&PAIRP=R0,0,(\d+),"(\w+)"$', c)
+        if not g:
+            error(1003, c)
+            return
+        send("OK")
+        state["asked"] = None
+        pin_is(g.group(2)[:int(g.group(1))], 0.2)
     elif c.startswith("AT&SSPP="):
         send("OK")
-        if state.pop("pin", None):
+        if state["asked"] == "ssp":
+            state["asked"], state["pairing"] = None, now + 0.1
+            if c.endswith(",0"):
+                send("&PAIRR:1,R0", 0.1)
+                return
             send('&PAIRR:0,R0,P%d,5,"OBDII"' % add_pair(), 0.1)
     elif c.startswith("AT&SDP=P"):
         send("OK")
@@ -161,7 +205,7 @@ def command(c):
             error(1003, c)
             log.write("!! touched another link\n")
             return
-        if mode == "0" and "other" in sc and p != "P0":
+        if mode == "0" and phone_up(now) and p != "P0":
             error(1011, c)
             return
         if mode == "0" and "left" in sc:

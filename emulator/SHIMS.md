@@ -218,7 +218,8 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
   Scenarios for searches: `names` (the answers come 6 s after the time is over), `late` (the dongle is there from the third search on), `half` (in every other
   search), `hold` (busy after a stopped search). All made up: no search has been recorded on a car.
   From the module's firmware (docs/62): the limits of a search, the error lines `&ECA:<n>:<command>`, what is refused with 1004, 1011 beside a connected phone
-  (`other`). Scenarios `boot` (connects by itself for 5 s), `away`, `noname`, `mute`, `nocodes`, `left`: the behaviour is the firmware's, the times are made up.
+  (`other`), the first number of `&BTSTATE`, and **the silent ends of a pairing**: beside a connected phone (`other`; `leaves=<s>`: the phone goes after that time) and with a device that does
+  not answer (`mute`) there is an `OK` and never a line. It asks for the PIN (`AT&PAIRM=2`, as the car); `autopin` answers by itself, with the module's fault in the length. Scenarios `boot` (connects by itself for 5 s), `away`, `noname`, `mute`, `nocodes`, `left`: the behaviour is the firmware's, the times are made up.
 - **Not faithful:** no phone ever connects, so nothing here tests calls or music of the real phone app; the times are made up; the answers
   are the ones the factory code can read, not recorded ones, except `&CLCC`.
 - **Close the gap:** a run on a car (docs/62 §5).
@@ -272,3 +273,4 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 | 2026-12-28 | pending | M12: `micom_sim.py` keeps the sound settings (`0114` changes the answer to `0210`); 5.13: a phone with a serial port (`phoneapp`, `phone=`) |
 | 2026-12-29 | pending | 5.13: search scenarios `names`, `late`, `half`, `hold` |
 | 2026-12-29 | pending | 5.13: limits, states and error lines as in the module's firmware; scenarios `boot`, `other`, `noname`, `mute`, `nocodes`, `left` |
+| 2026-12-30 | pending | 5.13: pairing as in the module's firmware: rejected without a word beside a phone, silent without an answer, asks for the PIN; `leaves=`, `autopin`; before, it paired beside a phone |
