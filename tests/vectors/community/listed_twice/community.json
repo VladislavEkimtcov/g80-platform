@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "updated": "2026-12-30T00:00:00Z",
+  "sources": [
+    {
+      "name": "Sam's G80 Apps",
+      "maintainer": "Sam",
+      "url": "https://sam.example.invalid/my-g80-source/",
+      "repo": "https://github.com/sam/g80-app-weather",
+      "pubkey": "RWQh1S/5QLf2BY+E6uYCvtrOagRhT5MlURaI9u7INBQwzctTxLbiJ1Zd",
+      "description": "Weather and a trip notebook."
+    },
+    {
+      "name": "Alex's Apps",
+      "maintainer": "Alex",
+      "url": "https://SAM.example.invalid/my-g80-source/",
+      "repo": "https://github.com/alex/g80-apps",
+      "pubkey": "RWQh1S/5QLf2BY+E6uYCvtrOagRhT5MlURaI9u7INBQwzctTxLbiJ1Zd",
+      "description": "Games for the passenger."
+    }
+  ]
+}

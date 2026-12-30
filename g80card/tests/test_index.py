@@ -25,14 +25,16 @@ from g80card import (
     ed25519_verify,
     key_id_for_public,
     newest_index_package,
+    parse_community,
     parse_index,
     parse_minisig,
     pubkey_text,
     sign_minisig,
+    verify_and_parse_community,
     verify_and_parse_index,
     verify_minisig,
 )
-from make_index_vectors import generate_vectors
+from make_index_vectors import generate_community_vectors, generate_vectors
 
 
 VECTORS_DIR = REPO_ROOT / "tests" / "vectors" / "index"
@@ -565,6 +567,46 @@ class TestIndexVectorsAndCLI(unittest.TestCase):
             text=True,
         )
         self.assertEqual(r.returncode, 0, f"minisign failed: {r.stdout}\n{r.stderr}")
+
+
+class CommunityTests(unittest.TestCase):
+    """community.json, the list of third-party sources (spec 91 section 5)."""
+
+    ROOT = REPO_ROOT / "tests" / "vectors" / "community"
+
+    def _load(self, name):
+        d = self.ROOT / name
+        return verify_and_parse_community(
+            (d / "community.json").read_bytes(),
+            (d / "community.json.minisig").read_text(encoding="utf-8"),
+            (d / "key.pub").read_text(encoding="utf-8"))
+
+    def test_vectors(self):
+        self.assertEqual([s["maintainer"] for s in self._load("good")["sources"]], ["Sam", "Alex"])
+        self.assertEqual(self._load("empty")["sources"], [])
+        self.assertEqual(len(self._load("unknown_field")["sources"]), 2)
+        for name, words in (("bad_sig", "invalid file signature"), ("bad_url", "https://"), ("bad_key", "pubkey"),
+                            ("listed_twice", "listed twice"), ("format2", "newer installer")):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, words):
+                self._load(name)
+
+    def test_vectors_are_what_the_generator_makes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            generate_community_vectors(Path(tmp))
+            made = {p.relative_to(tmp): p.read_bytes() for p in Path(tmp).rglob("*") if p.is_file()}
+        kept = {p.relative_to(self.ROOT): p.read_bytes() for p in self.ROOT.rglob("*") if p.is_file()}
+        self.assertEqual(made, kept)
+
+    def test_an_index_is_not_a_list_and_text_rules(self):
+        with self.assertRaises(ValueError):
+            parse_community(json.dumps(_valid_index()))
+        good = json.loads((self.ROOT / "good" / "community.json").read_text(encoding="utf-8"))
+        for field, val in (("name", ""), ("name", "x" * 61), ("maintainer", "a\nb"), ("description", None),
+                           ("url", "https://a.example/x"), ("url", "https://a.example/?q=/"), ("repo", "file:///x")):
+            bad = copy.deepcopy(good)
+            bad["sources"][0][field] = val
+            with self.subTest(field=field, val=val), self.assertRaises(ValueError):
+                parse_community(json.dumps(bad))
 
 
 if __name__ == "__main__":

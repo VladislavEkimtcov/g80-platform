@@ -43,6 +43,11 @@ from .index import (
     parse as parse_index,
     verify_and_parse as verify_and_parse_index,
 )
+from .community import (
+    parse as parse_community,
+    pubkey_text_from_line,
+    verify_and_parse as verify_and_parse_community,
+)
 
 __all__ = [
     "PackageError",
@@ -83,4 +88,7 @@ __all__ = [
     "parse_index",
     "verify_and_parse_index",
     "newest_index_package",
+    "parse_community",
+    "pubkey_text_from_line",
+    "verify_and_parse_community",
 ]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate deterministic test vectors in tests/vectors/index/ (spec 91 section 4)."""
+"""Generate deterministic test vectors in tests/vectors/index/ and tests/vectors/community/ (spec 91 sections 4, 5)."""
 
 import copy
 import json
@@ -180,10 +180,70 @@ def generate_vectors(out_root: Path) -> None:
     _write_case(out_root / "format2", format2_bytes, format2_sig, pub)
 
 
+def _base_community() -> Dict[str, Any]:
+    key = pubkey_text(bytes.fromhex(OTHER_SEED_HEX)).splitlines()[1]
+    return {
+        "format": 1,
+        "updated": "2026-12-30T00:00:00Z",
+        "sources": [
+            {
+                "name": "Sam's G80 Apps",
+                "maintainer": "Sam",
+                "url": "https://sam.example.invalid/my-g80-source/",
+                "repo": "https://github.com/sam/g80-app-weather",
+                "pubkey": key,
+                "description": "Weather and a trip notebook.",
+            },
+            {
+                "name": "Alex's Apps",
+                "maintainer": "Alex",
+                "url": "https://alex.example.invalid/g80/",
+                "repo": "https://github.com/alex/g80-apps",
+                "pubkey": key,
+                "description": "Games for the passenger.",
+            },
+        ],
+    }
+
+
+def generate_community_vectors(out_root: Path) -> None:
+    """The list of third-party sources (spec 91 section 5), signed with the same TEST key."""
+    seed = bytes.fromhex(TEST_SEED_HEX)
+    pub = pubkey_text(seed, untrusted_comment=FIXED_UNTRUSTED_COMMENT)
+    good = _base_community()
+    empty = {**good, "sources": []}
+    unknown = copy.deepcopy(good)
+    unknown["future_top_field"] = 1
+    unknown["sources"][0]["future_field"] = ["x"]
+    bad_url = copy.deepcopy(good)
+    bad_url["sources"][1]["url"] = "http://alex.example.invalid/g80/"
+    bad_key = copy.deepcopy(good)
+    bad_key["sources"][0]["pubkey"] = "bm90IGEga2V5"
+    twice = copy.deepcopy(good)
+    twice["sources"][1]["url"] = "https://SAM.example.invalid/my-g80-source/"
+    cases = {"good": good, "empty": empty, "unknown_field": unknown, "bad_url": bad_url,
+             "bad_key": bad_key, "listed_twice": twice, "format2": {**good, "format": 2}}
+    for name, obj in cases.items():
+        data = _json_bytes(obj)
+        sig = sign(seed, data, "timestamp:1767052800 file:community.json", FIXED_UNTRUSTED_COMMENT)
+        if name == "good":
+            tampered = data.replace(b"Weather", b"Xeather", 1)
+            _write_community(out_root / "bad_sig", tampered, sig, pub)
+        _write_community(out_root / name, data, sig, pub)
+
+
+def _write_community(case_dir: Path, data: bytes, sig: str, pub: str) -> None:
+    case_dir.mkdir(parents=True, exist_ok=True)
+    (case_dir / "community.json").write_bytes(data)
+    (case_dir / "community.json.minisig").write_text(sig, encoding="utf-8", newline="\n")
+    (case_dir / "key.pub").write_text(pub, encoding="utf-8", newline="\n")
+
+
 def main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else argv
     out_root = Path(args[0]) if args else REPO_ROOT / "tests" / "vectors" / "index"
     generate_vectors(out_root)
+    generate_community_vectors(out_root.parent / "community")
     print(f"generated source index vectors in {out_root}")
     return 0
 
