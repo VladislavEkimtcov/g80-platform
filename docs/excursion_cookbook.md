@@ -56,7 +56,7 @@ The factory update path is the way in. No key, no shell and no exploit are invol
 
 | Piece | What it is |
 | :-- | :-- |
-| Medium | FAT32, MBR, partition 1 (the kernel has no exFAT). SD card in the dash slot (mounted at `/navi`) or USB drive directly in the console port, no hub (mounted at `/rw_data/media/front_usb/<label or volume id>`; `/media` is a symlink, so `/proc/mounts` never shows `/media/...`) |
+| Medium | FAT32, MBR, partition 1 (the slot is mounted as `vfat` only; an exFAT card is not mounted). Above 32 GB: docs/06 §2, "Card size". SD card in the dash slot (mounted at `/navi`) or USB drive directly in the console port, no hub (mounted at `/rw_data/media/front_usb/<label or volume id>`; `/media` is a symlink, so `/proc/mounts` never shows `/media/...`) |
 | `.lge.upgrade.xml` | The manifest. The head unit compares its `<version>` and `<build-date>` with the installed software. **Older = the Update button stays grey.** The same version or newer enables it. Our builders copy the manifest of the update you downloaded and stamp it as that version + 1 (`tools/bump_upgrade_version.py`), so Update is offered whatever the car runs (docs/06 §2) |
 | `<name>.ver` | A plain-text CRC list from the same update. The lines for `AppUpgrade` and `.lge.upgrade.xml` must carry the signed CRC32 and size of the files on the card (`tools/update_checksum.py`). Nothing is cryptographically signed |
 | `AppUpgrade` | Your program. When the owner presses Update (Settings → General → SW Info/Update, or OK on the "update found" popup), the head unit copies it to `/tmp/AppUpgrade` and runs `sudo -E -n /tmp/AppUpgrade -SD` (or `-USB`) as root, with the HMI's environment [V, C] |
