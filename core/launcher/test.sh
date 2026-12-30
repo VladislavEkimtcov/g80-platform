@@ -2847,9 +2847,11 @@ check $SAY dd 'keys voice 1'
 await trace K> voice 1
 mark
 check $SAY dd 'EXIT 3'
-await trace K> voice 0
 await trace svc-reap dd
-expect-state keys=ready:-"
+expect-state keys=ready:-
+sleep 100"
+# its socket closes and its process ends in either order: the buttons go back once, with the first of the two
+check_ok keys_owner_dies "the helper gives the buttons back, once" sh -c "sed '1,/EXIT 3/d' '$W/keys_owner_dies/trace.txt' | grep -c 'K> voice 0' | grep -qx 1"
 run_case keys_helper_dies 0 "await trace K> menu 1
 wait 1000
 await trace svc-spawn dd
