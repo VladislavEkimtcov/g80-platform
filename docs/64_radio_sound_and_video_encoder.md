@@ -46,4 +46,8 @@ with `0x61`. So at least one of these outputs reaches the speakers. Which one is
   (`tnc_h264es.c` ...) and asks an encoder table for its entry points; `libgstmixvideoplugin.so` has GStreamer encoders for the three formats, and `/usr/bin/h264encode` is a test
   program [C]. Intel names hardware encoding of H.264 and MPEG-4 as a feature of the Atom E6xx.
 * **Never run on a car by us.** Size, speed and whether it works beside decoding are open. The emulator has no such chip.
-* It does video only: no use for AC-3 or an upmixer.
+* The encoder does video only: no use for AC-3 or an upmixer.
+* **The decoder can compute, but not usefully here.** H.264's weighted prediction adds scaled, shifted blocks, so a stream made for it multiplies matrices; two stock decoders on a Mac gave
+  the predicted samples (2026-12-30). Every sum of two is rounded to 8 bits (24 to 30 dB of precision), the processor has to write the stream, and a network of only 26,000 weights
+  at sound speed would need about 550,000 macroblocks/s, against 245,000 for 1080p30, the chip's rated maximum (calculated). The processor's SSSE3 does the same sums in about
+  1 % of one hardware thread (calculated). CarPlay's picture needs the decoder too.
