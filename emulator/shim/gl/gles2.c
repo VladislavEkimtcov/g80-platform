@@ -185,7 +185,8 @@ static void es_to_desktop(char *s)
             char *q = p + 1;
             while (*q == ' ' || *q == '\t') q++;
             if (!strncmp(q, "version", 7)) { while (*p && *p != '\n') *p++ = ' '; continue; }
-            p = q; continue;
+            while (*p && *p != '\n') p++;      /* the qualifiers in '#define highp' and the like stay */
+            continue;
         }
         if (ident(*p) && !(*p >= '0' && *p <= '9')) {
             char *q = p;

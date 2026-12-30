@@ -86,7 +86,7 @@ enum { GLX_USE_GL = 1, GLX_RGBA = 4, GLX_DOUBLEBUFFER = 5, GLX_RED_SIZE = 8, GLX
 typedef struct { XVisualInfo *vi; int id, r, g, b, a, depth, stencil, dbl; } Cfg;
 typedef struct { Cfg *cfg; Drawable d; int kind; /* 0 window, 1 pixmap, 2 pbuffer */
                  Window own; Colormap cmap; int w, h; } Surf;
-typedef struct { Cfg *cfg; void *glx; } Ctx;
+typedef struct Ctx { Cfg *cfg; void *glx; struct Ctx *share; int used; } Ctx;
 
 static struct {
     Display *x; int own_x, inited, screen;
@@ -410,7 +410,7 @@ EGLContext eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext share, const E
     (void)d; (void)attr;
     if (!p) FAIL(EGL_BAD_CONFIG, NULL);
     x = calloc(1, sizeof *x);
-    x->cfg = p;
+    x->cfg = p; x->share = sh;
     x->glx = xCreateContext(D.x, p->vi, sh ? sh->glx : NULL, True);
     if (!x->glx) { free(x); FAIL(EGL_BAD_ALLOC, NULL); }
     LOG("eglCreateContext(config %d, share %p) -> %p", p->id, share, (void *)x);
@@ -438,6 +438,13 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLCon
         t_ctx = NULL; t_draw = t_read = NULL;
         return 1;
     }
+    if (x->cfg != s->cfg && !x->used) {
+        /* Mesa's software driver makes its XImages in the CONTEXT's visual: a depth-24 context on a depth-32 window = X_PutImage BadMatch on
+         * every swap, an empty window. A context that was never current holds nothing yet: make it again in the surface's visual. */
+        void *n = xCreateContext(D.x, s->cfg->vi, x->share ? x->share->glx : NULL, True);
+        if (n) { xDestroyContext(D.x, x->glx); x->glx = n; x->cfg = s->cfg; LOG("context %p made again for config %d", (void *)x, s->cfg->id); }
+    }
+    x->used = 1;
     if (!xMakeCurrent(D.x, s->d, x->glx)) FAIL(EGL_BAD_MATCH, 0);
     t_ctx = x; t_draw = s; t_read = read ? read : draw;
     return 1;

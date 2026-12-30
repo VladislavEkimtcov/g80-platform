@@ -43,6 +43,7 @@ R5 notes:
 R7 notes:
 
 * Built in two steps because the guest's `gcc` cannot compile (`cc1` needs a missing `libgmp.so.3`) but can link: host `clang --target=i686-linux-gnu --sysroot=<rootfs>` makes the objects (`-Wa,-mrelax-relocations=no`, the guest `ld` 2.20 predates `R_386_GOT32X`), the guest links them.
+* **Two faults corrected 2026-12-30**, both kept AppNavi's map window empty: `highp` was blanked inside `#define` lines, so its shaders did not compile; and a context made for a depth-24 visual failed on a depth-32 window (`X_PutImage BadMatch` on every picture), it is now made again in the window's visual before its first use. An overlay gets them with a new `g80emu gl-install`.
 * Debug: `G80GL_DEBUG=1` in an app's environment logs every EGL call and every translated shader to stderr.
 
 **Fidelity gaps from R7** (anything about graphics behaviour or speed must be re-checked on the car):
@@ -119,7 +120,7 @@ R14 notes:
 | M1 | `0201` Ask Sys Boot Type | `00 01 00 00` (power = Normal On) | Decoded from UISM; required to leave standby. High | d852650 |
 | M2 | `0202` Ask Sys Last Status | `00 22 03` (IGN, backlight, ACC, ALT) | Decoded from UISM. Medium | d852650 |
 | M3 | `0204` Ask Sys Option | `11 <country> 00…` (9 bytes); `--country usa`, `--model 17` default | Byte 0 = vehicle variant (`17` = owner's 2017 G80 DIS 9.2", discovered Human Excursion 1, 2026-11-16; apps receive `-evv:17`). Byte 1 = country variant → apps get `-cv:1 -l:7` (North America, en_US). UISM saves the reply into `uish.db` every boot | 6609083, model 17 2026-11-16 |
-| M3a | `0204` byte 5 (`g80emu micom --sysopt 000100000002000000`) | `02` | Bytes 2 to 5 are the system variant, most significant byte first; apps get it as `-sv:<n>`. Bit `0x2` = iBox modem fitted (the Bluelink tile on the home screen), bit `0x1` = navigation fitted. Verified for byte 2 (`-sv:33554432`) and byte 5 (`-sv:2`). The value the real car reports is not known; a car with Blue Link must have bit `0x2` | pending (not the default: only with `--sysopt`) |
+| M3a | `0204` byte 5 (`g80emu micom --sysopt 000100000002000000`) | `02` | Bytes 2 to 5 are the system variant, most significant byte first; apps get it as `-sv:<n>`. Bit `0x2` = iBox modem fitted (the Bluelink tile on the home screen), bit `0x1` = navigation fitted. Verified for byte 2 (`-sv:33554432`) and byte 5 (`-sv:2`). A car with Blue Link must have bit `0x2`. **Without bit `0x1` there is no Navigation tile, UISM calls every map card invalid and MAP does nothing** (2026-12-30): use a value with it for anything with the map screen | pending (not the default: only with `--sysopt`) |
 | M11 | `0212` Ask Audio Last Mem | the sources asked for with `0110`, newest first, zeros after them (all zeros before the first) | The car's answer starts with the source that is on (22 looks, 3 of them a disc whose last digit differed; g80-app-carplay docs/54). What the bytes after the first mean is not known. A `reply 0212 …` on the control port wins | 2026-12-23 |
 | M12 | sound settings: `0210` (16 bytes), `0211` (52), set by `0114` (docs/63) | made-up settings of a new car (tones and position in the middle, surround on), kept until the simulator ends (control line `sound <bytes>` sets others); every volume is 10 and the knob does not change it | The real MICOM keeps them without power, and the sound does not change here. Low | pending |
 | M4 | other known requests (`0111`, `0221`, `0223`, `0230`, `0250`, `0615`, `0621`, `095x`) | zero payloads of the table's size | Placeholders. Low | d852650 |
@@ -277,3 +278,4 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 | 2026-12-29 | pending | 5.13: limits, states and error lines as in the module's firmware; scenarios `boot`, `other`, `noname`, `mute`, `nocodes`, `left` |
 | 2026-12-30 | pending | 5.13: pairing as in the module's firmware: rejected without a word beside a phone, silent without an answer, asks for the PIN; `leaves=`, `autopin`; before, it paired beside a phone |
 | 2026-12-30 | pending | H14, 5.7: `gps_sim.py` writes `0x30-02`, `0x31-02` and `0x32-01` as `libiEngine2.so` reads them; AppNavi follows the simulated position and matches roads |
+| 2026-12-30 | pending | R7: shader `#define` lines, a context in the window's visual: AppNavi's map is drawn; M3a: the map screen needs bit `0x1` |
