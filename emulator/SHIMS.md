@@ -170,7 +170,11 @@ Test-only, pushed into `/tmp/g80fake` by `tools/excursion15/emulator_e2e.sh`; ne
 
 Host-side simulator connecting to QEMU's GPS serial chardev. Transmits checksummed, 0x80-stuffed HIPPO protocol frames (`0x32 0x01` UtcConstelSum for UTC time, `0x31 0x02` GpsFixMsgEx for standalone GPS fix, and `0x30 0x02` FFixWithRawDRMsg for dead-reckoning position) and standard NMEA sentences (`$GPGGA`, `$GPRMC`) at configurable rate (default 1.0 Hz), with optional `--route square` multi-leg turns/stop mode for heading calibration tests, `--route spin` (a circle, `--spin-dps`) and `--ctl <file>` (live steering: `<heading> <speed> [<lat> <lon>]`, a new lat/lon teleports; docs/43 §4.1e). Allows `AppNavi` and `AppGPS` to acquire a valid position fix, compute dead reckoning, and publish `SetGPSRawData` calls to `MOSTManager`.
 
-**Differences from the car:** no gyro and no wheel pulses. The point AppNavi matches to a road stands still between two position resets (every 44 m), so the speed limit message `0x1E5` goes on and off while driving. A new position is a jump, which no car makes; after a far jump the first limit comes late.
+**The second status byte of `0x30 0x02` (corrected 2026-12-30).** Bit 1 (`0x02`) means **reverse gear**, not "nav mode". The simulator had always set it, so AppNavi moved the matched point against the direction of travel, lost it and reset it every 44 m; guidance flipped between "turn" and "off route", and the speed limit message `0x1E5` went on and off. It is `0x48` now: heading valid (`0x08`) and "the distance counts" (`0x40`), with the distance since the last message in cm at bytes 26 and 27 of the message. AppNavi's own trace (`[MM-Dbg]` lines on its standard output) shows such resets as `Matching point is too far`.
+
+**Driving a route works** (AppNavi, 2026-12-30): turn arrows, distances counting down, street names spoken through AppVR, planning again after a missed turn, arrival (`0x115`: `09`, `0D`, `0A`, `72`, `03`, `08`). The position has to follow the road; write `<heading> <speed> <lat> <lon>` into the `--ctl` file about 5 times a second and run with `--rate 5`.
+
+**Differences from the car:** no gyro and no wheel pulses. A new position is a jump, which no car makes; after a far jump the first limit comes late.
 
 ### 5.8 `emulator/can_sim.py`: host end of `can0` (H15) · pending
 
@@ -201,8 +205,8 @@ Guest scripts (root, Python 2.6) for putting the real AppNavi into route guidanc
 * `navipeek.py` reads the 0x115 encoder's inputs from AppNavi's memory (ptrace).
 * `rgopt.py` dumps the navigation engine's option block `g_rg_option` (`libiEngine2.so` .data `0x60aee0`, 0x37c bytes) from the running AppNavi (ptrace). The dump is `tools/hudcodes/rg_option_us.bin`, which `engine_kinds.py` uses (docs/43 §4.1f). It reads only, and the values are the engine's own for the US map.
 
-* `apps/carplay/hud_yield_e2e.sh` (2026-12-09) uses them to test the CarPlay HUD relay's yield to the real AppNavi (docs/43 §4.1h). It runs the stand-in MOSTManager, AppNavi's default start position (42.274686, −83.625311), a destination about 1 km north, and an AppNavi restart without `Recent.rp2` as the "route ended" step. A route cancelled from the map screen, or an arrival, cannot be tested this way: there is no map screen, and driving a route has not been tried (H14).
-* Differences from the car: the destination arrives over D-Bus from a script, not over MOST from the iBox. The real MOSTManager is gone for the rest of the boot, so anything else that needs it (SWDL, iBox, GPS publishing to the iBox) is not available. The start position is written into a settings file rather than coming from a GPS fix. **When this was written AppNavi did not take its position from `gps_sim` (H14, corrected 2026-12-30).** The position stayed where `ConfigMap.dat` put it, so guidance never left "not on the route" (`02`); neither `io_board_version = 2` nor a start on a road changed that. Not tried again since: guidance on a moving position.
+* `apps/carplay/hud_yield_e2e.sh` (2026-12-09) uses them to test the CarPlay HUD relay's yield to the real AppNavi (docs/43 §4.1h). It runs the stand-in MOSTManager, AppNavi's default start position (42.274686, −83.625311), a destination about 1 km north, and an AppNavi restart without `Recent.rp2` as the "route ended" step. A route cancelled from the map screen, or an arrival, cannot be tested this way: this test does not use the map screen or a moving position (driving a route works since 2026-12-30, 5.7).
+* Differences from the car: the destination arrives over D-Bus from a script, not over MOST from the iBox. The real MOSTManager is gone for the rest of the boot, so anything else that needs it (SWDL, iBox, GPS publishing to the iBox) is not available. The start position is written into a settings file rather than coming from a GPS fix. **When this was written AppNavi did not take its position from `gps_sim` (H14, corrected 2026-12-30).** The position stayed where `ConfigMap.dat` put it, so guidance never left "not on the route" (`02`); neither `io_board_version = 2` nor a start on a road changed that. Guidance on a moving position works since the same day (5.7).
 
 ### 5.12 Excursion 20 E2E: the owner played by the host (`tools/excursion20/emulator_e2e.sh`) · pending
 
@@ -211,7 +215,7 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 * **Car motion** is a `0x56E` frame injected from the host (`g80emu can send 56E#05…`, then `#00…`). The car sends that id from the bus with byte 0 following the speed, on change only (Excursion 18 drives). The emulator's GPS stays stationary throughout.
 * **Setting a destination** is 5.11's stand-in `onSearchRoute`. **Cancelling it** is an AppNavi restart without `Recent.rp2`, as in `hud_yield_e2e.sh`.
 * **The questions** time out to `no-answer`: nobody taps.
-* Differences from the car: the HUD itself is not emulated, so what it draws is untested here; the card only checks the frames on the host's `can0`. AppNavi did not guide past `02` when it was run (H14), so phase C saw no heading changes.
+* Differences from the car: the HUD itself is not emulated, so what it draws is untested here; the card only checks the frames on the host's `can0`. AppNavi did not guide past `02` when it was run (H14; corrected 2026-12-30, 5.7), so phase C saw no heading changes.
 
 ### 5.13 `emulator/bt_sim.py`: the Bluetooth module (`tests/emulator_bt.sh`) · pending
 
@@ -279,4 +283,5 @@ The HUD relay check card (docs/48) runs with the real UISM (stages the drive's A
 | 2026-12-29 | pending | 5.13: limits, states and error lines as in the module's firmware; scenarios `boot`, `other`, `noname`, `mute`, `nocodes`, `left` |
 | 2026-12-30 | pending | 5.13: pairing as in the module's firmware: rejected without a word beside a phone, silent without an answer, asks for the PIN; `leaves=`, `autopin`; before, it paired beside a phone |
 | 2026-12-30 | pending | H14, 5.7: `gps_sim.py` writes `0x30-02`, `0x31-02` and `0x32-01` as `libiEngine2.so` reads them; AppNavi follows the simulated position and matches roads |
+| 2026-12-30 | pending | 5.7: `0x30-02` no longer says "reverse gear" and carries the distance driven; AppNavi guides along a driven route |
 | 2026-12-30 | pending | R7: shader `#define` lines, a context in the window's visual: AppNavi's map is drawn; M3a: the map screen needs bit `0x1` |

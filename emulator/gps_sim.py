@@ -78,7 +78,7 @@ def encode_gps_fix_ex(lat_deg, lon_deg, heading_deg=90.0, speed_mps=30.0,
 
 
 def encode_fix_with_raw_dr(lat_deg, lon_deg, heading_deg=90.0, speed_mps=30.0,
-                           height_m=150, status_byte=0x15, tow_ms=0):
+                           height_m=150, status_byte=0x15, tow_ms=0, moved_cm=0):
     """Encode the 51-byte FFixWithRawDRMsg (code=0x30, subcode=0x02) per libiEngine2.so.
 
     Consumed directly by CPositionMgr in dead-reckoning mode when
@@ -87,7 +87,8 @@ def encode_fix_with_raw_dr(lat_deg, lon_deg, heading_deg=90.0, speed_mps=30.0,
       body[1] = 0x02 (subcode: 0x02 = FFixWithRawDRMsg / 3002)
       body[2] = status0 (bit 0: without it CMM::DoMapMatching skips the message; bit 2 = DR fix
                 valid 0x04; bit 4 = valid nav fix 0x10 -> 0x15)
-      body[3] = status1 (bit 1 = nav mode 0x02; bit 3 = heading valid 0x08 -> 0x0a)
+      body[3] = status1 (bit 1 = REVERSE gear 0x02: set, the matched point stays behind; bit 3 = heading
+                valid 0x08; bit 6 = the distance in body[25..26] counts 0x40 -> 0x48)
       body[4] = 0x00
       body[5..8] = tow_ms (<I)
       body[9..12] = lat_i (<i, signed 32-bit: lat * 2^31 / 180)
@@ -95,7 +96,10 @@ def encode_fix_with_raw_dr(lat_deg, lon_deg, heading_deg=90.0, speed_mps=30.0,
       body[17..18] = height_i16 (<h, signed 16-bit)
       body[19..20] = head_u16 (<H, (deg % 360) * 32768 / 180)
       body[21..22] = speed_u16 (<H, cm/s = speed_mps * 100)
-      body[23..47] = 25 bytes padding
+      body[23..24] = position error (<H; 0 = not given)
+      body[25..26] = distance since the last message (<h, cm, negative = backwards). The map matching moves the
+                     car by this when status1 bit 6 is set, otherwise by the coordinates
+      body[27..47] = 21 bytes padding (among them the wheel pulses at 46..47)
     """
     lat_i = int(round(lat_deg * (1 << 31) / 180.0))
     lon_i = int(round(lon_deg * (1 << 31) / 180.0))
@@ -106,9 +110,10 @@ def encode_fix_with_raw_dr(lat_deg, lon_deg, heading_deg=90.0, speed_mps=30.0,
     body[0] = 0x30
     body[1] = 0x02
     body[2] = status_byte & 0xFF
-    body[3] = 0x0a
+    body[3] = 0x48
     struct.pack_into("<I", body, 5, tow_ms & 0xFFFFFFFF)
     struct.pack_into("<iihHH", body, 9, lat_i, lon_i, height_i16, head_u16, speed_u16)
+    struct.pack_into("<h", body, 25, max(-32768, min(32767, int(moved_cm))))
     return hippo_frame(body)
 
 
@@ -358,9 +363,15 @@ class GPSSim:
                 t_rx = threading.Thread(target=self.rx_loop, args=(s,), daemon=True)
                 t_rx.start()
                 tow = 0
+                last_t, rest_cm = time.monotonic(), 0.0
                 while t_rx.is_alive():
                     lat, lon, cur_hdg, cur_spd = self.current_state()
                     gm = time.gmtime()
+                    now_t = time.monotonic()
+                    rest_cm += cur_spd * (now_t - last_t) * 100.0
+                    last_t = now_t
+                    moved_cm = int(rest_cm)
+                    rest_cm -= moved_cm
                     if self.args.proto in ("hippo", "both"):
                         p_utc = encode_utc_constel(gm)
                         p_fix = encode_gps_fix_ex(
@@ -376,6 +387,7 @@ class GPSSim:
                             speed_mps=cur_spd,
                             height_m=self.args.height,
                             tow_ms=tow,
+                            moved_cm=moved_cm,
                         )
                         if not self.send_bytes(p_utc + p_fix + p_dr):
                             break
@@ -429,9 +441,10 @@ def selftest():
         m = msg(encode_gps_fix_ex(lat, lon, **kw), 0x31, 0x02, 43)
         assert struct.unpack_from("<I", m, 3) == (123456,) and m[8] == 0x11
         position(m, 9, lat, lon)
-        m = msg(encode_fix_with_raw_dr(lat, lon, **kw), 0x30, 0x02, 51)
+        m = msg(encode_fix_with_raw_dr(lat, lon, moved_cm=600, **kw), 0x30, 0x02, 51)
+        assert struct.unpack_from("<h", m, 26) == (600,), "distance since the last message, cm"
         assert m[3] == 0x15, "status0: bit 0 (map matching), 2 (fix) and 4 (GPS fix)"
-        assert m[4] == 0x0a, "status1: bits 1 and 3"
+        assert m[4] == 0x48, "status1: bits 3 and 6, not bit 1 (reverse gear)"
         assert struct.unpack_from("<I", m, 6) == (123456,)
         position(m, 10, lat, lon)
 
