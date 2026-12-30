@@ -11,7 +11,7 @@ inputs and outputs were tried on a car on 2026-12-29 (section 2); the encoder wa
   (`0x10`), AM (`0x12`), SiriusXM (`0xB0`) and Bluetooth music (`0x70`) have no such pair: they reach the audio chip by themselves [I].
 * **The amplifier gets one main channel for all of them.** MICOM asks for one `SPDIF` and two mono channels on the MOST ring once per boot, and not again when the source changes
   between FM, SiriusXM and our `0x61` [M]. So the choice is made before the ring, by MICOM.
-* No factory program records a radio source. SiriusXM's instant replay is in its receiver module [C].
+* No factory program records a radio source. SiriusXM's instant replay and its "REC" channels are in the receiver module (section 4) [C].
 
 ## 2. The processor's sound inputs
 
@@ -51,3 +51,27 @@ with `0x61`. So at least one of these outputs reaches the speakers. Which one is
   the predicted samples (2026-12-30). Every sum of two is rounded to 8 bits (24 to 30 dB of precision), the processor has to write the stream, and a network of only 26,000 weights
   at sound speed would need about 550,000 macroblocks/s, against 245,000 for 1080p30, the chip's rated maximum (calculated). The processor's SSSE3 does the same sums in about
   1 % of one hardware thread (calculated). CarPlay's picture needs the decoder too.
+
+## 4. SiriusXM instant replay and the "REC" button
+
+Desk study, 2026-12-30: `dhxm` (it still has its debug information), `AppXMAudio` and its QML. Not timed on a car.
+
+**The recording is in the receiver module, not in the head unit.** `dhxm` controls the module over `/dev/ttyAM2` with SiriusXM's SXi protocol. It sends commands and gets status and song titles back. None of its
+commands asks for sound, and its "audio connection" is an empty structure [C]. The module's setup has an `un8I2SControl` field, so the sound leaves on an I2S line, to the audio chip [I]. So there is no file, and no way for our software to save or export a recording.
+
+There are two kinds of buffer:
+
+| | Channel you listen to | "REC" channels |
+|---|---|---|
+| Name in the code | instant replay (`IRPlaybackControl`) | Smart Favorites (`ChanAttrList`) |
+| Started by | tuning to the channel | **REC** beside a preset in the channel list; at most 6 (`AddSmartFavoriteItem`) [C] |
+| Kept when you tune away | no: the module is set to "delete on tune" [C] | yes, that is their purpose [I] |
+| On tuning in | starts live | also starts live: `dhxm` asks for play point 0 (`LIVE`), not `START` or `AUTOMATIC` [C]; rewind to hear what was recorded [I] |
+
+* **Commands** (first 16 bits) [C]: `0x0402` replay control, `0x0284` the list of REC channels (list type 1), `0x0283` play point, `0x0020` module setup. `0x0402` carries a code, a signed 16-bit offset and a 16-bit song id. The codes:
+  1 live, 2 play, 3 pause, 4 / 5 next / previous song, 6 oldest point, 7 a song, 8 a time offset; 9 to 13 are 4 to 8 again, but they play on instead of staying paused. The factory's **Live** button is a time offset of the largest value, not code 1.
+* **Songs** are marks in the buffer. By default the module is set to start a new one when the title text changes, not on the program id [C].
+* **Length:** the module reports the size of its buffer itself, `dhxm` has no fixed value [C]. The factory's text says 60 minutes; the size on a car was not read. Whether a REC channel gets as much is not known.
+* **The "limit is 60 minutes" window never appears:** `AppXMAudio` only logs the warning, and nothing in it raises the signal that opens the window [C].
+* **REC channels are remembered, their sound is not known to be:** the channel numbers are in `/app/data/AppXMAudio/SmartFavorite` and are sent to the module again at each start [C][M]. Whether the module keeps sound without power is not known; plan for no.
+* **Another source playing:** `dhxm` stops the REC channels only when it stops itself, not on a source change [C]. So they should go on recording under FM or CarPlay [I].
