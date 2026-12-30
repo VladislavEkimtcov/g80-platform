@@ -12,8 +12,11 @@ HIPPO binary protocol (verified against DHAVN_GPSset & libiEngine2.so):
   - DHAVN_GPSset setup requests: 0x81 0x01 0x70 <0x60|0x51> ... -> ACK
     0x81 0x10 0x00 0x70 <0x60|0x51> 0x01 <cs> 0x82.
   - Periodic 1 Hz fixes:
-      * 0x31 0x03 (GpsFixMsgEx, 43 B unstuffed -> CHIPPOParser 0x0c1e)
-      * 0x32 0x01 (UtcConstelSum, 23 B unstuffed -> CHIPPOParser 0x0c81)
+      * 0x30 0x02 (FFixWithRawDRMsg, 51 B), the one AppNavi positions the car by
+      * 0x31 0x02 (GpsFixMsgEx, 43 B)
+      * 0x32 0x01 (UtcConstelSum, 23 B)
+    These lengths are what the parser counts: 0x81, body, checksum and 0x82, unstuffed.
+    So `body` below is 3 bytes shorter, and body[n] is byte n + 1 of the parser's message.
 
 Standard library only. Run with: python3 -I emulator/gps_sim.py
 """
@@ -45,90 +48,88 @@ def hippo_frame(raw_body):
 
 def encode_gps_fix_ex(lat_deg, lon_deg, heading_deg=90.0, speed_mps=30.0,
                       height_m=150, fix_flags=0x11, tow_ms=0):
-    """Encode 43-byte GpsFixMsgEx (code=0x31, subcode=0x02) per libiEngine2.so.
+    """Encode the 43-byte GpsFixMsgEx (code=0x31, subcode=0x02) per libiEngine2.so.
 
-    Unstuffed wire offsets (total 43 bytes body):
+    Unstuffed offsets (40 bytes body):
       body[0] = 0x31 (code)
       body[1] = 0x02 (subcode: 0x02 = GpsFixMsgEx / 3102; 0x01 = GpsFixMsg / 3101)
       body[2..5] = tow_ms (<I)
       body[6] = 0x00
       body[7] = fix_flags (0x11 = 3D fix)
-      body[8] = 0x00
-      body[9..12] = lon_i (<i, signed 32-bit: lon * 2^31 / 180)
-      body[13..16] = lat_i (<i, signed 32-bit: lat * 2^31 / 180)
-      body[17..18] = height_i16 (<h, signed 16-bit)
-      body[19..20] = head_u16 (<H, (deg % 360) * 32768 / 180)
-      body[21..22] = speed_u16 (<H, cm/s = speed_mps * 100)
-      body[23..42] = 20 bytes padding
+      body[8..11] = lat_i (<i, signed 32-bit: lat * 2^31 / 180)
+      body[12..15] = lon_i (<i, signed 32-bit: lon * 2^31 / 180)
+      body[16..17] = height_i16 (<h, signed 16-bit)
+      body[18..19] = head_u16 (<H, (deg % 360) * 32768 / 180)
+      body[20..21] = speed_u16 (<H, cm/s = speed_mps * 100)
+      body[22..39] = 18 bytes padding
     """
     lat_i = int(round(lat_deg * (1 << 31) / 180.0))
     lon_i = int(round(lon_deg * (1 << 31) / 180.0))
     head_u16 = int(round((heading_deg % 360.0) * 32768.0 / 180.0)) & 0xFFFF
     speed_u16 = int(round(max(0.0, speed_mps) * 100.0)) & 0xFFFF
     height_i16 = int(round(height_m)) & 0xFFFF
-    body = bytearray(43)
+    body = bytearray(40)
     body[0] = 0x31
     body[1] = 0x02
     struct.pack_into("<I", body, 2, tow_ms & 0xFFFFFFFF)
     body[7] = fix_flags & 0xFF
-    struct.pack_into("<iihHH", body, 9, lon_i, lat_i, height_i16, head_u16, speed_u16)
+    struct.pack_into("<iihHH", body, 8, lat_i, lon_i, height_i16, head_u16, speed_u16)
     return hippo_frame(body)
 
 
 def encode_fix_with_raw_dr(lat_deg, lon_deg, heading_deg=90.0, speed_mps=30.0,
-                           height_m=150, status_byte=0x14, tow_ms=0):
-    """Encode 51-byte FFixWithRawDRMsg (code=0x30, subcode=0x02) per libiEngine2.so.
+                           height_m=150, status_byte=0x15, tow_ms=0):
+    """Encode the 51-byte FFixWithRawDRMsg (code=0x30, subcode=0x02) per libiEngine2.so.
 
     Consumed directly by CPositionMgr in dead-reckoning mode when
-    GetUseGpsPosInHippo() is FALSE (the OEM default). Wire offsets after 0x81:
+    GetUseGpsPosInHippo() is FALSE (the OEM default). Unstuffed offsets (48 bytes body):
       body[0] = 0x30 (code)
       body[1] = 0x02 (subcode: 0x02 = FFixWithRawDRMsg / 3002)
-      body[2] = 0x00
-      body[3] = status0 (bit 2 = DR fix valid 0x04; bit 4 = valid nav fix 0x10 -> 0x14)
-      body[4] = status1 (bit 1 = nav mode 0x02; bit 3 = heading valid 0x08 -> 0x0a)
+      body[2] = status0 (bit 0: without it CMM::DoMapMatching skips the message; bit 2 = DR fix
+                valid 0x04; bit 4 = valid nav fix 0x10 -> 0x15)
+      body[3] = status1 (bit 1 = nav mode 0x02; bit 3 = heading valid 0x08 -> 0x0a)
+      body[4] = 0x00
       body[5..8] = tow_ms (<I)
-      body[9] = 0x00
-      body[10..13] = lon_i (<i, signed 32-bit: lon * 2^31 / 180)
-      body[14..17] = lat_i (<i, signed 32-bit: lat * 2^31 / 180)
-      body[18..19] = height_i16 (<h, signed 16-bit)
-      body[20..21] = head_u16 (<H, (deg % 360) * 32768 / 180)
-      body[22..23] = speed_u16 (<H, cm/s = speed_mps * 100)
-      body[24..50] = 27 bytes padding (total 51 bytes)
+      body[9..12] = lat_i (<i, signed 32-bit: lat * 2^31 / 180)
+      body[13..16] = lon_i (<i, signed 32-bit: lon * 2^31 / 180)
+      body[17..18] = height_i16 (<h, signed 16-bit)
+      body[19..20] = head_u16 (<H, (deg % 360) * 32768 / 180)
+      body[21..22] = speed_u16 (<H, cm/s = speed_mps * 100)
+      body[23..47] = 25 bytes padding
     """
     lat_i = int(round(lat_deg * (1 << 31) / 180.0))
     lon_i = int(round(lon_deg * (1 << 31) / 180.0))
     head_u16 = int(round((heading_deg % 360.0) * 32768.0 / 180.0)) & 0xFFFF
     speed_u16 = int(round(max(0.0, speed_mps) * 100.0)) & 0xFFFF
     height_i16 = int(round(height_m)) & 0xFFFF
-    body = bytearray(51)
+    body = bytearray(48)
     body[0] = 0x30
     body[1] = 0x02
-    body[3] = status_byte & 0xFF
-    body[4] = 0x0a
+    body[2] = status_byte & 0xFF
+    body[3] = 0x0a
     struct.pack_into("<I", body, 5, tow_ms & 0xFFFFFFFF)
-    struct.pack_into("<iihHH", body, 10, lon_i, lat_i, height_i16, head_u16, speed_u16)
+    struct.pack_into("<iihHH", body, 9, lat_i, lon_i, height_i16, head_u16, speed_u16)
     return hippo_frame(body)
 
 
 def encode_utc_constel(t_gm):
-    """Encode 23-byte UtcConstelSum (code=0x32, subcode=0x01) per libiEngine2.so.
+    """Encode the 23-byte UtcConstelSum (code=0x32, subcode=0x01) per libiEngine2.so.
 
-    Unstuffed wire offsets (total 23 bytes body):
+    Unstuffed offsets (20 bytes body):
       body[0] = 0x32
       body[1] = 0x01
-      body[2] = 0x00
-      body[3..4] = Year (<H)
-      body[5] = Month (1..12)
-      body[6] = Day (1..31)
-      body[7] = Hour (0..23)
-      body[8] = Minute (0..59)
-      body[9] = Second (0..59)
-      body[10..22] = 13 bytes padding (total 23 bytes)
+      body[2..3] = Year (<H)
+      body[4] = Month (1..12)
+      body[5] = Day (1..31)
+      body[6] = Hour (0..23)
+      body[7] = Minute (0..59)
+      body[8] = Second (0..59)
+      body[9..19] = 11 bytes padding
     """
-    body = bytearray(23)
+    body = bytearray(20)
     body[0] = 0x32
     body[1] = 0x01
-    struct.pack_into("<HBBBBB", body, 3,
+    struct.pack_into("<HBBBBB", body, 2,
                      t_gm.tm_year, t_gm.tm_mon, t_gm.tm_mday,
                      t_gm.tm_hour, t_gm.tm_min, t_gm.tm_sec)
     return hippo_frame(body)
@@ -406,48 +407,40 @@ class GPSSim:
 
 
 def selftest():
-    f = encode_gps_fix_ex(39.0, -95.0, heading_deg=90.0, speed_mps=30.0, height_m=150)
-    assert f[0] == 0x81 and f[-1] == 0x82
-    assert (sum(f) & 0xFF) == 0, "checksum failed"
-    u = unstuff_hippo(f)
-    # Unstuffed interior + cs = 43 body bytes + 1 cs byte = 44 bytes
-    assert len(u) == 44, f"expected 44 unstuffed interior+cs bytes, got {len(u)}"
-    assert u[0] == 0x31 and u[1] == 0x02
-    lon_i, lat_i, h, hdg, spd = struct.unpack_from("<iihHH", u, 9)
-    assert abs(lat_i * 180.0 / (1 << 31) - 39.0) < 1e-5
-    assert abs(lon_i * 180.0 / (1 << 31) - (-95.0)) < 1e-5
-    assert spd == 3000, f"expected 3000 cm/s, got {spd}"
-    assert abs(hdg * 180.0 / 32768.0 - 90.0) < 0.02
-    assert h == 150
+    # Read the messages as CHIPPOParser and CPositionMgr::ParsingHippo do: unstuffed, offsets from the start byte 0x81.
+    def msg(wire, code, sub, size):
+        assert wire[0] == 0x81 and wire[-1] == 0x82
+        assert (sum(wire) & 0xFF) == 0, "checksum failed"
+        m = b"\x81" + unstuff_hippo(wire) + b"\x82"
+        assert len(m) == size, f"{code:02x}-{sub:02x}: expected {size} bytes, got {len(m)}"
+        assert m[1:3] == bytes((code, sub))
+        return m
 
-    utc = encode_utc_constel(time.gmtime(1700000000))
-    assert (sum(utc) & 0xFF) == 0
-    u_utc = unstuff_hippo(utc)
-    # Unstuffed interior + cs = 23 body bytes + 1 cs byte = 24 bytes
-    assert len(u_utc) == 24, f"expected 24 unstuffed bytes, got {len(u_utc)}"
-    assert u_utc[0] == 0x32 and u_utc[1] == 0x01
-    yr, mon, mday, hr, mn, sec = struct.unpack_from("<HBBBBB", u_utc, 3)
+    def position(m, at, lat, lon):
+        lat_i, lon_i, h, hdg, spd = struct.unpack_from("<iihHH", m, at)
+        assert abs(lat_i * 180.0 / (1 << 31) - lat) < 1e-5, "latitude comes first"
+        assert abs(lon_i * 180.0 / (1 << 31) - lon) < 1e-5
+        assert spd == 3000, f"expected 3000 cm/s, got {spd}"
+        assert abs(hdg * 180.0 / 32768.0 - 90.0) < 0.02
+        assert h == 150
+
+    for lat, lon in ((39.0, -95.0), (42.274686, -83.625311), (-33.9, 151.2)):
+        kw = dict(heading_deg=90.0, speed_mps=30.0, height_m=150, tow_ms=123456)
+        m = msg(encode_gps_fix_ex(lat, lon, **kw), 0x31, 0x02, 43)
+        assert struct.unpack_from("<I", m, 3) == (123456,) and m[8] == 0x11
+        position(m, 9, lat, lon)
+        m = msg(encode_fix_with_raw_dr(lat, lon, **kw), 0x30, 0x02, 51)
+        assert m[3] == 0x15, "status0: bit 0 (map matching), 2 (fix) and 4 (GPS fix)"
+        assert m[4] == 0x0a, "status1: bits 1 and 3"
+        assert struct.unpack_from("<I", m, 6) == (123456,)
+        position(m, 10, lat, lon)
+
     t_ref = time.gmtime(1700000000)
-    assert (yr, mon, mday, hr, mn, sec) == (t_ref.tm_year, t_ref.tm_mon, t_ref.tm_mday, t_ref.tm_hour, t_ref.tm_min, t_ref.tm_sec)
+    m = msg(encode_utc_constel(t_ref), 0x32, 0x01, 23)
+    assert struct.unpack_from("<HBBBBB", m, 3) == tuple(t_ref[:6])
 
     ack = encode_ack_70(0x60)
     assert (sum(ack) & 0xFF) == 0 and unstuff_hippo(ack)[:4] == b"\x10\x01\x70\x60"
-
-    dr = encode_fix_with_raw_dr(39.0, -95.0, heading_deg=90.0, speed_mps=30.0, height_m=150)
-    assert dr[0] == 0x81 and dr[-1] == 0x82
-    assert (sum(dr) & 0xFF) == 0, "DR checksum failed"
-    u_dr = unstuff_hippo(dr)
-    # Unstuffed interior + cs = 51 body bytes + 1 cs byte = 52 bytes
-    assert len(u_dr) == 52, f"expected 52 unstuffed interior+cs bytes, got {len(u_dr)}"
-    assert u_dr[0] == 0x30 and u_dr[1] == 0x02
-    assert (u_dr[3] & 0x14) == 0x14, "status0 bits 2 and 4 must be set"
-    assert (u_dr[4] & 0x0a) == 0x0a, "status1 bits 1 and 3 must be set"
-    lon_i_dr, lat_i_dr, h_dr, hdg_dr, spd_dr = struct.unpack_from("<iihHH", u_dr, 10)
-    assert abs(lat_i_dr * 180.0 / (1 << 31) - 39.0) < 1e-5
-    assert abs(lon_i_dr * 180.0 / (1 << 31) - (-95.0)) < 1e-5
-    assert spd_dr == 3000, f"expected 3000 cm/s, got {spd_dr}"
-    assert abs(hdg_dr * 180.0 / 32768.0 - 90.0) < 0.02
-    assert h_dr == 150
 
     print("gps_sim selftest OK")
 
