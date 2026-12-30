@@ -44,6 +44,7 @@ R7 notes:
 
 * Built in two steps because the guest's `gcc` cannot compile (`cc1` needs a missing `libgmp.so.3`) but can link: host `clang --target=i686-linux-gnu --sysroot=<rootfs>` makes the objects (`-Wa,-mrelax-relocations=no`, the guest `ld` 2.20 predates `R_386_GOT32X`), the guest links them.
 * **Two faults corrected 2026-12-30**, both kept AppNavi's map window empty: `highp` was blanked inside `#define` lines, so its shaders did not compile; and a context made for a depth-24 visual failed on a depth-32 window (`X_PutImage BadMatch` on every picture), it is now made again in the window's visual before its first use. An overlay gets them with a new `g80emu gl-install`.
+* **Leaving out pictures (2026-12-30, off by default).** One picture of AppNavi's map takes about 5 s here. AppNavi draws without a pause, answers UISM later than its 10 s and loses the screen (`ROLLBACK APP ID : NAVIGATION` in `log.log`; it looks as if MAP does nothing). With the line `AppNavi 8` in the guest's `/etc/g80gl_skip` it draws a picture only when the content changed (other textures or numbers of triangles) or when the last one is 8 s old. Map, menu, search and route planning can then be used by hand. Touches must last about 0.5 s. What moves on the map is up to 8 s old: do not judge smoothness or timing with it.
 * Debug: `G80GL_DEBUG=1` in an app's environment logs every EGL call and every translated shader to stderr.
 
 **Fidelity gaps from R7** (anything about graphics behaviour or speed must be re-checked on the car):

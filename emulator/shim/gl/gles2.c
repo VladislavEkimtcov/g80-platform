@@ -9,26 +9,28 @@
  *   - glGetString: report an ES 2.0 version and an ES extension list
  *   - glClearDepthf / glDepthRangef, ES-only glGetIntegerv names, RGB565
  *     renderbuffers, shader precision / binary stubs
+ *   - glClear / glDraw*: may leave out whole frames of one program (/etc/g80gl_skip, below)
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 
 #ifndef __i386__
 #error "i386 only: the trampolines assume cdecl"
 #endif
 
 #define FORWARDED(F) \
- F(glActiveTexture) F(glAttachShader) F(glBindAttribLocation) F(glBindBuffer) F(glBindFramebuffer) \
- F(glBindRenderbuffer) F(glBindTexture) F(glBlendColor) F(glBlendEquation) F(glBlendEquationSeparate) \
+ F(glActiveTexture) F(glAttachShader) F(glBindAttribLocation) F(glBindBuffer) \
+ F(glBindRenderbuffer) F(glBlendColor) F(glBlendEquation) F(glBlendEquationSeparate) \
  F(glBlendFunc) F(glBlendFuncSeparate) F(glBufferData) F(glBufferSubData) F(glCheckFramebufferStatus) \
- F(glClear) F(glClearColor) F(glClearStencil) F(glColorMask) F(glCompileShader) F(glCompressedTexImage2D) \
+ F(glClearColor) F(glClearStencil) F(glColorMask) F(glCompileShader) F(glCompressedTexImage2D) \
  F(glCompressedTexSubImage2D) F(glCopyTexImage2D) F(glCopyTexSubImage2D) F(glCreateProgram) \
  F(glCreateShader) F(glCullFace) F(glDeleteBuffers) F(glDeleteFramebuffers) F(glDeleteProgram) \
  F(glDeleteRenderbuffers) F(glDeleteShader) F(glDeleteTextures) F(glDepthFunc) F(glDepthMask) \
- F(glDetachShader) F(glDisable) F(glDisableVertexAttribArray) F(glDrawArrays) F(glDrawElements) \
+ F(glDetachShader) F(glDisable) F(glDisableVertexAttribArray) \
  F(glEnable) F(glEnableVertexAttribArray) F(glFinish) F(glFlush) F(glFramebufferRenderbuffer) \
  F(glFramebufferTexture2D) F(glFrontFace) F(glGenBuffers) F(glGenerateMipmap) F(glGenFramebuffers) \
  F(glGenRenderbuffers) F(glGenTextures) F(glGetActiveAttrib) F(glGetActiveUniform) \
@@ -86,6 +88,67 @@ static void (*r_ShaderSource)(unsigned, int, const char **, const int *);
 static void (*r_ClearDepth)(double);
 static void (*r_DepthRange)(double, double);
 static void (*r_RenderbufferStorage)(unsigned, unsigned, int, int);
+static void (*r_Clear)(unsigned);
+static void (*r_DrawArrays)(unsigned, int, int);
+static void (*r_DrawElements)(unsigned, int, unsigned, const void *);
+static void (*r_BindFramebuffer)(unsigned, unsigned);
+static void (*r_BindTexture)(unsigned, unsigned);
+
+/* Leaving out frames. The software rasterizer needs about 5 s for one frame of AppNavi's map; AppNavi draws without a pause and then answers UISM
+ * later than its 10 s (`ROLLBACK APP ID`): MAP seems to do nothing. With a line "<program name> <seconds>" in /etc/g80gl_skip that program draws a
+ * frame only when its content changed (other textures or numbers of triangles, the same in two frames running) or when the last one is that many
+ * seconds old. Pictures drawn into a framebuffer object are always made: they may be made once. Off without the file. */
+static double skip_secs, last_real;
+static int in_frame, skipping, want;
+static unsigned fbo, sum, sum_real, sum_prev;
+
+static double now(void) { struct timeval t; gettimeofday(&t, NULL); return t.tv_sec + t.tv_usec / 1e6; }
+
+static void skip_setup(void)
+{
+    char me[32] = "", name[32];
+    double n;
+    FILE *f = fopen("/proc/self/comm", "r");
+    if (!f) return;
+    if (fscanf(f, "%31s", me) != 1) me[0] = 0;
+    fclose(f);
+    f = fopen("/etc/g80gl_skip", "r");
+    if (!f) return;
+    while (fscanf(f, "%31s %lf", name, &n) == 2) if (!strcmp(name, me)) skip_secs = n;
+    fclose(f);
+    if (skip_secs > 0) fprintf(stderr, "g80gl gles2: %s leaves out frames that show nothing new, for %g s\n", me, skip_secs);
+}
+
+static void add(unsigned v) { sum = (sum ^ v) * 16777619u; }
+
+static int left_out(void)
+{
+    if (skip_secs <= 0 || fbo) return 0;
+    if (!in_frame) { in_frame = 1; sum = 0; skipping = !want && now() - last_real < skip_secs; }      /* the first call of a frame decides for all of it */
+    return skipping;
+}
+
+/* eglSwapBuffers asks: 1 = this frame was left out, show nothing new */
+int g80gl_frame_end(void)
+{
+    int r = skipping;
+    if (skip_secs <= 0) return 0;
+    if (in_frame && !skipping) { last_real = now(); sum_real = sum; want = 0; }
+    else if (in_frame) want = sum != sum_real && sum == sum_prev;
+    sum_prev = sum; in_frame = 0; skipping = 0;
+    return r;
+}
+
+/* clearing the colours of the window starts a frame: decide (again) here. A program may draw a little right after a swap and then wait for long. */
+void glClear(unsigned mask)
+{
+    if (skip_secs > 0 && !fbo && (mask & 0x4000) && skipping) in_frame = 0;
+    if (!left_out()) r_Clear(mask);
+}
+void glDrawArrays(unsigned mode, int first, int n) { int l = left_out(); if (!fbo) add(mode * 65536 + n); if (!l) r_DrawArrays(mode, first, n); }
+void glDrawElements(unsigned mode, int n, unsigned type, const void *p) { int l = left_out(); if (!fbo) add(mode * 65536 + n); if (!l) r_DrawElements(mode, n, type, p); }
+void glBindTexture(unsigned target, unsigned t) { if (!fbo) add(t); r_BindTexture(target, t); }
+void glBindFramebuffer(unsigned target, unsigned f) { fbo = f; r_BindFramebuffer(target, f); }
 
 __attribute__((constructor)) static void init(void)
 {
@@ -100,6 +163,12 @@ __attribute__((constructor)) static void init(void)
     r_ClearDepth = real("glClearDepth");
     r_DepthRange = real("glDepthRange");
     r_RenderbufferStorage = real("glRenderbufferStorage");
+    r_Clear = real("glClear");
+    r_DrawArrays = real("glDrawArrays");
+    r_DrawElements = real("glDrawElements");
+    r_BindFramebuffer = real("glBindFramebuffer");
+    r_BindTexture = real("glBindTexture");
+    skip_setup();
 }
 
 /* ---- calls that differ between ES 2.0 and desktop GL 2.1 ---- */

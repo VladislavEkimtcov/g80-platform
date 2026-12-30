@@ -13,6 +13,8 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -469,11 +471,48 @@ EGLBoolean eglQueryContext(EGLDisplay d, EGLContext c, EGLint a, EGLint *v)
     return 1;
 }
 
+/* When the last frame before a pause was one that was left out, the window keeps an old picture. This thread then asks for a repaint (an Expose
+ * event, on its own X connection). It starts with the first frame that is left out. */
+static volatile Window stale_win;
+static volatile unsigned stale_seq;
+
+static void *repaint(void *arg)
+{
+    Display *x = XOpenDisplay(NULL);
+    unsigned seen = 0;
+    (void)arg;
+    if (!x) return NULL;
+    for (;;) {
+        Window w;
+        usleep(400000);
+        w = stale_win;
+        if (w && stale_seq == seen) { XClearArea(x, w, 0, 0, 0, 0, True); XFlush(x); }
+        seen = stale_seq;
+    }
+    return NULL;
+}
+
+static void frame_was_left_out(Window w)
+{
+    static int started;
+    stale_win = w; stale_seq++;
+    if (!started) {
+        int (*create)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *) = dlsym(RTLD_DEFAULT, "pthread_create");
+        pthread_t t;
+        started = 1;
+        if (create) create(&t, NULL, repaint, NULL);
+    }
+}
+
 EGLBoolean eglSwapBuffers(EGLDisplay d, EGLSurface sf)
 {
+    static int (*frame_end)(void), looked;
     Surf *s = sf;
     (void)d;
     if (!s) FAIL(EGL_BAD_SURFACE, 0);
+    if (!looked) { looked = 1; frame_end = (int (*)(void))dlsym(RTLD_DEFAULT, "g80gl_frame_end"); }
+    if (s->kind == 0 && frame_end && frame_end()) { frame_was_left_out(s->d); return 1; }      /* a frame that was left out (gles2.c, /etc/g80gl_skip) */
+    if (s->kind == 0) stale_win = 0;
     if (s->kind == 0 && s->cfg->dbl) xSwapBuffers(D.x, s->d);
     else if (gFlush) gFlush();
     return 1;
