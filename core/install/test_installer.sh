@@ -52,7 +52,7 @@ t()   { if eval "$1"; then ok "$2"; else bad "$2" "${3:-}"; fi; }
 
 LOC=/app/share/AppHomeMenu/localization
 IMG=/app/share/images/AppHome/main
-TARGETS="/app/bin/AppXMData $LOC/DHAVN_AppHomeScreen_en.qm $LOC/DHAVN_AppHomeScreen_es-na.qm $LOC/DHAVN_AppHomeScreen_fr-na.qm $IMG/ico_home_180_sxmdata_n.png $IMG/ico_home_180_sxmdata_f.png $IMG/ico_home_180_sxmdata_p.png"
+TARGETS="/app/bin/AppXMData $LOC/DHAVN_AppHomeScreen_en.qm $LOC/DHAVN_AppHomeScreen_es-na.qm $LOC/DHAVN_AppHomeScreen_fr-na.qm $IMG/ico_home_180_sxmdata_n.png $IMG/ico_home_180_sxmdata_f.png $IMG/ico_home_180_sxmdata_p.png /app/share/AppSettings/qml/DHAVN_AppSettings_Sound_Surround.qml"
 
 # ---------------------------------------------------------------- payloads (built once)
 P=$W/payloads; mkdir -p "$P/v1" "$P/v2" "$P/bad"
@@ -65,6 +65,7 @@ mkshell "$P/bad/AppXMData" 1.0 'echo "cannot work"; exit 1'
 mkdir -p "$P/hang"; mkshell "$P/hang/AppXMData" 1.0 'sleep 30'
 for l in en es-na fr-na; do python3 "$QM" "$FW$LOC/DHAVN_AppHomeScreen_$l.qm" "$P/DHAVN_AppHomeScreen_$l.qm" STR_HOME_XMDATA Apps >/dev/null || exit 1; done
 for s in n f p; do printf 'fake png %s\n' "$s" > "$P/ico_home_180_sxmdata_$s.png"; done
+cp "$here/../settings/SurroundPane.qml" "$P/DHAVN_AppSettings_Sound_Surround.qml"
 mktree() {   # <dir> <launcher version> [variant]: the launcher tree (apps are not installed: they run from the card)
     mkdir -p "$1/launcher/assets"
     printf '#!/bin/sh\necho launcher %s%s\n' "$2" "${3:-}" > "$1/launcher/g80launcher"; chmod 755 "$1/launcher/g80launcher"

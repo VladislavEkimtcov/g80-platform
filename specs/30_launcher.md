@@ -649,3 +649,34 @@ app). On the Mac the helper holds with SIGSTOP, so **only the emulator tests the
 
 **Not known yet** (needs a car): how fast the link is, what the phone app makes of a phone
 that came or went while it was paused (the helper logs how many such lines there were), and whether another factory program waits for it.
+
+## 14. Stereo music and the Surround Sound screen (system 1.23.0, 2026-12-31; `core/sound/`, `core/settings/`)
+
+The driver chooses in the car's own Settings > Sound > Premium Sound > Surround Sound how stereo is played. `core/settings/SurroundPane.qml` is the right side of that
+screen (docs/63 section 6); **`/usr_data/g80/launcher/g80-sound`** is the player that does it. The launcher itself takes no part and has no line for it.
+
+| Entry | `choice` | What the amplifier gets |
+|---|---|---|
+| Car Surround | the car's switch is on | stereo PCM, the switch on |
+| All Speakers | `all`, nothing kept, anything unknown | stereo PCM, the switch off |
+| Front Stage | `front` | AC-3 5.1: left and right in front, the rest silent |
+| Light Room | `dry` | AC-3 5.1: center -9 dB, rear -14 dB |
+| Studio 5.1 | `house` | AC-3 5.1: center -12 dB, rear -6 dB, the middle of commercial 5.1 albums |
+
+**For an app.** Where it would run `aplay -q -D hw:0,1 -t raw -f S16_LE -r 48000 -c 2`, it runs `g80-sound -D hw:0,1` if that file is there and executable, else `aplay`:
+
+    g=/usr_data/g80/launcher/g80-sound; [ -x $g ] && exec $g -D hw:0,1; exec aplay ...
+
+Same input (stereo, S16_LE, 48 kHz, on stdin), it ends when the input ends, and it ends with aplay's exit code when the device cannot be opened. Section 11 is unchanged: nobody plays
+without `audio yes music`, and g80-sound asks nobody. Only for music that is stereo and has no picture: 5.1 files go to the device as they are, and the sound comes about 0.2 s later than with aplay (calculated from the blocks and pipes).
+Mix spoken words in **before** it: nothing can be added to the 5.1 stream after it.
+
+**The choice** is in two databases that only the Settings app writes and g80-sound only reads (looked at three times a second): the car's switch, `mSoundSurround` in
+`/app/data/app_settings/SettingsScreenSettings.db`, and the entry, table `c` key `choice` in `/home/meego/.local/share/data/QML/OfflineStorage/Databases/<md5 of "g80sound">.sqlite`.
+The switch on always means Car Surround; the entry stays kept, so a push on the picture, and the car's line on the left, go back and forth between Car Surround and the last of the others. A change among the last three is a crossfade of 21 ms; between stereo and 5.1 the player is started again (the amplifier has to lock again: how long that is
+silent only the car can tell).
+
+**When something is missing** the music goes on as plain stereo: no sqlite, no database, an unknown entry; the unit's encoder (`ffenc_ac3` in GStreamer) cannot start, ends, or writes
+something else (at once), or gives nothing for 6 s. A failed encoder is not tried again until the unit starts again (`/tmp/g80-sound.noenc`). Not covered: a processor too slow for it would be heard as gaps.
+
+Its children are killed when it is killed, so the device is free at once. Tests: `core/sound/test.sh` (host), `tests/emulator_e2e.sh E12`.

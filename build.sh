@@ -16,6 +16,7 @@ dbus_header_check   # the unit's libdbus 1.4.20 headers, never the sysroot's Ubu
 "$REPO/sdk/c/build.sh"
 "$REPO/core/shell/build.sh"
 "$REPO/core/launcher/build.sh"
+"$REPO/core/sound/build.sh"
 
 symcheck "$REPO/build/shell/AppXMData"
 shell_needed_check "$REPO/build/shell/AppXMData"

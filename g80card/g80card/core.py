@@ -30,6 +30,7 @@ DEFAULT_FW_DIR = "~/Downloads/NaU/2017_G80_9_2_in_touch_USA_unpacked"
 
 LOC_DIR = "/app/share/AppHomeMenu/localization"
 IMG_DIR = "/app/share/images/AppHome/main"
+QML_DIR = "/app/share/AppSettings/qml"
 TARGETS: List[Tuple[str, str]] = [
     ("/app/bin/AppXMData", "AppXMData"),
     (f"{LOC_DIR}/DHAVN_AppHomeScreen_en.qm", "DHAVN_AppHomeScreen_en.qm"),
@@ -38,6 +39,7 @@ TARGETS: List[Tuple[str, str]] = [
     (f"{IMG_DIR}/ico_home_180_sxmdata_n.png", "ico_home_180_sxmdata_n.png"),
     (f"{IMG_DIR}/ico_home_180_sxmdata_f.png", "ico_home_180_sxmdata_f.png"),
     (f"{IMG_DIR}/ico_home_180_sxmdata_p.png", "ico_home_180_sxmdata_p.png"),
+    (f"{QML_DIR}/DHAVN_AppSettings_Sound_Surround.qml", "SurroundPane.qml"),
 ]
 
 GUIDE_REL_PATHS = [
@@ -216,6 +218,8 @@ def pack_core(
     shell_bin = root / "build" / "shell" / "AppXMData"
     launcher_bin = root / "build" / "launcher" / "g80launcher"
     launcher_ver_file = root / "build" / "launcher" / "VERSION"
+    sound_bin = root / "build" / "sound" / "g80-sound"
+    surround_qml = root / "core" / "settings" / "SurroundPane.qml"
     launcher_assets = root / "build" / "launcher" / "assets"
     shell_core_h = root / "core" / "shell" / "shell_core.h"
     kv_path = root / "core" / "install" / "known_versions.txt"
@@ -229,6 +233,8 @@ def pack_core(
         shell_bin,
         launcher_bin,
         launcher_ver_file,
+        sound_bin,
+        surround_qml,
         shell_core_h,
         kv_path,
         app_upgrade,
@@ -248,6 +254,7 @@ def pack_core(
     # Host checks on built binaries & versions
     _check_i386_elf(shell_bin)
     _check_i386_elf(launcher_bin)
+    _check_i386_elf(sound_bin)
     _check_shell_needed(root, shell_bin)
 
     shell_v = _read_shell_version(shell_core_h)
@@ -284,6 +291,8 @@ def pack_core(
         staged_shell = payload_dir / "AppXMData"
         shutil.copyfile(shell_bin, staged_shell)
         os.chmod(staged_shell, 0o755)
+        shutil.copyfile(surround_qml, payload_dir / "SurroundPane.qml")
+        os.chmod(payload_dir / "SurroundPane.qml", 0o644)
 
         _run([sys.executable, str(make_icon), str(payload_dir)], desc="make_icon.py")
 
@@ -292,6 +301,8 @@ def pack_core(
 
         shutil.copyfile(launcher_bin, tree_launcher / "g80launcher")
         os.chmod(tree_launcher / "g80launcher", 0o755)
+        shutil.copyfile(sound_bin, tree_launcher / "g80-sound")
+        os.chmod(tree_launcher / "g80-sound", 0o755)
         shutil.copyfile(launcher_ver_file, tree_launcher / "VERSION")
         os.chmod(tree_launcher / "VERSION", 0o644)
         if launcher_assets.is_dir():

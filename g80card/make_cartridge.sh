@@ -141,7 +141,8 @@ IMG=/app/share/images/AppHome/main
 TARGETS="/app/bin/AppXMData:AppXMData $LOC/DHAVN_AppHomeScreen_en.qm:DHAVN_AppHomeScreen_en.qm
 $LOC/DHAVN_AppHomeScreen_es-na.qm:DHAVN_AppHomeScreen_es-na.qm $LOC/DHAVN_AppHomeScreen_fr-na.qm:DHAVN_AppHomeScreen_fr-na.qm
 $IMG/ico_home_180_sxmdata_n.png:ico_home_180_sxmdata_n.png $IMG/ico_home_180_sxmdata_f.png:ico_home_180_sxmdata_f.png
-$IMG/ico_home_180_sxmdata_p.png:ico_home_180_sxmdata_p.png"
+$IMG/ico_home_180_sxmdata_p.png:ico_home_180_sxmdata_p.png
+/app/share/AppSettings/qml/DHAVN_AppSettings_Sound_Surround.qml:SurroundPane.qml"
 SI=$STAGE/g80apps/.installer
 if [ -n "$ARM" ]; then
     SHELL_BIN=$B/shell/AppXMData; LAUNCHER=$B/launcher/g80launcher
@@ -160,6 +161,7 @@ if [ -n "$ARM" ]; then
     done < "$KV"
     mkdir -p "$SI/payload" "$SI/tree/launcher" "$SI/guide" "$SI/tools"
     cp -X "$SHELL_BIN" "$SI/payload/AppXMData"
+    cp -X "$apps/core/settings/SurroundPane.qml" "$SI/payload/SurroundPane.qml"; chmod 644 "$SI/payload/SurroundPane.qml"
     # the "Apps" label: no .qm on the card (no OEM bytes, SPLIT_PLAN.md B1); the installer patches the
     # unit's own file (PATCH lines) with this tool and must get the PATCHED hash. Check that hash here
     # against what the tool makes of the factory file.
@@ -171,7 +173,7 @@ if [ -n "$ARM" ]; then
         [ "$got" = "$h" ] || die "PATCHED $path: $KV says $h, qm_patch.py makes $got of the factory file"
     done < "$KV"
     python3 "$apps/tools/make_icon.py" "$SI/payload" >/dev/null
-    cp -X "$LAUNCHER" "$B/launcher/VERSION" "$SI/tree/launcher/"
+    cp -X "$LAUNCHER" "$B/launcher/VERSION" "$B/sound/g80-sound" "$SI/tree/launcher/"
     [ -d "$B/launcher/assets" ] && cp -RX "$B/launcher/assets" "$SI/tree/launcher/assets"
     python3 "$apps/tools/cardgen.py" listing "$SI/tree/launcher" "$SI/launcher.list"
     # shellcheck disable=SC2086

@@ -1028,6 +1028,8 @@ class TestCoreAndCardInstall(unittest.TestCase):
         for rel in (
             "build/shell",
             "build/launcher/assets",
+            "build/sound",
+            "core/settings",
             "core/shell",
             "core/install",
             "sdk/python/g80guide",
@@ -1037,6 +1039,8 @@ class TestCoreAndCardInstall(unittest.TestCase):
 
         (plat / "build" / "shell" / "AppXMData").write_bytes(b"FAKE_SHELL")
         (plat / "build" / "launcher" / "g80launcher").write_bytes(b"FAKE_LAUNCHER")
+        (plat / "build" / "sound" / "g80-sound").write_bytes(b"FAKE_SOUND")
+        (plat / "core" / "settings" / "SurroundPane.qml").write_text("import QtQuick 1.1\n")
         (plat / "build" / "launcher" / "VERSION").write_text("1.5.0\n", encoding="utf-8")
         (plat / "build" / "launcher" / "assets" / "bg.bin").write_bytes(b"BG")
         (plat / "core" / "shell" / "shell_core.h").write_text('#define SHELL_VERSION "1.0.2"\n')
@@ -1098,6 +1102,8 @@ class TestCoreAndCardInstall(unittest.TestCase):
                 "payload/installer/payload/ico_home_180_sxmdata_n.png",
                 "payload/installer/tree/launcher/g80launcher",
                 "payload/installer/tree/launcher/VERSION",
+                "payload/installer/tree/launcher/g80-sound",
+                "payload/installer/payload/SurroundPane.qml",
                 "payload/installer/tree/launcher/assets/bg.bin",
                 "payload/installer/launcher.list",
                 "payload/installer/guide/guide.py",
@@ -1113,6 +1119,8 @@ class TestCoreAndCardInstall(unittest.TestCase):
             self.assertIn("TREE /usr_data/g80/launcher tree/launcher launcher.list", m_inst)
             self.assertNotIn("VERSION ", m_rest)
             self.assertIn("FILE /app/bin/AppXMData payload/AppXMData", m_rest)
+            for m in (m_inst, m_rest):
+                self.assertIn("FILE /app/share/AppSettings/qml/DHAVN_AppSettings_Sound_Surround.qml payload/SurroundPane.qml", m)
             self.assertNotIn("FILE ", m_stock)
             self.assertIn("ACTION stock", m_stock)
 

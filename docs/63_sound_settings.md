@@ -63,15 +63,26 @@ stereo explained as copies of the channels. Gains are against the same channel p
 
 Which product does this is not known: the head unit's software has a setting named Quantum Logic, but this car's menu shows only "Surround Sound".
 
-## 6. A screen of our own inside the car's Sound menu (prototype)
+## 6. A screen of our own inside the car's Sound menu
 
 The Settings app (`AppSettings`) reads its screens from plain QML files in `/app/share/AppSettings/qml/` (QtQuick 1.1) [code]. The right side of Sound > Premium Sound > Surround Sound is one
 small file, `DHAVN_AppSettings_Sound_Surround.qml`, which in the factory's version only shows a text. `core/settings/SurroundPane.qml` takes its place: one way of playing stereo at a time, with
-a picture of which speaker plays (the unit's own cabin picture from the Balance screen, used in place).
+a picture of which speaker plays (the unit's own cabin picture from the Balance screen, used in place). What plays it: spec 30 section 14.
 
-* **Seen in the emulator with the factory's Settings app** (the file bind-mounted over the factory's, nothing written to the system): the wheel and a tap change the entry, jog left and BACK
-  leave as before, the factory's on/off line and the picture follow each other, and the MICOM gets `0x0114 07 01` / `07 00` only when the switch really changes.
-* **Working entries:** Car Surround (switch on), All Speakers (switch off). **Only pictures so far:** Front Stage, Light Room, Studio 5.1. They need a program that makes the sound (the upmixer),
-  and can only ever reach sound that our software plays, not radio or Bluetooth (docs/64).
-* **Not done:** remembering the entry, telling the sound program about it, the Arabic copy (`qml_arab`), and the installer: it can replace a system file with backup and hash check, but has never
-  done so for this one. Not in any build and not on any card; not tried in the car. A broken file here would take away this part of the Sound menu, so the way back must be tested first.
+* The wheel and a tap change the entry, jog left and BACK leave as before, the factory's on/off line and the picture follow each other, and the MICOM gets `0x0114 07 01` / `07 00` only when
+  the switch really changes [emulator].
+* The factory's menu opens this screen with the same push that switches surround. Ours takes that one switch back, so opening changes nothing [emulator].
+* QML's own storage works in the Settings app: `openDatabaseSync("g80sound", ...)` is an sqlite file in `/home/meego/.local/share/data/QML/OfflineStorage/Databases/`, on the writable partition
+  (`/home` is a link to `/rw_data/home`) [emulator].
+* The system installer replaces the file as it does the others: only when it is the factory's by hash, with a backup, and `restore` puts it back. A Settings app that already runs keeps the old screen until
+  the unit restarts, which the installer does anyway.
+* Only CarPlay's music goes through our player. Radio and Bluetooth music never pass the processor (docs/64), and the Surround app plays files that are 5.1 already.
+* The Arabic screens (`qml_arab/`) keep the factory's file.
+
+**Equally loud.** From the measured answers of section 5 (ITU loudness at the seat, 9 songs of different artists): against stereo with Surround Sound off, Front Stage needs 0.2 dB more (SD 0.65), Light Room 1.5 (0.4),
+Studio 5.1 1.0 (0.45). g80-sound adds 0, 1.3 and 0.8 dB; the front channels alone have no room for more.
+
+**The unit's encoder:** `ffenc_ac3` takes 6 channels of 32-bit float straight from `fdsrc` (caps `audio/x-raw-float,rate=48000,channels=6,width=32,endianness=1234`, no `audioconvert`, no channel positions) in the order
+front left, front right, center, LFE, rear left, rear right, and changes no level: six tones came back each in its channel at -15.1 dB as sent [emulator, decoded with ffmpeg]. The first frame comes after 0.35 s, 1.2 s the first time.
+
+Not tried in the car yet.
