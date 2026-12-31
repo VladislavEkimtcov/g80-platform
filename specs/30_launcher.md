@@ -54,7 +54,10 @@ apps/launcher/testapps/      tiny host test apps speaking g80app/1 (built with t
   140x140 (PNG from the manifest, scaled; or a built-in glyph), name (HDR 30 px, centred, fitted), state line
   (HDR 22 px, `G80_COL_TEXT2`; from the app's last `title`). Focused tile: `g80_focus_ring`. Page dots
   (12 px) at y 690 when there is more than one page.
-* Tiles, in this order: manifest apps sorted by `order` then `name`, then the built-in **Settings** tile.
+* Tiles, in this order (launcher 1.22.0): pinned apps first, then apps listed in `<medium>/g80apps/.order.json`
+  (`{"order": ["id", ...]}` — the first medium with that file wins), then any remaining apps alphabetically by
+  `name` (case-insensitive, tie-break `name`, then `id`), then the built-in **Settings** tile. The `app.json`
+  `order` field is still parsed for compatibility but no longer overrides alphabetical default ordering.
 * **Settings screen**: rows (96 px high, jog list; read anew each time it opens). First one row with three values: "Launcher <version>", "Mem <n> MB" (free memory) and
   "Apps <n>" (all media together). Then warnings: "Insert the apps card" when no medium has a `g80apps/` folder (spec 70), problems from manifest loading and media (one row
   each). Then "Services >" (when there are any), with "<n> stopped" in the warning colour while a service is left off (§10); "SEEK controls app music" (on/off, §12); "Turn Apps off"
@@ -248,10 +251,11 @@ box 1062 px wide in the middle, text left, up to 4 buttons on the right (two but
 Not as in the factory: a long list does not scroll (it gets smaller, then ends with "…"), and the picture of type 11
 is not shown (its text and buttons are).
 
-### 5.4 The grid's app menu: Pin, App info, Wipe data, Uninstall (launcher 1.10.0, 2026-12-23)
+### 5.4 The grid's app menu: Pin, App info, Wipe data, Uninstall, reorder (launcher 1.10.0, 2026-12-23; reorder 1.22.0)
 
-MENU on a focused app tile opens its menu (`expect-state menu=1`; not on the Settings tile, not while an open or
-another action is under way). BACK, MENU or a tap beside the box closes it.
+MENU on a focused app tile opens its menu as the SDK's side menu at the right edge (`expect-state menu=1`; not
+on the Settings tile, not while an open or another action is under way). BACK, MENU, LEFT or a tap beside the
+menu closes it.
 
 | Item | Does |
 |---|---|
@@ -259,6 +263,9 @@ another action is under way). BACK, MENU or a tap beside the box closes it.
 | App info | a read-only page (`screen=info`; jog scrolls, BACK returns): id, `app.json` version (not the package's: the card does not record that), medium and folder, size of app and data (counting stops after 150 ms: "more than …"), memory needed and free, `resident`, service state, size and last 8 lines of `stderr.log` (bytes that are not plain ASCII shown as `?`) |
 | Wipe data | deletes `<root>/Documents/<id>/`, the app stays. No such folder: toast "<name> has no data" |
 | Uninstall | deletes `<root>/g80apps/<id>/`. **The data stays**, as when the desktop installer leaves an app out (spec 70 §6), and is there again if the app is put back |
+| Move left / Move right (1.22.0) | swaps the app one slot earlier/later within its pinned/unpinned group, saves `g80apps/.order.json` on the primary apps medium (making it rw briefly, then ro again), keeps the menu open and toasts `"Position X of Y"` (or `"<name> is already first/last"` with no write) |
+| Move to front / Move to end (1.22.0) | moves the app to the first/last slot of its pinned/unpinned group, saves `g80apps/.order.json`, closes the menu |
+| Sort A-Z (1.22.0, shown when `.order.json` exists) | deletes `g80apps/.order.json` so apps revert to alphabetical order, closes the menu |
 
 Wipe and Uninstall ask first (Cancel focused; `confirm=2` / `3`). Then (`appop.c`), one action at a time, moved on by
 the poll loop, `pending=1` meanwhile (nothing opens):

@@ -50,6 +50,7 @@ The builder re-arms a card on the Mac when the launcher needs an update.
   AppUpgrade  .lge.upgrade.xml  .ver        armed: ours; disarmed: the factory ones (OEM card) or absent
   IBOX.tar  essentials  Data/  ASR/  …      OEM files, never touched
   g80apps/
+    .order.json                             optional custom tile order ({"order": ["id", ...]}; launcher 1.22.0)
     durak/  app.json  bin/durak  data/icon.png
     q20/    app.json  bin/q20    data/q20.db
     .installer/                             our installer payload + the stash (§4.3)

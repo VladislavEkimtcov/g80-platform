@@ -62,6 +62,17 @@ static struct {
 
 static struct {
     int active;
+    char root[L_MP_LEN];
+    char apps_dir[L_MP_LEN + 16];
+    char ids[L_MAX_APPS][33];
+    int n;                             /* 0 = delete .order.json (Sort A-Z) */
+    char toast[96];
+    uint64_t deadline;
+    int tried;
+} Ord;                                 /* a .order.json update waiting for its medium */
+
+static struct {
+    int active;
     char mp[L_MP_LEN];
     char dev[128];
     pid_t pid;                         /* the umount helper, 0 = none */
@@ -386,17 +397,47 @@ static void media_step(void)
             }
         }
     }
+    if (Ord.active) {
+        medium *m = media_find(Ord.root);
+        if (!m) {
+            Ord.active = 0;
+            trace("order-cancel");
+        } else if (!m->helper) {
+            if (m->ro && !Ord.tried) {
+                Ord.tried = 1;
+                m->we_rw = 1;
+                start_helper(m, 1);
+            }
+            if (!m->helper) {
+                char why[96] = "";
+                Ord.active = 0;
+                if (m->ro) {
+                    g80_log("%s is read-only: cannot save app order", m->mp);
+                    ui_toast("Could not save order", 3000);
+                } else if (manifest_save_order(Ord.apps_dir, Ord.ids, Ord.n, why, sizeof why) == 0) {
+                    g80_log("order saved on %s (%d entries)", m->mp, Ord.n);
+                    trace("order-saved %d", Ord.n);
+                    apps_rescan();
+                    if (Ord.toast[0]) ui_toast(Ord.toast, 2000);
+                } else {
+                    g80_log("order save failed on %s: %s", m->mp, why);
+                    ui_toast("Could not save order", 3000);
+                }
+            }
+        }
+    }
     for (i = 0; i < G.nmedia; i++) {
         medium *m = &G.media[i];
         if (m->helper || !m->we_rw || m->refs > 0) continue;
-        if ((P.active && !strcmp(P.root, m->mp)) || (Pin.active && !strcmp(Pin.root, m->mp))) continue;
+        if ((P.active && !strcmp(P.root, m->mp)) || (Pin.active && !strcmp(Pin.root, m->mp)) ||
+            (Ord.active && !strcmp(Ord.root, m->mp))) continue;
         if (m->ro) { m->we_rw = 0; m->renewed = 0; continue; }   /* already read-only again */
         if (now_ms() < m->t_retry) continue;
         start_helper(m, 0);
     }
 }
 
-int media_pending(void) { return P.active || Pin.active || appop_active(); }
+int media_pending(void) { return P.active || Pin.active || Ord.active || appop_active(); }
 
 /* media_helpers_busy: a remount or umount helper is still running (the test script's settle waits for it) */
 int media_helpers_busy(void)
@@ -416,7 +457,7 @@ void media_start_rw(medium *m)
 
 int media_open(const manifest *mf)
 {
-    if (P.active || Pin.active) return -1;
+    if (P.active || Pin.active || Ord.active) return -1;
     if (!media_find(mf->root)) {
         ui_toast("Apps card removed", 3000);
         return -1;
@@ -433,7 +474,7 @@ int media_open(const manifest *mf)
 
 int media_set_pinned(const manifest *mf, int pinned)
 {
-    if (P.active || Pin.active) return -1;
+    if (P.active || Pin.active || Ord.active) return -1;
     if (!media_find(mf->root)) {
         ui_toast("Apps card removed", 3000);
         return -1;
@@ -451,12 +492,36 @@ int media_set_pinned(const manifest *mf, int pinned)
     return 0;
 }
 
+int media_set_order(const char *root, char const (*ids)[33], int n, const char *toast)
+{
+    if (P.active || Pin.active || Ord.active || appop_active()) return -1;
+    if (!root || !media_find(root)) {
+        ui_toast("Apps card removed", 3000);
+        return -1;
+    }
+    if (n < 0) n = 0;
+    if (n > L_MAX_APPS) n = L_MAX_APPS;
+    memset(&Ord, 0, sizeof Ord);
+    Ord.active = 1;
+    snprintf(Ord.root, sizeof Ord.root, "%s", root);
+    snprintf(Ord.apps_dir, sizeof Ord.apps_dir, "%s/g80apps", root);
+    if (ids && n > 0) memcpy(Ord.ids, ids, sizeof(Ord.ids[0]) * (size_t)n);
+    Ord.n = n;
+    snprintf(Ord.toast, sizeof Ord.toast, "%s", toast ? toast : "");
+    Ord.deadline = now_ms() + T_HELPER_RW_MS;
+    trace("pending-order %d", n);
+    media_step();
+    return 0;
+}
+
 void media_cancel_pending(void)
 {
     if (P.active) trace("pending-cancel %s", P.id);
     P.active = 0;
     if (Pin.active) trace("pin-cancel %s", Pin.id);
     Pin.active = 0;
+    if (Ord.active) trace("order-cancel");
+    Ord.active = 0;
 }
 
 void media_ref(const char *root)
@@ -561,7 +626,8 @@ void media_poll(int force_scan)
     }
     memcpy(G.media, now, sizeof(medium) * (size_t)n);
     G.nmedia = n;
-    if ((P.active && !media_find(P.root)) || (Pin.active && !media_find(Pin.root))) media_step();
+    if ((P.active && !media_find(P.root)) || (Pin.active && !media_find(Pin.root)) ||
+        (Ord.active && !media_find(Ord.root))) media_step();
     /* something else (UISM around a factory update) made a medium read-only under a running app:
      * remount it once, log, and leave it */
     for (i = 0; i < G.nmedia; i++) {
@@ -643,6 +709,9 @@ uint64_t media_timers(uint64_t now)
         snprintf(msg, sizeof msg, "cannot %s %s", Pin.pinned ? "pin" : "unpin", Pin.id);
         check_rw_deadline(Pin.root, msg, now, Pin.deadline, &Pin.tried, &next);
     }
+    if (Ord.active) {
+        check_rw_deadline(Ord.root, "cannot save app order", now, Ord.deadline, &Ord.tried, &next);
+    }
     media_step();
     return next;
 }
@@ -652,6 +721,8 @@ uint64_t media_timers(uint64_t now)
 int media_scan_apps(manifest *out, int max, problems *p)
 {
     int i, n = 0, usb_no = 0;
+    G.order_n = 0;
+    G.order_root[0] = 0;
     for (i = 0; i < G.nmedia; i++) {
         medium *m = &G.media[i];
         char dir[L_MP_LEN + 16], prefix[24];
@@ -669,6 +740,13 @@ int media_scan_apps(manifest *out, int max, problems *p)
             continue;
         }
         snprintf(dir, sizeof dir, "%s/g80apps", m->mp);
+        if (G.order_n == 0) {
+            int got = manifest_load_order(dir, G.order_ids, L_MAX_APPS);
+            if (got > 0) {
+                G.order_n = got;
+                snprintf(G.order_root, sizeof G.order_root, "%s", m->mp);
+            }
+        }
         k = manifest_scan(dir, m->mp, prefix, out + n, max - n, p);
         kept = 0;
         for (j = 0; j < k; j++) {
@@ -685,7 +763,7 @@ int media_scan_apps(manifest *out, int max, problems *p)
         m->napps = kept;
         n += kept;
     }
-    manifest_sort(out, n);
+    manifest_sort(out, n, G.order_ids, G.order_n);
     return n;
 }
 

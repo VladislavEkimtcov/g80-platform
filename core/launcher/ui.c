@@ -42,16 +42,23 @@
 #define T_MENU_DISMISS 2999
 #define T_MENU_ITEM    3000     /* + app menu action index */
 
-enum { MENU_ACT_PIN = 0, MENU_ACT_INFO, MENU_ACT_WIPE, MENU_ACT_UNINSTALL, MENU_ACT_RESUME, MENU_ACT_MINIMIZE, MENU_ACT_CLOSE, MENU_ACT_APP = 100 };
+enum {
+    MENU_ACT_PIN = 0,
+    MENU_ACT_INFO,
+    MENU_ACT_WIPE,
+    MENU_ACT_UNINSTALL,
+    MENU_ACT_MOVE_LEFT,
+    MENU_ACT_MOVE_RIGHT,
+    MENU_ACT_MOVE_FIRST,
+    MENU_ACT_MOVE_LAST,
+    MENU_ACT_SORT_ALPHA,
+    MENU_ACT_RESUME,
+    MENU_ACT_MINIMIZE,
+    MENU_ACT_CLOSE,
+    MENU_ACT_APP = 100
+};
 #define MENU_MAX       (3 + M_MAX_MENU)
-#define MENU_W         760
-#define MENU_X         ((L_W - MENU_W) / 2)
-#define MENU_HDR_H     104
-#define MENU_ROW_H     96
-#define MENU_ROW_G     12
-#define MENU_PAD_B     36
-#define MENU_PAD_X     40
-#define SIDE_Y         L_HDR_H  /* the app menu (SCR_MENU): the SDK's side menu, under the header */
+#define SIDE_Y         L_HDR_H  /* the app menu (SCR_MENU, grid MENU): the SDK's side menu, under the header */
 #define SIDE_H         (L_H - L_HDR_H)
 
 /* The adjuster: title, then [-] bar [+], then OK */
@@ -72,11 +79,12 @@ static char top_row[3][32];       /* R_TOP: version, memory, app count */
 static int svc_off;               /* services left off after their restarts (R_SERVICES) */
 static int ptr_pressed = -1000;   /* target under a held finger (pressed look) */
 static g80_side side_menu;        /* SCR_MENU */
+static g80_side grid_menu;        /* SCR_GRID app menu */
 static int sw_top;                /* the first card shown by the switcher */
 
 int ui_tile_count(void) { return G.napps + 1; }
-int ui_menu_focus(void) { return G.screen == SCR_MENU ? side_menu.sel : G.app_menu_focus; }
-int ui_menu_top(void) { return side_menu.top; }
+int ui_menu_focus(void) { return G.screen == SCR_MENU ? side_menu.sel : grid_menu.sel; }
+int ui_menu_top(void) { return G.screen == SCR_MENU ? side_menu.top : grid_menu.top; }
 
 const char *ui_focused_id(void)
 {
@@ -108,13 +116,34 @@ static int app_menu_index(void) { return G.app_menu ? menu_app() : -1; }
 static int app_menu_items(const manifest *m, const char **labels, int *acts, int max)
 {
     int n = 0;
-    if (!m || max < 4) return 0;
+    if (!m || max < 8) return 0;
     labels[n] = m->pinned ? "Unpin" : "Pin";
     acts[n++] = MENU_ACT_PIN;
     labels[n] = "App info"; acts[n++] = MENU_ACT_INFO;
     labels[n] = "Wipe data"; acts[n++] = MENU_ACT_WIPE;
     labels[n] = "Uninstall"; acts[n++] = MENU_ACT_UNINSTALL;
+    labels[n] = "Move left"; acts[n++] = MENU_ACT_MOVE_LEFT;
+    labels[n] = "Move right"; acts[n++] = MENU_ACT_MOVE_RIGHT;
+    labels[n] = "Move to front"; acts[n++] = MENU_ACT_MOVE_FIRST;
+    labels[n] = "Move to end"; acts[n++] = MENU_ACT_MOVE_LAST;
+    if (G.order_n > 0 && n < max) {
+        labels[n] = "Sort A-Z"; acts[n++] = MENU_ACT_SORT_ALPHA;
+    }
     return n;
+}
+
+/* Keep grid_menu's row count and selection in bounds (e.g. when Sort A-Z appears after a move). */
+static void app_menu_sync(void)
+{
+    const char *labels[MENU_MAX];
+    int acts[MENU_MAX], idx = app_menu_index(), n;
+    if (idx < 0) return;
+    n = app_menu_items(&G.apps[idx], labels, acts, MENU_MAX);
+    grid_menu.n = n;
+    if (grid_menu.sel > n - 1) grid_menu.sel = n - 1;
+    if (grid_menu.sel < 0) grid_menu.sel = 0;
+    G.app_menu_focus = grid_menu.sel;
+    g80_side_move(&grid_menu, SIDE_H, 0);
 }
 
 /* The menu over a fullscreen app (SCR_MENU, spec 30 §5.2). */
@@ -141,13 +170,10 @@ static int open_menu_items(const char **labels, int *acts, int max)
 /* The grid's menu: move the focus, kept in range. */
 static void app_menu_move(int d)
 {
-    const char *labels[MENU_MAX];
-    int acts[MENU_MAX], idx = app_menu_index(), n, f = G.app_menu_focus + d;
-    if (idx < 0) return;
-    n = app_menu_items(&G.apps[idx], labels, acts, MENU_MAX);
-    if (f > n - 1) f = n - 1;
-    if (f < 0) f = 0;
-    if (f != G.app_menu_focus) { G.app_menu_focus = f; request_redraw(); }
+    app_menu_sync();
+    g80_side_move(&grid_menu, SIDE_H, d);
+    G.app_menu_focus = grid_menu.sel;
+    request_redraw();
 }
 
 static void side_move(int d)
@@ -156,30 +182,12 @@ static void side_move(int d)
     request_redraw();
 }
 
-/* The grid's menu: its box and its n rows. */
-static void app_menu_box(int n, double *bx, double *by, double *bw, double *bh)
-{
-    *bx = MENU_X;
-    *bw = MENU_W;
-    *bh = MENU_HDR_H + n * MENU_ROW_H + (n - 1) * MENU_ROW_G + MENU_PAD_B;
-    *by = L_HDR_H + (L_H - L_HDR_H - *bh) / 2.0;
-}
-
-static void app_menu_row_rect(int n, int i, double *rx, double *ry, double *rw, double *rh)
-{
-    double bx, by, bw, bh;
-    app_menu_box(n, &bx, &by, &bw, &bh);
-    *rx = bx + MENU_PAD_X;
-    *ry = by + MENU_HDR_H + i * (MENU_ROW_H + MENU_ROW_G);
-    *rw = bw - 2 * MENU_PAD_X;
-    *rh = MENU_ROW_H;
-}
-
 void ui_after_scan(void)
 {
     if (G.focus >= ui_tile_count()) G.focus = ui_tile_count() - 1;
     if (G.focus < 0) G.focus = 0;
     if (G.app_menu && app_menu_index() < 0) G.app_menu = 0;
+    else if (G.app_menu) app_menu_sync();
     if (G.confirm > CONFIRM_OFF && menu_app() < 0) G.confirm = 0;
     if (G.screen == SCR_INFO && menu_app() < 0) ui_set_screen(SCR_GRID);
 }
@@ -504,6 +512,7 @@ static void draw_header(cairo_t *cr)
     else if (G.screen == SCR_SERVICES) title = "Services";
     else if (G.screen == SCR_SWITCH) title = "Switch app";
     else if (G.screen == SCR_INFO && menu_app() >= 0) title = G.apps[menu_app()].name;
+    else if (G.screen == SCR_GRID && G.app_menu && app_menu_index() >= 0) title = G.apps[app_menu_index()].name;
     else if ((G.screen == SCR_APP || G.screen == SCR_MENU) && G.app.active) title = G.app.m.name;
     /* BACK button: rounded panel + a chevron drawn with lines */
     g80_round_rect(cr, 8, 8, 96, 77, 14);
@@ -618,29 +627,13 @@ static void draw_app_menu(cairo_t *cr)
     int idx = app_menu_index(), n, i;
     const char *labels[MENU_MAX];
     int acts[MENU_MAX];
-    double bx, by, bw, bh;
+    g80_side_row row[MENU_MAX];
     if (idx < 0) return;
     n = app_menu_items(&G.apps[idx], labels, acts, MENU_MAX);
-    app_menu_box(n, &bx, &by, &bw, &bh);
-    cairo_rectangle(cr, 0, L_HDR_H, L_W, L_H - L_HDR_H);
-    cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
-    cairo_fill(cr);
-    g80_round_rect(cr, bx, by, bw, bh, 20);
-    g80_set_color(cr, 0x0d2236ffu);
-    cairo_fill_preserve(cr);
-    g80_set_color(cr, 0x2b4a68ffu);
-    cairo_set_line_width(cr, 2);
-    cairo_stroke(cr);
-    fit_line(cr, G80_FONT_BOLD, 40, 24, L_W / 2.0, by + 62, bw - 80, 1, G80_COL_TEXT, G.apps[idx].name);
-    for (i = 0; i < n; i++) {
-        g80_button b;
-        memset(&b, 0, sizeof b);
-        app_menu_row_rect(n, i, &b.x, &b.y, &b.w, &b.h);
-        b.label = labels[i];
-        b.focused = i == G.app_menu_focus;
-        b.pressed = ptr_pressed == T_MENU_ITEM + i;
-        g80_button_draw(cr, &b, 30);
-    }
+    app_menu_sync();
+    memset(row, 0, sizeof row);
+    for (i = 0; i < n; i++) row[i].label = labels[i];
+    g80_side_draw(cr, &grid_menu, row, SIDE_Y, SIDE_H);
 }
 
 /* The app menu: the side menu, as Surround's, Durak's and 20 Questions' own. The app itself is out of sight (host_cover: a video
@@ -886,6 +879,67 @@ static void app_menu_close(void)
     request_redraw();
 }
 
+static const char *order_save_root(void)
+{
+    int i;
+    if (G.order_root[0]) {
+        medium *m = media_find(G.order_root);
+        if (m && m->has_apps && !m->noexec) return m->mp;
+    }
+    for (i = 0; i < G.nmedia; i++)
+        if (G.media[i].has_apps && !G.media[i].noexec) return G.media[i].mp;
+    return NULL;
+}
+
+static void app_menu_reorder(int idx, int act)
+{
+    char ids[L_MAX_APPS][33], msg[96];
+    int i, j, start = idx, end = idx, to = idx, n = 0, pinned = G.apps[idx].pinned;
+    const char *root = order_save_root();
+    if (act == MENU_ACT_SORT_ALPHA) {
+        G.app_menu = 0;
+        if (root) media_set_order(root, NULL, 0, "Sorted A-Z");
+        else ui_toast("Apps card removed", 3000);
+        return;
+    }
+    while (start > 0 && G.apps[start - 1].pinned == pinned) start--;
+    while (end < G.napps - 1 && G.apps[end + 1].pinned == pinned) end++;
+    if (act == MENU_ACT_MOVE_LEFT) to = idx > start ? idx - 1 : idx;
+    else if (act == MENU_ACT_MOVE_RIGHT) to = idx < end ? idx + 1 : idx;
+    else if (act == MENU_ACT_MOVE_FIRST) to = start;
+    else if (act == MENU_ACT_MOVE_LAST) to = end;
+    if (act == MENU_ACT_MOVE_FIRST || act == MENU_ACT_MOVE_LAST) G.app_menu = 0;
+    if (to == idx) {
+        snprintf(msg, sizeof msg, "%s is already %s", G.apps[idx].name,
+                 (act == MENU_ACT_MOVE_LEFT || act == MENU_ACT_MOVE_FIRST) ? "first" : "last");
+        ui_toast(msg, 2000);
+        return;
+    }
+    if (!root) { ui_toast("Apps card removed", 3000); return; }
+    for (i = 0; i < G.napps && n < L_MAX_APPS; i++) snprintf(ids[n++], 33, "%s", G.apps[i].id);
+    if (to < idx) {
+        char moved[33];
+        strcpy(moved, ids[idx]);
+        for (i = idx; i > to; i--) strcpy(ids[i], ids[i - 1]);
+        strcpy(ids[to], moved);
+    } else {
+        char moved[33];
+        strcpy(moved, ids[idx]);
+        for (i = idx; i < to; i++) strcpy(ids[i], ids[i + 1]);
+        strcpy(ids[to], moved);
+    }
+    /* keep any previously saved IDs not currently mounted (e.g. an unplugged USB stick) at the end */
+    for (i = 0; i < G.order_n && n < L_MAX_APPS; i++) {
+        int seen = 0;
+        for (j = 0; j < n; j++) if (!strcmp(ids[j], G.order_ids[i])) { seen = 1; break; }
+        if (!seen) snprintf(ids[n++], 33, "%s", G.order_ids[i]);
+    }
+    if (act == MENU_ACT_MOVE_FIRST) snprintf(msg, sizeof msg, "%s moved first", G.apps[idx].name);
+    else if (act == MENU_ACT_MOVE_LAST) snprintf(msg, sizeof msg, "%s moved last", G.apps[idx].name);
+    else snprintf(msg, sizeof msg, "Position %d of %d", to + 1, G.napps);
+    media_set_order(root, ids, n, msg);
+}
+
 static void app_menu_activate(int item)
 {
     int idx = app_menu_index(), n;
@@ -894,8 +948,15 @@ static void app_menu_activate(int item)
     if (idx < 0) { app_menu_close(); return; }
     n = app_menu_items(&G.apps[idx], labels, acts, MENU_MAX);
     if (item < 0 || item >= n) return;
-    G.app_menu = 0;
+    grid_menu.sel = item;
+    G.app_menu_focus = item;
     ptr_pressed = -1000;
+    if (acts[item] >= MENU_ACT_MOVE_LEFT && acts[item] <= MENU_ACT_SORT_ALPHA) {
+        app_menu_reorder(idx, acts[item]);
+        request_redraw();
+        return;
+    }
+    G.app_menu = 0;
     if (acts[item] == MENU_ACT_PIN) {
         manifest m = G.apps[idx];
         media_set_pinned(&m, !m.pinned);
@@ -1043,9 +1104,10 @@ void ui_key(const keyev *k)
         case G80_KEY_DOWN: app_menu_move(1); break;
         case G80_KEY_PUSH:
         case G80_KEY_TUNE_PUSH:
-            app_menu_activate(G.app_menu_focus);
+            app_menu_activate(grid_menu.sel);
             break;
         case G80_KEY_BACK:
+        case G80_KEY_LEFT:
         case G80_KEY_MENU:
             app_menu_close();
             break;
@@ -1064,9 +1126,12 @@ void ui_key(const keyev *k)
     case G80_KEY_PUSH: open_tile(G.focus); break;
     case G80_KEY_MENU:
         if (G.focus >= 0 && G.focus < G.napps && !media_pending()) {
+            const char *labels[MENU_MAX];
+            int acts[MENU_MAX];
             G.app_menu = 1;
             G.app_menu_focus = 0;
             snprintf(G.app_menu_id, sizeof G.app_menu_id, "%s", G.apps[G.focus].id);
+            g80_side_open(&grid_menu, app_menu_items(&G.apps[G.focus], labels, acts, MENU_MAX));
             ptr_pressed = -1000;
             trace("menu %s", G.app_menu_id);
             request_redraw();
@@ -1104,19 +1169,10 @@ static int hit(int x, int y)
         return i >= 0 ? T_MENU_ITEM + i : i == G80_SIDE_BESIDE && y >= L_HDR_H ? T_MENU_DISMISS : -1000;
     }
     if (G.screen == SCR_GRID && G.app_menu) {
-        const char *labels[MENU_MAX];
-        int acts[MENU_MAX], idx = app_menu_index();
-        double bx, by, bw, bh;
-        if (idx < 0) return -1000;
-        n = app_menu_items(&G.apps[idx], labels, acts, MENU_MAX);
-        for (i = 0; i < n; i++) {
-            double rx, ry, rw, rh;
-            app_menu_row_rect(n, i, &rx, &ry, &rw, &rh);
-            if (x >= rx && x < rx + rw && y >= ry && y < ry + rh) return T_MENU_ITEM + i;
-        }
-        app_menu_box(n, &bx, &by, &bw, &bh);
-        if (x >= bx && x < bx + bw && y >= by && y < by + bh) return -1000;
-        return y >= L_HDR_H ? T_MENU_DISMISS : -1000;
+        if (app_menu_index() < 0) return -1000;
+        app_menu_sync();
+        i = g80_side_hit(&grid_menu, SIDE_Y, SIDE_H, x, y);
+        return i >= 0 ? T_MENU_ITEM + i : i == G80_SIDE_BESIDE && y >= L_HDR_H ? T_MENU_DISMISS : -1000;
     } else if ((G.screen == SCR_SETTINGS || G.screen == SCR_GRID) && G.confirm) {
         g80_button b[2];
         dlg_buttons(b);
@@ -1183,6 +1239,8 @@ void ui_pointer_drop(void)
     G.ptr_down = 0;
     side_menu.down = 0;
     side_menu.pressed = -1;
+    grid_menu.down = 0;
+    grid_menu.pressed = -1;
     ptr_pressed = -1000;
 }
 
@@ -1194,6 +1252,9 @@ void ui_pointer(int kind, int x, int y)
     if (G.screen == SCR_APP && t != T_BACKBTN && kind == WEV_DOWN) { ptr_pressed = -1000; return; }
     if (G.screen == SCR_MENU && !G.menu_edit &&
         g80_side_drag(&side_menu, SIDE_Y, SIDE_H, kind == WEV_DOWN ? G80_PTR_DOWN : kind == WEV_UP ? G80_PTR_UP : G80_PTR_MOVE, x, y))
+        request_redraw();
+    if (G.screen == SCR_GRID && G.app_menu &&
+        g80_side_drag(&grid_menu, SIDE_Y, SIDE_H, kind == WEV_DOWN ? G80_PTR_DOWN : kind == WEV_UP ? G80_PTR_UP : G80_PTR_MOVE, x, y))
         request_redraw();
     if (kind == WEV_DOWN) {
         G.ptr_target = t;
@@ -1209,7 +1270,8 @@ void ui_pointer(int kind, int x, int y)
         G.ptr_down = 0;
         ptr_pressed = -1000;
         request_redraw();
-        if (was >= T_MENU_ITEM && G.screen == SCR_MENU && !G.menu_edit && side_menu.dragged) return;    /* it scrolled: picks nothing */
+        if (was >= T_MENU_ITEM && ((G.screen == SCR_MENU && !G.menu_edit && side_menu.dragged) ||
+                                   (G.screen == SCR_GRID && G.app_menu && grid_menu.dragged))) return;    /* it scrolled: picks nothing */
         if (was != -1000 && t == was) activate(t);
     }
 }

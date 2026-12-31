@@ -124,16 +124,18 @@ expect-sent back"
 
 ROOT="$W/r3"; mkapp "$ROOT" aa Alpha 10; mkapp "$ROOT" bb Bravo 20; mkapp "$ROOT" cc Charlie 5
 run_case grid3 0 "expect-state apps=3
-expect-state focus=cc
+expect-state order=aa,bb,cc
+expect-state customorder=0
+expect-state focus=aa
 shot grid
 key jog press 1
-expect-state focus=aa
+expect-state focus=bb
 key jog press 2
 expect-state focus=settings
 key jog press -10
-expect-state focus=cc
+expect-state focus=aa
 key down press
-expect-state focus=cc
+expect-state focus=aa
 key right press
 expect-state page=0
 shot grid_focus0"
@@ -442,7 +444,7 @@ expect-trace problem noexec: exec bin/tapp is not executable
 expect-trace problem nojson: no app.json
 expect-trace problem noname: name missing
 expect-state problems=20
-expect-state focus=good
+expect-state focus=clamp
 key jog press 2
 key push press
 expect-state screen=settings
@@ -453,7 +455,7 @@ key jog press 100
 shot settings_scrolled
 key back press
 expect-state screen=grid
-key jog press -1
+key jog press -2
 expect-state focus=clamp
 key push press
 expect-trace refuse clamp mem 69 < 400"
@@ -516,7 +518,7 @@ shell ev 1401 1 0 00ff
 shell wid 0
 expect-sent pong 7
 shell key jog press 1
-expect-state focus=aa
+expect-state focus=bb
 shell bg
 expect-state fg=0
 shell fg
@@ -1777,6 +1779,112 @@ expect-state pinned:aa=0
 expect-state toast=Could not pin Alpha"
 check_ok pin_ro_card "app.json untouched" sh -c "! grep -q pinned '$ROOT/sd/g80apps/aa/app.json'"
 
+# ------------------------------------------------------------------ app order & MENU reorder (launcher 1.22.0)
+ROOT="$W/rord"; mkapp "$ROOT" aa alpha 30; mkapp "$ROOT" bb Bravo 10; mkapp "$ROOT" cc charlie 20; mkapp "$ROOT" dd Delta 5
+run_case app_order_default_and_menu 0 "expect-state apps=4
+expect-state order=aa,bb,cc,dd
+expect-state customorder=0
+expect-state focus=aa
+key menu press
+key menu release
+expect-state menu=1
+key jog press 4
+expect-state menufocus=4
+key push press
+expect-state toast=alpha is already first
+expect-state menu=1
+key jog press 1
+expect-state menufocus=5
+key push press
+await trace order-saved
+expect-state order=bb,aa,cc,dd
+expect-state customorder=1
+expect-state focus=aa
+expect-state menu=1
+expect-state toast=Position 2 of 4
+key push press
+await trace order-saved
+expect-state order=bb,cc,aa,dd
+expect-state toast=Position 3 of 4
+key jog press -1
+key push press
+await trace order-saved
+expect-state order=bb,aa,cc,dd
+expect-state toast=Position 2 of 4
+key jog press 3
+expect-state menufocus=7
+key push press
+await trace order-saved
+expect-state order=bb,cc,dd,aa
+expect-state menu=0
+expect-state toast=alpha moved last
+key menu press
+key menu release
+key jog press 6
+expect-state menufocus=6
+key push press
+await trace order-saved
+expect-state order=aa,bb,cc,dd
+expect-state menu=0
+expect-state toast=alpha moved first
+key menu press
+key menu release
+key jog press 8
+expect-state menufocus=8
+expect-state menutop=1
+shot order_menu_scrolled
+key push press
+await trace order-saved 0
+expect-state customorder=0
+expect-state order=aa,bb,cc,dd
+expect-state menu=0
+expect-state toast=Sorted A-Z
+wait 3000
+expect-state rw:sd=0"
+check_ok app_order_default_and_menu ".order.json removed by Sort A-Z" test ! -e "$ROOT/sd/g80apps/.order.json"
+check_ok app_order_default_and_menu "scrolled menu png ok" png_ok "$W/app_order_default_and_menu/order_menu_scrolled.png"
+
+ROOT="$W/rordfile"; mkapp "$ROOT" aa Alpha 30; mkapp "$ROOT" bb Bravo 20; mkapp "$ROOT" cc Charlie 10; mkapp "$ROOT" dd Delta 5
+printf '{"order":["cc","ghost","cc","BAD!","aa"]}\n' > "$ROOT/sd/g80apps/.order.json"
+run_case app_order_file 0 "expect-state customorder=1
+expect-state order=cc,aa,bb,dd
+expect-state focus=cc
+key jog press 1
+expect-state focus=aa
+key menu press
+key menu release
+key jog press 5
+key push press
+await trace order-saved
+expect-state order=cc,bb,aa,dd
+check grep -q '\"ghost\"' $ROOT/sd/g80apps/.order.json"
+
+ROOT="$W/rordpin"; mkapp "$ROOT" aa Alpha 1 ',"pinned":true'; mkapp "$ROOT" bb Bravo 2 ',"pinned":true'
+mkapp "$ROOT" cc Charlie 3; mkapp "$ROOT" dd Delta 4
+run_case app_order_pinned_group 0 "expect-state order=aa,bb,cc,dd
+key jog press 1
+expect-state focus=bb
+key menu press
+key menu release
+key jog press 5
+key push press
+expect-state toast=Bravo is already last
+expect-state order=aa,bb,cc,dd
+key jog press -1
+key push press
+await trace order-saved
+expect-state order=bb,aa,cc,dd"
+
+ROOT="$W/rordfail"; mkapp "$ROOT" aa Alpha 1; mkapp "$ROOT" bb Bravo 2; touch "$ROOT/sd.fail_rw"
+run_case app_order_ro_card 0 "key menu press
+key menu release
+key jog press 5
+key push press
+wait 2000
+expect-state order=aa,bb
+expect-state toast=Could not save order"
+check_ok app_order_ro_card "no .order.json created" test ! -e "$ROOT/sd/g80apps/.order.json"
+
 # ------------------------------------------------------------------ app menu: info, wipe, uninstall (launcher 1.10.0)
 # mkdata <root> <id>: a data folder with a sub-folder, a read-only file and a symlink that leads out of it
 mkdata() {
@@ -1804,7 +1912,7 @@ key back press
 expect-state screen=grid
 key menu press
 key menu release
-tap 640 386
+tap 980 210
 expect-state screen=info
 tap 50 50
 expect-state screen=grid"
@@ -2130,8 +2238,7 @@ expect-not S> want-fg
 expect-not A> cp bg"
 
 ROOT="$W/rsvcbusy"; mksvc "$ROOT" cp CarPlay 1 ',"env":{"TSVC_SEND":"open"}'; mkapp "$ROOT" bb Bravo 2
-run_case svc_open_busy 0 "key jog press 1
-key push press
+run_case svc_open_busy 0 "key push press
 await ready
 expect-state open=bb
 wait 1000
@@ -2156,8 +2263,7 @@ expect-state toast=
 expect-state svc:mm=run"
 check_ok svc_open_over_service "the music's screen closed, said in the log" grep -q "close mm: another app opened, its service runs on" "$ROOT/log/launcher.log"
 ROOT="$W/rsvcdrv"; mksvc "$ROOT" cp CarPlay 1 ',"env":{"TSVC_SEND":"open%driver"}'; mkapp "$ROOT" bb Bravo 2
-run_case svc_open_driver 0 "key jog press 1
-key push press
+run_case svc_open_driver 0 "key push press
 await ready
 expect-state open=bb
 shell bg

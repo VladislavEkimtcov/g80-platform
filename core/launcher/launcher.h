@@ -28,7 +28,7 @@
 
 #include "win.h"
 
-#define L_VERSION      "1.21.1"
+#define L_VERSION      "1.22.0"
 #define L_W            1280
 #define L_H            720
 #define L_HDR_H        93
@@ -160,8 +160,12 @@ int  manifest_parse(const char *dir, const char *folder, const char *text, size_
  * Returns the count (unsorted: the caller merges the media, then calls manifest_sort). */
 int  manifest_scan(const char *apps_dir, const char *root, const char *prefix, manifest *out, int max,
                    problems *p);
-/* Sort by pinned, order, name, id. */
-void manifest_sort(manifest *m, int n);
+/* Sort by pinned, custom order (order_ids[0..order_n)), then name (case-insensitive), name, id. */
+void manifest_sort(manifest *m, int n, char const (*order_ids)[33], int order_n);
+/* Load <apps_dir>/.order.json ({"order": ["id", ...]}). Returns count (0..max), or -1 if absent/invalid. */
+int  manifest_load_order(const char *apps_dir, char ids[][33], int max);
+/* Save <apps_dir>/.order.json atomically (n <= 0 deletes the file). 0 on success, -1 with reason in why. */
+int  manifest_save_order(const char *apps_dir, char const (*ids)[33], int n, char *why, size_t whylen);
 /* Update "pinned" in <dir>/app.json atomically. 0 on success, -1 with reason in why. */
 int  manifest_set_pinned(const char *dir, int pinned, char *why, size_t whylen);
 /* Append one problem line (bounded). */
@@ -293,6 +297,8 @@ medium *media_find(const char *root);
 int  media_open(const manifest *m);
 /* Update "pinned" in m's app.json (making its medium writable first if needed, then returning it ro). */
 int  media_set_pinned(const manifest *m, int pinned);
+/* Save custom app order to <root>/g80apps/.order.json (n <= 0 deletes it to revert to A-Z), async like pin. */
+int  media_set_order(const char *root, char const (*ids)[33], int n, const char *toast);
 /* An app process from root started / was reaped. */
 void media_ref(const char *root);
 void media_unref(const char *root);
@@ -483,6 +489,9 @@ typedef struct lstate {
 
     manifest apps[L_MAX_APPS];
     int napps;
+    char order_ids[L_MAX_APPS][33];  /* custom app order from <root>/g80apps/.order.json (0 = alphabetical) */
+    int order_n;
+    char order_root[L_MP_LEN];       /* medium that supplied order_ids ("" = none) */
     problems prob;
     cairo_surface_t *icons[L_MAX_APPS];
     char title_id[L_MAX_APPS][33];

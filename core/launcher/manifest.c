@@ -312,14 +312,43 @@ static void add_problem(problems *p, const char *folder, const char *why)
     problem_add(p, "%s%.32s: %s", g_prefix, folder, why);
 }
 
+static char const (*g_sort_order)[33];
+static int g_sort_order_n;
+
+static int ascii_lower(int c) { return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c; }
+
+static int ascii_casecmp(const char *a, const char *b)
+{
+    while (*a && *b) {
+        int ca = ascii_lower((unsigned char)*a), cb = ascii_lower((unsigned char)*b);
+        if (ca != cb) return ca < cb ? -1 : 1;
+        a++;
+        b++;
+    }
+    if (*a == *b) return 0;
+    return (unsigned char)*a < (unsigned char)*b ? -1 : 1;
+}
+
+static int order_pos(const char *id)
+{
+    int i;
+    for (i = 0; i < g_sort_order_n; i++)
+        if (!strcmp(g_sort_order[i], id)) return i;
+    return g_sort_order_n;
+}
+
 static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 static int cmp_manifest(const void *a, const void *b)
 {
     const manifest *x = a, *y = b;
-    int c;
+    int px, py, c;
     if (x->pinned != y->pinned) return x->pinned ? -1 : 1;
-    if (x->order != y->order) return x->order < y->order ? -1 : 1;
+    px = order_pos(x->id);
+    py = order_pos(y->id);
+    if (px != py) return px < py ? -1 : 1;
+    c = ascii_casecmp(x->name, y->name);
+    if (c) return c;
     c = strcmp(x->name, y->name);
     return c ? c : strcmp(x->id, y->id);
 }
@@ -396,9 +425,46 @@ int manifest_scan(const char *apps_dir, const char *root, const char *prefix, ma
     return n;
 }
 
-void manifest_sort(manifest *m, int n)
+void manifest_sort(manifest *m, int n, char const (*order_ids)[33], int order_n)
 {
+    g_sort_order = order_ids;
+    g_sort_order_n = order_ids && order_n > 0 ? order_n : 0;
     if (n > 1) qsort(m, (size_t)n, sizeof m[0], cmp_manifest);
+    g_sort_order = NULL;
+    g_sort_order_n = 0;
+}
+
+int manifest_load_order(const char *apps_dir, char ids[][33], int max)
+{
+    char path[1024], err[96];
+    char *text;
+    g80j *root;
+    const g80j *arr;
+    size_t len = 0, i, alen;
+    int big = 0, n = 0, pn;
+
+    if (!apps_dir || !*apps_dir || max <= 0) return -1;
+    pn = snprintf(path, sizeof path, "%s/.order.json", apps_dir);
+    if (pn < 0 || (size_t)pn >= sizeof path) return -1;
+    text = read_small(path, &len, &big);
+    if (!text) return -1;
+    root = g80j_parse(text, len, err, sizeof err);
+    free(text);
+    if (!root || g80j_kind(root) != G80J_OBJ) { g80j_free(root); return -1; }
+    arr = g80j_get(root, "order");
+    if (!arr || g80j_kind(arr) != G80J_ARR) { g80j_free(root); return -1; }
+    alen = g80j_len(arr);
+    for (i = 0; i < alen && n < max; i++) {
+        const char *s = g80j_str(g80j_at(arr, i), NULL);
+        int j, dup = 0;
+        if (!s || !id_valid(s)) continue;
+        for (j = 0; j < n; j++) if (!strcmp(ids[j], s)) { dup = 1; break; }
+        if (dup) continue;
+        snprintf(ids[n], 33, "%s", s);
+        n++;
+    }
+    g80j_free(root);
+    return n;
 }
 
 typedef struct { char *b; size_t n, cap; } msbuf;
@@ -479,6 +545,49 @@ static int sb_json(msbuf *sb, const g80j *v)
         }
         return sb_put(sb, "}", 1);
     }
+    return -1;
+}
+
+int manifest_save_order(const char *apps_dir, char const (*ids)[33], int n, char *why, size_t whylen)
+{
+    char path[1024];
+    msbuf sb;
+    int i, pn;
+
+    pn = snprintf(path, sizeof path, "%s/.order.json", apps_dir);
+    if (pn < 0 || (size_t)pn >= sizeof path) {
+        snprintf(why, whylen, "path too long");
+        return -1;
+    }
+    if (n <= 0) {
+        if (unlink(path) != 0 && errno != ENOENT) {
+            snprintf(why, whylen, "could not remove .order.json");
+            return -1;
+        }
+        return 0;
+    }
+    memset(&sb, 0, sizeof sb);
+    if (sb_put(&sb, "{\"order\":[", 10) != 0) goto oom;
+    for (i = 0; i < n; i++) {
+        if (i > 0 && sb_put(&sb, ",", 1) != 0) goto oom;
+        if (sb_quote(&sb, ids[i]) != 0) goto oom;
+    }
+    if (sb_put(&sb, "]}\n", 3) != 0) goto oom;
+    if (sb.n > MAX_FILE) {
+        snprintf(why, whylen, ".order.json is larger than 64 KB");
+        free(sb.b);
+        return -1;
+    }
+    if (g80_write_atomic(path, sb.b, sb.n) != 0) {
+        snprintf(why, whylen, "could not write .order.json");
+        free(sb.b);
+        return -1;
+    }
+    free(sb.b);
+    return 0;
+oom:
+    snprintf(why, whylen, "out of memory");
+    free(sb.b);
     return -1;
 }
 

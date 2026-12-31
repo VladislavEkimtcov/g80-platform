@@ -573,6 +573,13 @@ static void state_value(const char *k, char *out, size_t n)
     else if (!strcmp(k, "menufocus")) snprintf(out, n, "%d", ui_menu_focus());
     else if (!strncmp(k, "title:", 6)) snprintf(out, n, "%s", app_title_get(k + 6));
     else if (!strcmp(k, "apps")) snprintf(out, n, "%d", G.napps);
+    else if (!strcmp(k, "order")) {
+        int i;
+        size_t o = 0;
+        for (i = 0; i < G.napps && o < n; i++)
+            o += (size_t)snprintf(out + o, n - o, "%s%s", i ? "," : "", G.apps[i].id);
+    }
+    else if (!strcmp(k, "customorder")) snprintf(out, n, "%d", G.order_n > 0);
     else if (!strcmp(k, "problems")) snprintf(out, n, "%d", G.prob.n);
     else if (!strcmp(k, "confirm")) snprintf(out, n, "%d", G.confirm);
     else if (!strcmp(k, "menu")) snprintf(out, n, "%d", G.app_menu);
