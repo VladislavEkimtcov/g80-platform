@@ -65,10 +65,10 @@ no screen calls it [code]. So nobody at the factory met what follows. All of it 
 * **The PIN in `AT&PAIRQ` is cut:** the module copies as many characters as the length has *digits*, over a `0000`. `4,"1234"` keeps `1000`; `0004,"1234"` keeps `1234`. Matters with `AT&PAIRM=1` only.
   `AT&PAIRP` counts correctly.
 * Stopping the search (`AT&BDI=0`) does not spoil the numbers it gave: they count until the next search begins.
-* After a pairing it connects the new device by itself (state 5), so 1004 for a moment.
+* After a pairing it connects the new device by itself (state 5), so 1004 for a while: 11 s with an OBD dongle, until `&BSCR:P<p>,5` [car].
 
-Launcher 1.21.1 follows this (spec 30 §13): it does not try beside a connected phone but says so, and it looks at the state while it waits. Whether the dongle of that day pairs once no phone is connected is
-**not yet tried on a car**.
+Launcher 1.21.1 follows this (spec 30 §13): it does not try beside a connected phone but says so, and it looks at the state while it waits. The dongle of that day
+paired at the first try once no phone was connected (§5).
 
 **A search, step by step [code]:** the module looks around for the seconds given, then may still ask for names (a device that does not tell one is called `Unknown`), and only `&BDIN:END` says that it has ended. Until then
 other orders meet 1004. So wait for the END, not for the time. How long the names take on a car is not known; the launcher waits up to 40 s more (1.18.1;
@@ -107,8 +107,11 @@ stand-in on `/dev/ttyPCH0`; then the phone app stays (`emulator/SHIMS.md` 5.13, 
 **The search works on a car** (2026-12-29, launcher 1.21.0: an OBD dongle found by name; also beside a connected phone). The day before it found nothing: the launchers up to 1.19.0 asked for 30
 devices, which the module refuses, and did not know its error lines.
 
-**No pairing of ours has worked on a car yet:** the four tries were made beside a connected phone (§1a). Open: does the dongle pair without one, does it ask for a PIN or only for a yes, and
-how long is the module busy after the phone has gone and after the pairing?
+**Pairing and the serial link work on a car** (2026-12-30, launcher 1.21.1, an OBD dongle, no phone connected) [car]: `AT&PAIRQ`, 0.9 s later the question for a PIN (`&PAIRP`), our answer, 0.9 s
+later `&PAIRR:0`; then 11 s of 1004; `AT&SDP` 1 s; `AT&BSCQ` 1 to 4 s. The four tries of the evening before were made beside a connected phone (§1a).
+
+**The car looking for its phones is in the way for long:** with two known phones that were not there, state 8 went on for the whole 55 s that the person waited, and every `AT&BSCQ` got 1004. It
+calls the paired devices in turn, about 5 s each, also the dongle (`&BSCR:P<p>,7`). A start of the app 34 s later connected in 4 s. Open: how to end this search for phones from our side.
 
 Does the module take a serial link to the connected phone itself (the factory code says yes)? How fast is it? What does the phone app do about a phone that came or went while it
 stood still? Does another factory program wait for it?
