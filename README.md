@@ -11,7 +11,15 @@ No Hyundai or LG files are in this repository — no firmware, no decrypted imag
 | Genesis G80 2017, 9.2" (US) | `DH17MY.USA.SOP.04.031` | the development car |
 | Hyundai Genesis 3.8 Ultimate 2016, AWD (HTRAC), 9.2" (US) | `DH16MY.USA.SOP.11.031`, model `DHAS.P2ALC.NA` | works, [reported by an owner](https://github.com/VladislavEkimtcov/g80-platform/issues/1#issuecomment-8223490413) on 2026-12-30: system 1.18.0 and CarPlay 1.11.1, put on the map SD card with the Windows installer 0.7.0, no changes needed |
 
-Both owners give `DH.USA.SOP.10.031` as the software build. Newer releases have not been reported on the 2016 car yet.
+Both owners give `DH.USA.SOP.10.031` as the software build. A second 2016 owner [road tested](https://github.com/VladislavEkimtcov/g80-platform/issues/1) system 1.21.1 and CarPlay 1.12.1 on 2026-12-30.
+
+### The November 2026 update
+
+G80 Apps works with the official November 2026 navigation update. In the package for the 2017 G80 9.2", every system file is byte-identical to the previous `.031` package (`rootfs`, `boot`, `vr`, `IBOX`, the updater); only the map, the
+navigation program and its map library are new. The second 2016 owner above put the update in the car on 2026-12-27 and G80 Apps after that. The 2017 car has not been driven with the new map yet.
+
+The official updater erases the card, so the order is: **1.** the official update, **2.** if you want space on the card, [G80 Map Trimmer](https://github.com/VladislavEkimtcov/G80MapTrimmer), **3.** the
+[G80 Apps installer](https://github.com/VladislavEkimtcov/g80-installer).
 
 ## Build
 
