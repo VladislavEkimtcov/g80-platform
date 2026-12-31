@@ -37,7 +37,8 @@ DHAVN_AppSettings_FocusedItem {
     function db(work) {
         try { openDatabaseSync("g80sound", "", "G80 sound", 1000).transaction(work) } catch (e) { EngineListener.printLogMessage("SurroundPane: " + e) }
     }
-    function keep() {
+    function keep() {               // the car's own is not kept: its switch says it, and off means back to the last of the others
+        if (modes[at].car) return
         db(function(t) {
             t.executeSql("CREATE TABLE IF NOT EXISTS c(k TEXT PRIMARY KEY, v TEXT)")
             t.executeSql("INSERT OR REPLACE INTO c VALUES('choice', ?)", [pane.modes[pane.at].id])
@@ -74,11 +75,17 @@ DHAVN_AppSettings_FocusedItem {
             EngineListener.NotifyApplication(Settings.DB_KEY_SOUND_SURROUND, SettingsStorage.surround, "", UIListener.getCurrentScreen())
         }
     }
+    // The factory's line opens this screen and switches at the same moment. Looking must not change anything: that one switch is taken back,
+    // before the factory's timer (0.3 s) saves it. From then on the line switches between Car Surround and the last of the others.
+    property bool wide: isFourDepthMenuScreenOn
+    property bool opening: false
+    onWideChanged: if (wide) { opening = true; opened.restart() }
+    Timer { id: opened; interval: 50; onTriggered: pane.opening = false }
     Connections {           // the line on the left, a reset, or another program changed it
         target: SettingsStorage
-        onSurroundChanged: if (!apply.running && pane.modes[pane.at].car != SettingsStorage.surround) {
-            pane.at = SettingsStorage.surround ? 0 : 1
-            pane.keep()
+        onSurroundChanged: {
+            if (pane.opening) { pane.opening = false; SettingsStorage.surround = !SettingsStorage.surround }
+            else if (!apply.running && pane.modes[pane.at].car != SettingsStorage.surround) pane.at = pane.kept()
         }
     }
 

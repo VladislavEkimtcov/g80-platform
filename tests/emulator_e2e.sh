@@ -2,7 +2,7 @@
 # End-to-end test of the Apps cartridge in the emulator (spec 70 section 8; spec 60 section 7 for the
 # installer parts). Unattended; never touches instance 3.
 #
-#   tests/emulator_e2e.sh [--fast] [--keep] [--rebuild] [--revert <snapshot>] [E1 ... E11]
+#   tests/emulator_e2e.sh [--fast] [--keep] [--rebuild] [--revert <snapshot>] [E1 ... E12]
 #
 # The parity gate of the repo split (T1.6): every program and card here is built only from the new
 # repos: this platform (./build.sh, g80card pack-core) and the app repos beside it ($G80_APPS_DIR,
@@ -31,6 +31,8 @@
 #   E11 the car's own pop-ups with Apps in front (system 1.9.2): an armed card goes in while the grid shows ->
 #       BACK (the car closes it), again -> Cancel answered as the factory apps do, again with a game open (from
 #       a stick) -> the game is hidden, then back, again -> OK: the car runs the card (canceled on its start screen)
+#   E12 the car's Surround Sound screen (spec 30 section 14): the wheel changes the entry, the car's switch follows, the installed g80-sound changes
+#       what it plays while it plays; the entry is there again when the screen is opened again
 #   E7  kill the launcher 3 times -> disabled.auto, the shell still answers FG; after the next reboot (E6's):
 #       disabled.auto kept as .last only, launcher back
 #   E8  stock (card armed for stock): apps_off, card disarmed, g80cp_off stays; reboot with the card ->
@@ -54,7 +56,7 @@
 #              Use it with E3 E4 (the other scenarios build their own cards).
 #
 # Scenarios depend on each other (E3 installs what E4-E8 use); run them in the default order
-# E1 E2 E3 E4 E5 E11 E7 E8 E6 E9 E10. Boots: E0, E3's own restart, E8's stock boot, E6, E9 (5; was 7). Checks
+# E1 E2 E3 E4 E5 E11 E12 E7 E8 E6 E9 E10. Boots: E0, E3's own restart, E8's stock boot, E6, E9 (5; was 7). Checks
 # left pending without an E6 get a reboot of their own before the next other scenario or at the end.
 # A boot that hits the emulator boot flake is rebooted within seconds (boot_state); perf.txt ends with the
 # boot count and the total time.
@@ -73,12 +75,12 @@ while [ $# -gt 0 ]; do
         --fast) FAST=1 ;; --keep) KEEP=1 ;; --rebuild) REBUILD=--rebuild ;;
         --revert) REVERT=$2; shift ;;
         --card-dir) CARD_DIR=$2; shift ;;
-        E[0-9]|E10|E11) SCEN="$SCEN $1" ;;
+        E[0-9]|E10|E11|E12) SCEN="$SCEN $1" ;;
         *) echo "unknown $1" >&2; exit 2 ;;
     esac
     shift
 done
-[ -n "$SCEN" ] || SCEN="E1 E2 E3 E4 E5 E11 E7 E8 E6 E9 E10"   # E7, E8 before E6: one reboot serves all three
+[ -n "$SCEN" ] || SCEN="E1 E2 E3 E4 E5 E11 E12 E7 E8 E6 E9 E10"   # E7, E8 before E6: one reboot serves all three
 WEB_PORT=$((8080 + G80_INSTANCE - 1))
 W="http://127.0.0.1:$WEB_PORT"
 RUNDIR=${G80_EMU_DIR:-$HOME/Downloads/NaU/g80_emu}/run; [ "$G80_INSTANCE" -gt 1 ] && RUNDIR=${RUNDIR}_$G80_INSTANCE
@@ -880,6 +882,32 @@ for S in $SCEN; do
         armed_in_slot && gx 'pidof g80launcher' | grep -q '[0-9]' && ok "canceled there: card still armed, launcher alive" || bad "after the cancel" "$(card_state)"
         "$emu" usb unplug >/dev/null 2>&1; sleep 3; gx 'pkill -x durak' >/dev/null
         "$emu" sd eject >/dev/null 2>&1; sleep 3; l0=$(llog_lines); "$emu" sd insert "$CARD" >/dev/null 2>&1; llog_wait "$l0" 'scan:.*durak' 20 ;;
+    E12)
+        Q=/app/share/AppSettings/qml/DHAVN_AppSettings_Sound_Surround.qml; CD=/home/meego/.local/share/data/QML/OfflineStorage/Databases/949b41ea9f3e470936a9b1c0051cf2b0.sqlite
+        [ "$(gx "sha256sum $Q | cut -c1-64")" = "$(shasum -a 256 "$repo/core/settings/SurroundPane.qml" | cut -c1-64)" ] && ok "the Surround Sound screen is ours" || bad "the Surround Sound screen is not ours"
+        kept() { gx "echo \"select v from c;\" | sqlite3 $CD 2>/dev/null"; }
+        turn() { jog_send "$1"; until_guest 6 "echo 'select v from c;' | sqlite3 $CD | grep -qx $2" && ok "the wheel: $2 is kept" || bad "the wheel: $2 expected" "$(kept)"; }     # <steps> <entry>
+        micom_sent() { until_guest 5 "grep -a 'MW to Micom(6) : 01 14 00 02 07' /log_data/log/log.log | tail -1 | grep -q '07 $1'"; }
+        sound_menu() { key ccp_home; sleep 2; key ccp_settings; sleep 4; key ccp_push; sleep 3; key ccp_right; sleep 1; key ccp_push; sleep 2; key ccp_right; sleep 1; }  # Settings > Sound > Premium Sound > Surround Sound > our side
+        "$emu" push "$here/sound_e2e_guest.py" /tmp/sound_e2e.py >/dev/null
+        key ccp_home; close_car_popup; sound_menu; shot E12_open
+        # wherever the screen starts: to All Speakers
+        for i in 1 2 3 4 5; do [ "$(kept)" = all ] && break; jog_send 1; sleep 1.5; done
+        [ "$(kept)" = all ] && ok "the wheel changes the entry and it is kept" || bad "All Speakers not reached" "$(kept)"
+        gx "python /tmp/sound_e2e.py feed 90 </dev/null >/dev/null 2>&1 & sleep 4"
+        turn 1 front; sleep 4; shot E12_front; turn 1 dry; sleep 3; turn 1 house; sleep 3
+        jog_send 1; micom_sent 01 && ok "Car Surround: the car's switch goes on" || bad "MICOM did not get 0x0114 07 01"; sleep 3; shot E12_car
+        turn -1 house; micom_sent 00 && ok "back to ours: the car's switch goes off" || bad "MICOM did not get 0x0114 07 00"; sleep 4
+        gx "touch /log_data/g80sound_e2e/stop"; until_guest 10 "test -s /log_data/g80sound_e2e/end"
+        r=$(gx "python /tmp/sound_e2e.py report"); case "$r" in "stereo five stereo five rc 0"*) ok "g80-sound followed while it played: $r" ;; *) bad "g80-sound: $r" "$(gx "grep g80-sound /log_data/g80sound_e2e/err")" ;; esac
+        gone g80-sound && ok "nothing of it is left" || bad "g80-sound still runs"
+        key ccp_home; sleep 2; gx 'kill $(pidof AppSettings)'; sleep 1; until_guest 20 "pidof AppSettings"; sleep 8     # a new Settings app reads what was kept
+        key ccp_settings; sleep 4; key ccp_push; sleep 3; key ccp_right; sleep 1; m0=$(gx "grep -ac '01 14 00 02 07' /log_data/log/log.log")
+        key ccp_push; sleep 3; shot E12_again
+        [ "$(kept)" = house ] && [ "$(gx "grep -ac '01 14 00 02 07' /log_data/log/log.log")" = "$m0" ] && ok "opened again: the entry is still house, and opening switched nothing" || bad "opening the screen changed something" "$(kept)"
+        key ccp_push; micom_sent 01 && ok "a push on the car's line: Car Surround" || bad "the car's line did not switch on"; sleep 1; shot E12_line_on
+        key ccp_push; micom_sent 00 && [ "$(kept)" = house ] && ok "once more: back to house" || bad "the car's line did not switch off" "$(kept)"; sleep 1; shot E12_line_off
+        gx "rm -rf /log_data/g80sound_e2e"; key ccp_home; sleep 1 ;;
     E6)
         reboot_checks E6 ;;
     E7)
