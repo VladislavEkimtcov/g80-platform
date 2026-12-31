@@ -34,11 +34,13 @@ at 16 kHz and in the 44.1 kHz family. To add no new kind of write, open 1, 4 and
 time. So there is no way to the radio's sound as the car sets things up; only a route inside MICOM's sound chip that somebody would have to switch on first is not excluded [I]. In the emulator such a recording
 hangs its program until a restart, so a program must not wait for it.
 
-**Set the clock first.** Without `_IO('t', 27)` on `/dev/gpio_ctl` (12.288 MHz, as `AppVR` does it) the rates were wrong [M]: the microphone ran at about 44.1 kHz instead of 16, substreams 1, 4 and 5 at about
+**Leave the clock alone for playing** [M, 2026-12-30]: after `_IO('t', 27)` two seconds on `hw:1,0,2` took 5.6 s, and 0, 1, 4 and 5 stood still. What follows was the earlier guess, now refuted for the outputs
+(for the microphone it was not tried again). Without `_IO('t', 27)` on `/dev/gpio_ctl` (12.288 MHz, as `AppVR` does it) the rates were wrong [M]: the microphone ran at about 44.1 kHz instead of 16, substreams 1, 4 and 5 at about
 44.1 instead of 48, substream 0 at about 22 instead of 44.1. That the missing clock is the cause is inferred.
 
 **The outputs:** with tones on `hw:1,0,0`, `1`, `2`, `4` and `5` together and nothing on `hw:0,1`, a person heard them with the sources `0x60`, `0x30` and `0x40` (the I2S twins of Jukebox, USB and iPod), and not
-with `0x61`. So at least one of these outputs reaches the speakers. Which one is not known.
+with `0x61`. One at a time (2026-12-30): **`hw:1,0,2` reaches the speakers** with each of the three. 0, 1, 4 and 5 were not heard,
+but they had no running clock then, so they are not decided.
 
 ## 3. The video chip can encode, by all signs
 
