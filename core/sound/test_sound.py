@@ -10,10 +10,12 @@ import sys, os, time
 n = len([x for x in os.listdir(%r) if x.startswith('play')])
 if os.path.exists(%r): sys.exit(1)
 o = open(%r + '/play%%d.raw' %% n, 'wb')
+due = time.time()
 while 1:
     d = os.read(0, 4096)
     if not d: break
-    o.write(d); o.flush(); time.sleep(len(d) / 192000. / %g)
+    o.write(d); o.flush(); due = max(due, time.time() - 0.2) + len(d) / 192000. / %g
+    time.sleep(max(0, due - time.time()))
 '''
 # a frame is 1792 bytes for 1536 x 6 floats; it carries its number
 GST = '''#!%s
@@ -127,9 +129,11 @@ def t_quick():
     def d(_):
         now = time.time()
         if not st and now % 1 < .1: b.choose('house'); st['a'] = now
-        if 'a' in st and 'b' not in st and now - st['a'] > .5: b.choose('front'); st['b'] = now
+        if 'a' in st and 'b' not in st and now - st['a'] > .5:
+            b.choose('front'); st['b'] = now
+            m = int(st['a']) * 10**9 + 999000000; os.utime(b.cho, ns=(m, m))
         if 'b' in st and 'seen' not in st and 'choice front' in open(b.d + '/err').read(): st['seen'] = now - st['b']
-    b.run(noise(7), d); check(st.get('seen', 9) < 1.2 and int(st['a']) == int(st['b']), 'two clicks within one second: the second counts at once', (st, b.said))
+    b.run(noise(7), d); check(st.get('seen', 9) < 1.2, 'two clicks within one second: the second counts at once', (st, b.said))
 
 
 def t_broken():
