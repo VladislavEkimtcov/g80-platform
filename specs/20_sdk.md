@@ -110,6 +110,9 @@ the line number. Protocol lines the app sends (`ready`, `title …`, `back-unhan
 `<dir>/proto.txt`, so tests can check them. `g80_now_ms()` returns the virtual clock.
 
 With a script and a socket on fd 3, both work: the socket is read between the steps of the script (SDK of 1.16.0; before, fd 3 was ignored then).
+An app that makes a socket pair **before** `g80_init` (for a helper process) must keep it off number 3 (`fcntl(fd, F_DUPFD, 10)`): started without a
+launcher that number can be free, and the SDK then takes the app's own socket for the launcher's and reads its lines (`fd3: unknown line` in the log).
+It depends on the system whether 3 is free, so a test can pass on one Mac and fail on another (Diagnostics, 2026-12-31).
 
 ## 7. Drawing helpers (g80_draw.c)
 
