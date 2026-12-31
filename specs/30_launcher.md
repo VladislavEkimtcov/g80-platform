@@ -673,7 +673,7 @@ Mix spoken words in **before** it: nothing can be added to the 5.1 stream after 
 
 **The choice** is in two databases that only the Settings app writes and g80-sound only reads (looked at three times a second): the car's switch, `mSoundSurround` in
 `/app/data/app_settings/SettingsScreenSettings.db`, and the entry, table `c` key `choice` in `/home/meego/.local/share/data/QML/OfflineStorage/Databases/<md5 of "g80sound">.sqlite`.
-The switch on always means Car Surround; the entry stays kept, so the car's line on the left goes back and forth between Car Surround and the last of the others. A change among the last three is a crossfade of 21 ms; between stereo and 5.1 the player is started again (the amplifier has to lock again: how long that is
+The switch on always means Car Surround; the entry stays kept, so a push on the picture, and the car's line on the left, go back and forth between Car Surround and the last of the others. A change among the last three is a crossfade of 21 ms; between stereo and 5.1 the player is started again (the amplifier has to lock again: how long that is
 silent only the car can tell).
 
 **When something is missing** the music goes on as plain stereo: no sqlite, no database, an unknown entry; the unit's encoder (`ffenc_ac3` in GStreamer) cannot start, ends, or writes

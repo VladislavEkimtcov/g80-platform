@@ -902,11 +902,10 @@ for S in $SCEN; do
         r=$(gx "python /tmp/sound_e2e.py report"); case "$r" in "stereo five stereo five rc 0"*) ok "g80-sound followed while it played: $r" ;; *) bad "g80-sound: $r" "$(gx "grep g80-sound /log_data/g80sound_e2e/err")" ;; esac
         gone g80-sound && ok "nothing of it is left" || bad "g80-sound still runs"
         key ccp_home; sleep 2; gx 'kill $(pidof AppSettings)'; sleep 1; until_guest 20 "pidof AppSettings"; sleep 8     # a new Settings app reads what was kept
-        key ccp_settings; sleep 4; key ccp_push; sleep 3; key ccp_right; sleep 1; m0=$(gx "grep -ac '01 14 00 02 07' /log_data/log/log.log")
-        key ccp_push; sleep 3; shot E12_again
-        [ "$(kept)" = house ] && [ "$(gx "grep -ac '01 14 00 02 07' /log_data/log/log.log")" = "$m0" ] && ok "opened again: the entry is still house, and opening switched nothing" || bad "opening the screen changed something" "$(kept)"
-        key ccp_push; micom_sent 01 && ok "a push on the car's line: Car Surround" || bad "the car's line did not switch on"; sleep 1; shot E12_line_on
-        key ccp_push; micom_sent 00 && [ "$(kept)" = house ] && ok "once more: back to house" || bad "the car's line did not switch off" "$(kept)"; sleep 1; shot E12_line_off
+        key ccp_settings; sleep 4; key ccp_push; sleep 3; key ccp_right; sleep 1; key ccp_push; sleep 3; shot E12_again
+        [ "$(kept)" = house ] && micom_sent 00 && ok "opened again: the entry is still house, the switch still off" || bad "opening the screen changed something" "$(kept)"
+        key ccp_push; micom_sent 01 && ok "a push: Car Surround" || bad "a push did not switch to the car's"; sleep 1; shot E12_push_car
+        key ccp_push; micom_sent 00 && [ "$(kept)" = house ] && ok "a push: back to house" || bad "a push did not switch back" "$(kept)"; sleep 1; shot E12_push_ours
         gx "rm -rf /log_data/g80sound_e2e"; key ccp_home; sleep 1 ;;
     E6)
         reboot_checks E6 ;;

@@ -5,6 +5,7 @@
 // (table c, key "choice"), and core/sound/g80-sound, the player of the apps that take part, reads it there (spec 30 section 14).
 import QtQuick 1.1
 import com.settings.variables 1.0
+import AppEngineQMLConstants 1.0
 
 DHAVN_AppSettings_FocusedItem {
     id: pane
@@ -44,8 +45,7 @@ DHAVN_AppSettings_FocusedItem {
             t.executeSql("INSERT OR REPLACE INTO c VALUES('choice', ?)", [pane.modes[pane.at].id])
         })
     }
-    function kept() {               // the car's switch comes first: on = Car Surround, whatever was kept
-        if (SettingsStorage.surround) return 0
+    function kept() {
         var at = 1
         db(function(t) {
             t.executeSql("CREATE TABLE IF NOT EXISTS c(k TEXT PRIMARY KEY, v TEXT)")
@@ -54,12 +54,17 @@ DHAVN_AppSettings_FocusedItem {
         })
         return at
     }
-    Component.onCompleted: at = kept()
+    function follow() { at = SettingsStorage.surround ? 0 : last }      // the car's switch comes first: on = Car Surround, whatever was kept
+    Component.onCompleted: { last = kept(); follow() }
 
     function turn(d) {
         at = (at + d + modes.length) % modes.length
         apply.restart()
     }
+    property int last: 1            // the last of the others
+    onAtChanged: if (!modes[at].car) last = at
+    // a push, to compare: Car Surround and the last of the others. Not on the release: that may belong to the push that opened the screen.
+    onJogSelected: if (status == UIListenerEnum.KEY_STATUS_PRESSED) { at = modes[at].car ? last : 0; apply.restart() }
     onJogWheelRight: turn(1)
     onJogWheelLeft: turn(-1)
 
@@ -85,7 +90,7 @@ DHAVN_AppSettings_FocusedItem {
         target: SettingsStorage
         onSurroundChanged: {
             if (pane.opening) { pane.opening = false; SettingsStorage.surround = !SettingsStorage.surround }
-            else if (!apply.running && pane.modes[pane.at].car != SettingsStorage.surround) pane.at = pane.kept()
+            else if (!apply.running && pane.modes[pane.at].car != SettingsStorage.surround) pane.follow()
         }
     }
 
