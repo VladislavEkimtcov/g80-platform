@@ -18,6 +18,8 @@ hcc -o "$OUT/t_timers" "$SDK/tests/t_timers.c" $("$SDK/flags.sh" host-cflags) $(
 
 # shellcheck disable=SC2046
 hcc -o "$OUT/t_bt" "$SDK/tests/t_bt.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs)
+# shellcheck disable=SC2046
+hcc -o "$OUT/t_jukebox" "$SDK/tests/t_jukebox.c" $("$SDK/flags.sh" host-cflags) $("$SDK/flags.sh" host-libs)
 
 SCR="$(mktemp -d "${TMPDIR:-/tmp}/g80sdk.XXXXXX")"
 trap 'rm -rf "$SCR"' EXIT
@@ -27,6 +29,9 @@ export G80_LOG_DIR="$SCR/log"
 echo "== unit (json, keys, log, files, text)"
 mkdir -p "$SCR/unit"
 "$OUT/t_unit" "$SCR/unit"
+echo "== jukebox storage"
+mkdir -p "$SCR/jukebox"
+"$OUT/t_jukebox" "$SCR/jukebox"
 echo "== rng"
 python3 "$SDK/test_rng.py"
 echo "== headless + fd 3"

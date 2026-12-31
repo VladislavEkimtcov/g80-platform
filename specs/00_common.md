@@ -29,13 +29,16 @@ Cards (install / restore / stock / app store): spec 60
 /usr_data/g80/apps/<id>/app.json           one folder per app (manifest, spec 30 §4)
 /usr_data/g80/apps/<id>/bin/ data/         payload (read-only by convention)
 /usr_data/g80/apps/<id>/save/              the only place an app writes
+/usr_data/g80/store/<id>/                  controlled Jukebox persistent storage (spec 70 §1, spec 20 §10)
 /usr_data/g80/log/                         <name>.log + <name>.log.1, 1 MB each (ring of 2), always on
 /usr_data/g80/state/                       small state files (launcher settings, shell counters)
 /usr_data/g80/disabled                     kill switch, permanent (spec 10 §2)
 ```
 
 `/usr_data` is ext4, rw, exec, 27 GB free, owned root; the installer creates `/usr_data/g80` owned
-`meego:meego` (all our processes run as `meego`, uid of UISM's children).
+`meego:meego` (all our processes run as `meego`, uid of UISM's children). **OEM Format Jukebox and Factory
+Reset both wipe `/usr_data/g80`** (including the launcher, logs, state, and `/usr_data/g80/store/`; see
+`docs/70_jukebox_storage.md` §5).
 
 ## Screen and fonts
 

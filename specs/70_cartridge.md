@@ -17,6 +17,15 @@ Code: `apps/launcher/media.c` (+ `host.c`, `manifest.c`), `apps/install/AppUpgra
 * **Apps write to the card, not the DIS.** Writing to the DIS is strongly discouraged, so a runaway byte stream
   can fill the card but never jam the DIS. An app that writes to the DIS anyway does so at its own risk;
   the launcher does not police it (see §7).
+* **Controlled Jukebox storage exception (`/usr_data/g80/store/<app-id>/`).** Apps that explicitly manage
+  user-requested persistent media on the internal SSD (for example, copying albums off the SD card so a
+  smaller card can be used) may store entries under `/usr_data/g80/store/<app-id>/` using the SDK's
+  `g80_jukebox` helpers (`specs/20_sdk.md` §10, `docs/70_jukebox_storage.md`). All writes there must be
+  explicit and user-triggered, keep at least **2 GiB** free on `/usr_data` (above the OEM reserve), stage
+  into `.tmp-*` with `fsync` before atomic `rename`, clean up `.tmp-*`/`.trash-*` orphans on startup, and
+  stay outside `/usr_data/media/` so OEM indexers and Jukebox tile detection never see them. **Caveat:**
+  OEM **Format Jukebox** and **Factory Reset** wipe all of `/usr_data/g80` (including `/usr_data/g80/store/`);
+  data stored there is convenience storage, not a backup.
 * The flagship apps (the games, the reader, CarPlay) were always card-centric and write almost nothing to
   the DIS; this model matches how they already work.
 * Why: bricking the DIS is the risk that matters (the owner once bricked an iPod touch with a buggy resident

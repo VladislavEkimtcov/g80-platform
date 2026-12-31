@@ -9,7 +9,7 @@ REPO="$(cd "$SDK/../.." && pwd)"
 # shellcheck source=../../tools/toolchain.sh
 source "$REPO/tools/toolchain.sh"
 
-SRCS=(g80_log g80_json g80_keys g80_draw g80_side g80_file g80_rng g80app)
+SRCS=(g80_log g80_json g80_keys g80_draw g80_side g80_file g80_jukebox g80_rng g80app)
 what="${1:-all}"
 
 build_target() {

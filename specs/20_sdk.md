@@ -14,6 +14,8 @@ apps/sdk/g80_side.c      the side menu (§7.1); usable without a g80_app, too
 apps/sdk/g80_keys.c      key name table (g80_key_name / g80_key_from_name)
 apps/sdk/g80_json.c      JSON reader
 apps/sdk/g80_log.c       log ring
+apps/sdk/g80_jukebox.h   safe Jukebox persistent storage API (§10)
+apps/sdk/g80_jukebox.c   safe Jukebox persistent storage implementation (§10)
 apps/sdk/build.sh        target: apps/build/sdk/libg80app.a ; host: apps/build/host/sdk/libg80app.a
 apps/sdk/test.sh         host tests (all of §9)
 apps/sdk/demo/demo.c     a small demo app (buttons, list, text, toast, keys) used by the launcher agent's
@@ -41,6 +43,7 @@ components' build scripts can do `$(apps/sdk/flags.sh host-cflags)` etc.
 | `G80_DATA_DIR` | the app's data folder `<medium>/Documents/<id>` (created if missing); `g80_save_path` lives here | `<app dir>/save` (dev runs only) |
 | `G80_FONT_DIR` | HDR.ttf / HDB.ttf | `/usr/share/fonts` |
 | `G80_LOG_DIR` | log ring dir (the launcher sets it to `G80_DATA_DIR`: app logs go to the card) | `/usr_data/g80/log` |
+| `G80_JUKEBOX_ROOT` | base directory for Jukebox persistent storage (§10); per-app store is `<root>/<app-id>` | `/usr_data/g80/store` |
 | fd 3 | launcher socket if `fcntl(3, F_GETFD)` succeeds and it is a socket (`fstat` S_ISSOCK) | none: standalone |
 
 `g80_log_open(NULL, "app-<id>", 1 MB)` is called by `g80_init`. Saves: `g80_write_atomic` (temp + `fsync` +
@@ -159,3 +162,49 @@ swallowed. Mirror to stderr if `G80_LOG_STDERR=1`.
   hello/fg/bg/key/ping/quit, check replies and timing (pong immediate, back-* within 150 ms, exit on EOF).
 * Text: `g80_text_box` fits long German/Russian strings into a box (check returned size, no crash).
 * The target build must link (`build.sh` uses `xlink` for `demo` against X11 cairo freetype m rt).
+
+## 10. Jukebox storage (`g80_jukebox.h`, `g80_jukebox.c`)
+
+Reusable, fail-safe persistent storage under `/usr_data/g80/store/<app-id>/` (spec 70 §1; measured
+platform behavior in `docs/70_jukebox_storage.md`). Standalone header (`#include "g80_jukebox.h"`);
+linked in `libg80app.a` with zero extra external dependencies.
+
+* **Root resolution:** `G80_JUKEBOX_ROOT` env override for host/testing; default `/usr_data/g80/store`.
+  Per-app store is `<root>/<app-id>/`, created with mode `0755` on write (no symlinks allowed for
+  `<app-id>` or entries inside it).
+* **Validation:**
+  * `app_id`: 1–32 bytes, ASCII `[a-z0-9_-]` only (matching spec 30 §4).
+  * Entry `name`: 1–255 bytes, no `/`, no leading `.` (rejects `.`, `..`, `.tmp-*`, `.trash-*`, hidden
+    entries), no control characters (`< 0x20` or `0x7f`).
+* **Space accounting:** `statvfs()` with a default free-space floor of
+  `G80_JUKEBOX_RESERVE_BYTES = 2 GiB` (`2ULL * 1024 * 1024 * 1024`), configurable per call via
+  `g80_jb_copy_opts` (`G80_JB_OPT_EXACT_RESERVE`).
+* **Atomic staged copy (`g80_jukebox_copy_file`, `g80_jukebox_copy_dir`):**
+  1. Upfront space check (`avail_bytes >= need && avail_bytes - need >= reserve`).
+  2. Refuse symlinks (`O_NOFOLLOW`) in source and destination.
+  3. Refuse to overwrite an existing entry unless `G80_JB_OPT_REPLACE` is set.
+  4. Stage into a dot-prefixed `.tmp-<name>-<pid>` entry inside `<root>/<app-id>/` (shortened with a
+     hash suffix if `name` is near 255 bytes).
+  5. Copy in **256 KiB** chunks (`G80_JUKEBOX_CHUNK_BYTES`), calling optional `progress` callback after
+     each chunk; returning non-zero aborts, deletes `.tmp-*`, and returns `G80_JB_ECANCEL`.
+  6. Verify written byte count equals source `st_size`, preserve source `mtime`/`atime` when
+     `G80_JB_OPT_PRESERVE_MTIME` is set (`futimens`/`utimensat`, mitigating `ext4` `st_ctime` churn),
+     `fsync()` every written file and staging directory, atomically `renameat()` into `<name>`, and
+     `fsync()` the parent store directory.
+  7. When replacing an existing directory (`G80_JB_OPT_REPLACE`), move the old directory to
+     `.trash-<name>-<pid>` only after the new copy is completely `fsync()`ed, rename the new copy into
+     place (rolling back the old directory if that rename fails), `fsync()` parent, then safely remove
+     `.trash-*`.
+* **Safe atomic removal (`g80_jukebox_remove`):** rename `<name>` to `.trash-<name>-<pid>`, `fsync()`
+  parent, recursively delete using `openat`/`fstatat(AT_SYMLINK_NOFOLLOW)`/`unlinkat` with `O_NOFOLLOW`
+  (never following symlinks outside the directory, matching `core/launcher/appop.c`), `fsync()` parent.
+* **Startup orphan cleanup (`g80_jukebox_cleanup`):** delete leftover `.tmp-*` and `.trash-*` entries
+  directly inside `<root>/<app-id>/` using the same safe remover; leave all other entries untouched.
+* **Helpers:** `g80_jukebox_strerror`, `g80_jukebox_valid_app_id`, `g80_jukebox_valid_name`,
+  `g80_jukebox_root`, `g80_jukebox_space`, `g80_jukebox_dir_size`, `g80_jukebox_exists`,
+  `g80_jukebox_copy_file`, `g80_jukebox_copy_dir`, `g80_jukebox_remove`, `g80_jukebox_cleanup`,
+  `g80_jukebox_list` (ignores all dot-prefixed entries and symlinks).
+* **Error codes:** `0` (`G80_JB_OK`) on success; negative `G80_JB_*` codes (`EINVAL`, `ENOENT`, `EEXIST`,
+  `ENOSPC`, `ECANCEL`, `ELOOP`, `EIO`, `ENAMETOOLONG`, `EISDIR`, `ERANGE`) on failure.
+* **Caveat:** OEM **Format Jukebox** and **Factory Reset** wipe all of `/usr_data/g80` (spec 00,
+  `docs/70_jukebox_storage.md` §5).

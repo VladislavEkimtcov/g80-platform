@@ -17,14 +17,15 @@ For storing Surround albums on the internal SSD:
   every album's `cover.jpg` and `thumb.jpg` would be indexed into Jukebox Photos and cached as thumbnails.
 * **Do not use `/usr_data/surround/` without an installer change.** `/usr_data` is owned by `root`, and
   `/etc/sudoers` grants `meego` no `mkdir` or `chown` rule.
-* **Recommended path: `/usr_data/g80/surround/<Artist> - <Album>/`.** The Apps installer already creates
-  `/usr_data/g80` owned `meego:meego` (mode `755`). Writing a sibling folder there requires zero changes to
-  the shell, launcher, installer, rootfs, or `sudoers`; stays completely invisible to OEM Tracker,
-  Gracenote, `AppMediaPlayer`, and CarPlay's Jukebox tile logic; and survives card swaps, app updates,
-  launcher **Wipe data** / **Uninstall**, and OEM firmware upgrades.
+* **Recommended path: `/usr_data/g80/store/<app-id>/` (e.g. `/usr_data/g80/store/surround/<Artist> - <Album>/`).**
+  The Apps installer already creates `/usr_data/g80` owned `meego:meego` (mode `755`). Writing under the
+  shared platform store root (`specs/70_cartridge.md` §1, `sdk/c/g80_jukebox.h`, `specs/20_sdk.md` §10)
+  requires zero changes to the shell, launcher, installer, rootfs, or `sudoers`; stays completely invisible
+  to OEM Tracker, Gracenote, `AppMediaPlayer`, and CarPlay's Jukebox tile logic; and survives card swaps,
+  app updates, launcher **Wipe data** / **Uninstall**, and OEM firmware upgrades.
 * **Major caveat for all `/usr_data` paths:** OEM **Format Jukebox** and **Factory Reset** both call
   `FileManagerThread::FormatDisc("/usr_data")`, which deletes **everything** under `/usr_data` except a
-  hardcoded allowlist of OEM directories. Neither `/usr_data/g80` nor any `/usr_data/g80/surround/` folder
+  hardcoded allowlist of OEM directories. Neither `/usr_data/g80` nor any `/usr_data/g80/store/` folder
   is on that allowlist, so both actions wipe them.
 
 ## 2. Partition, mount, permissions, and lifecycle
@@ -205,7 +206,7 @@ or from `AppMediaPlayer` (`CListModel::startJukeBoxFormat()`, `:5412-5427`).
 3. Runs `system("sync")`.
 
 **Consequence:** pressing **Format Jukebox** in OEM Settings deletes `/usr_data/g80` (the launcher, logs,
-state, and any stored Surround albums under `/usr_data/g80/surround/`).
+state, and any stored app data under `/usr_data/g80/store/`).
 
 ### 5.3 Factory Reset (also wipes `/usr_data/g80`!)
 
@@ -224,7 +225,7 @@ Tracker). Same `/usr_data/g80` wipe applies.
   adds `lost+found`, `.photo_thumbnails`, and `thumbnails` back into `avail` (so they do not count as used).
   If the resulting used space is `< 10 MiB`, falls back to `GetAllFileSize("/usr_data")` (returns 32-bit `int`).
 
-Any albums written under `/usr_data/g80/surround/` **automatically show up** as used space in OEM Settings'
+Any files written under `/usr_data/g80/store/` **automatically show up** as used space in OEM Settings'
 Jukebox Info screen because `statfs` counts the whole `/usr_data` partition.
 
 ## 6. Candidate storage paths compared
@@ -233,17 +234,20 @@ Jukebox Info screen because `statfs` counts the whole `/usr_data` partition.
 | :-- | :--: | :--: | :--: | :--: | :--: | :--: |
 | `/usr_data/media/Music/` | Likely [S] | Yes | **Yes** | No (`.ac3`/`.dts` ignored) | Yes | Yes |
 | `/usr_data/surround/` | **No** (`/usr_data` is `root`) | No | No | No | Yes | Yes |
-| **`/usr_data/g80/surround/`** | **Yes** (`meego:meego 755`) | **No** | **No** | **No** | **Yes** | Yes |
+| **`/usr_data/g80/store/<app-id>/`** | **Yes** (`meego:meego 755`) | **No** | **No** | **No** | **Yes** | Yes |
 | `/usr_data/g80/apps/surround/` | Yes | No | No | No | Yes (deprecated legacy path, Spec 70 §7) | Yes |
 
 ## 7. Design notes for "Store to Jukebox" in `g80-app-surround`
+
+The platform provides a reusable C SDK implementation of these protocols in `sdk/c/g80_jukebox.h` /
+`sdk/c/g80_jukebox.c` (see `specs/20_sdk.md` §10).
 
 ### 7.1 Layout and storage budget
 
 Mirror the existing card structure verbatim:
 
 ```
-/usr_data/g80/surround/<Artist> - <Album>/
+/usr_data/g80/store/surround/<Artist> - <Album>/
   NN Title.ac3 | .dts
   album.json
   cover.jpg
@@ -266,48 +270,46 @@ Unlike OEM `CopyFile_Impl` (which calls `rename()` before `flush()`/`close()` an
 1. **Pre-flight space check:** sum the album folder size and verify `statvfs("/usr_data")` free bytes
    (`f_bavail * f_frsize`) minus album size leaves at least **2 GiB** free (above the ~1.62 GiB OEM reserve and
    leaving room for `/usr_data/g80/log/` and launcher state).
-2. **Stage in a hidden directory:** copy into `/usr_data/g80/surround/.tmp-<sanitized-name>/`. `sr_lib.c`
-   ignores entries starting with `.`, so a power cut or card pull never exposes a partial album. Delete any
-   leftover `.tmp-*` and `.trash-*` directories on startup/idle.
+2. **Stage in a hidden directory:** copy into `/usr_data/g80/store/surround/.tmp-<sanitized-name>-<pid>/`.
+   `sr_lib.c` ignores entries starting with `.`, so a power cut or card pull never exposes a partial album.
+   Delete any leftover `.tmp-*` and `.trash-*` directories on startup/idle (`g80_jukebox_cleanup`).
 3. **Chunked background copy:** copy files in 256 KB chunks inside `surroundd.py` (or a child worker) so the
    UI stays responsive; optionally pause/throttle (e.g. small sleep per chunk) while audio is playing, and
    run unthrottled while paused/stopped.
 4. **Durability order:** verify byte count == source `st_size`, call `os.fsync(dst_fd)`, close, then after
    all files in the album succeed, `fsync` the staging directory, atomically `os.rename()` the staging
-   directory to `<Artist> - <Album>`, and `fsync` `/usr_data/g80/surround/`.
+   directory to `<Artist> - <Album>`, and `fsync` `/usr_data/g80/store/surround/`.
 5. **Card pull / cancel:** stop cleanly, unlink the `.tmp-*` folder if still mounted, and never leave a
    half-written album. Note that if the user cancels a copy or pulls the card mid-copy, playback of other
    already-stored Jukebox albums is unaffected on the next card.
 
 ### 7.3 Safe removal protocol
 
-Mirror `core/launcher/appop.c`:
+Mirror `core/launcher/appop.c` (implemented by `g80_jukebox_remove`):
 
 1. Stop playback if the currently playing track is inside the album being removed.
-2. Atomically `os.rename()` `<Artist> - <Album>` to `.trash-<name>` inside `/usr_data/g80/surround/`.
-3. Recursively unlink `.trash-<name>` (no symlink following) and `fsync` the parent directory.
+2. Atomically `os.rename()` `<Artist> - <Album>` to `.trash-<name>-<pid>` inside `/usr_data/g80/store/surround/`.
+3. Recursively unlink `.trash-<name>-<pid>` (no symlink following) and `fsync` the parent directory.
 4. Also clear any leftover `.trash-*` on next service start so a power cut during deletion recovers cleanly.
 
 ### 7.4 Integration points in `g80-app-surround`
 
-* **Root list (`surround.c`):** add `/usr_data/g80/surround` to the `roots[]` array passed to `sr_lib_load()`
+* **Root list (`surround.c`):** add `/usr_data/g80/store/surround` to the `roots[]` array passed to `sr_lib_load()`
   alongside `/navi/Surround` and `/rw_data/media/*/Surround`.
 * **Deduplication & provenance:** track whether each album comes from the card, Jukebox, or both (so an
   album present in both places appears once, preferring the Jukebox copy or showing a badge such as
   `On Jukebox`, and the side menu flips between **Store to Jukebox** and **Remove from Jukebox**).
 * **"New" sort order (`sr_lib.c:added()`):** on `ext4` (kernel 2.6.37), `st_ctime` updates on `chmod`,
   `rename`, and file metadata edits rather than staying pinned to creation time like on FAT. Preserve the
-  source album's `added` timestamp (e.g., via `utime` / `st_mtime` or an optional field in `album.json`)
-  when copying to Jukebox so copying an old album does not falsely push it to the top of **New** — or
-  intentionally use copy time if the desired semantics is "recently added to this car".
-* **Card-pull behavior:** while playing a file under `/usr_data/g80/surround/`, audio reads no longer touch
+  source album's `added` timestamp (e.g., via `G80_JB_OPT_PRESERVE_MTIME` / `futimens` / `utimensat` or an
+  optional field in `album.json`) when copying to Jukebox so copying an old album does not falsely push it
+  to the top of **New** — or intentionally use copy time if the desired semantics is "recently added to this car".
+* **Card-pull behavior:** while playing a file under `/usr_data/g80/store/surround/`, audio reads no longer touch
   the SD card, though the launcher still stops the app and its service when the card hosting
   `g80apps/surround` is removed (Spec 30 §5 / §10). Swapping to a smaller card that still carries
   `g80apps/surround` retains the full Jukebox collection.
-* **Spec 70 §1 note:** `specs/70_cartridge.md` §1 currently states "apps write to the card, not the DIS" to
-  prevent runaway logs or caches from filling `/usr_data`. An explicit, user-triggered, free-space-capped
-  album copy to `/usr_data/g80/surround/` is a deliberate exception; note it in `specs/70_cartridge.md` if
-  the feature is adopted.
+* **Spec 70 §1 note:** `specs/70_cartridge.md` §1 documents this controlled exception for explicit,
+  user-triggered, free-space-capped app storage under `/usr_data/g80/store/<app-id>/`.
 * **Emulator testing:** `g80emu` already mounts `/dev/sda10` at `/usr_data` (`ext4`, 29 GB image in
   `emulator/lib/mkdisk.py:42`), so copy, space-guard, power-cut recovery, removal, and Format Jukebox
   interaction can all be tested end-to-end in the emulator before touching a car.
