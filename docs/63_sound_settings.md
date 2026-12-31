@@ -62,3 +62,16 @@ stereo explained as copies of the channels. Gains are against the same channel p
 * A 5.1 AC-3 stream gives a program each channel by itself (§4, measured with Surround Sound off; whether the switch does anything to AC-3 was not measured).
 
 Which product does this is not known: the head unit's software has a setting named Quantum Logic, but this car's menu shows only "Surround Sound".
+
+## 6. A screen of our own inside the car's Sound menu (prototype)
+
+The Settings app (`AppSettings`) reads its screens from plain QML files in `/app/share/AppSettings/qml/` (QtQuick 1.1) [code]. The right side of Sound > Premium Sound > Surround Sound is one
+small file, `DHAVN_AppSettings_Sound_Surround.qml`, which in the factory's version only shows a text. `core/settings/SurroundPane.qml` takes its place: one way of playing stereo at a time, with
+a picture of which speaker plays (the unit's own cabin picture from the Balance screen, used in place).
+
+* **Seen in the emulator with the factory's Settings app** (the file bind-mounted over the factory's, nothing written to the system): the wheel and a tap change the entry, jog left and BACK
+  leave as before, the factory's on/off line and the picture follow each other, and the MICOM gets `0x0114 07 01` / `07 00` only when the switch really changes.
+* **Working entries:** Car Surround (switch on), All Speakers (switch off). **Only pictures so far:** Front Stage, Light Room, Studio 5.1. They need a program that makes the sound (the upmixer),
+  and can only ever reach sound that our software plays, not radio or Bluetooth (docs/64).
+* **Not done:** remembering the entry, telling the sound program about it, the Arabic copy (`qml_arab`), and the installer: it can replace a system file with backup and hash check, but has never
+  done so for this one. Not in any build and not on any card; not tried in the car. A broken file here would take away this part of the Sound menu, so the way back must be tested first.
