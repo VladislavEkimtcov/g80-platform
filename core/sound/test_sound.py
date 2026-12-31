@@ -98,14 +98,38 @@ def t_five():
 
 def t_live():
     b = Bench('all', speed=1.0); done = []
-    def d(t):
+    t0 = time.time()
+    def d(_):                                              # by the clock: the pipes take sound faster than it plays
+        t = time.time() - t0
         if t > 1 and not done: done.append(1); b.choose('house')
         if t > 2.5 and len(done) == 1: done.append(1); b.choose('front')
         if t > 4 and len(done) == 2: done.append(1); b.set(b.car, 'settings_screen_app', 'key', 'value', 'mSoundSurround', b'\x01')
-    rc = b.run(noise(5.5), d); q = b.plays()
+    rc = b.run(noise(9), d); q = b.plays()
     check(rc == 0 and len(q) == 3, 'stereo, 5.1, 5.1, stereo: three players, not four', (rc, len(q), b.said))
     if len(q) == 3: check(not bursts(q[0]) and bursts(q[1]) and not bursts(q[2]) and len(q[0]) % 4 == 0, 'no half burst at a change', [len(z) for z in q])
-    check('choice front' in b.said and 'choice car' in b.said, 'it says so')
+    check('choice front' in b.said and 'choice car' in b.said, 'it says so', b.said)
+
+
+def t_locked():
+    """The Settings app is writing at the moment we look: asked again at once, not at the next change."""
+    b = Bench('front', speed=1.0); st = {}
+    def d(t):
+        if t > 1 and 'c' not in st:
+            b.choose('dry'); st['c'] = sqlite3.connect(b.cho, isolation_level=None); st['c'].execute('BEGIN EXCLUSIVE'); st['t'] = time.time()
+        if 'c' in st and st['c'] and time.time() - st['t'] > 1.2: st['c'].execute('COMMIT'); st['c'].close(); st['c'] = None; st['t'] = time.time()
+        if st.get('c', 1) is None and 'seen' not in st and 'choice dry' in open(b.d + '/err').read(): st['seen'] = time.time() - st['t']
+    b.run(noise(6), d); check(st.get('seen', 9) < 1.0, 'a locked database: read as soon as it is free', (st, b.said))
+
+
+def t_quick():
+    """Two changes within the same second of the file's clock"""
+    b = Bench('all', speed=1.0); st = {}
+    def d(_):
+        now = time.time()
+        if not st and now % 1 < .1: b.choose('house'); st['a'] = now
+        if 'a' in st and 'b' not in st and now - st['a'] > .5: b.choose('front'); st['b'] = now
+        if 'b' in st and 'seen' not in st and 'choice front' in open(b.d + '/err').read(): st['seen'] = now - st['b']
+    b.run(noise(7), d); check(st.get('seen', 9) < 1.2 and int(st['a']) == int(st['b']), 'two clicks within one second: the second counts at once', (st, b.said))
 
 
 def t_broken():
@@ -149,7 +173,7 @@ def t_channels():
 if __name__ == '__main__':
     if len(sys.argv) > 1: globals()['t_' + sys.argv[1]]()
     else:
-        T = ['stereo', 'five', 'live', 'broken', 'hang', 'busy', 'quit', 'channels']
+        T = ['stereo', 'five', 'live', 'locked', 'quick', 'broken', 'hang', 'busy', 'quit', 'channels']
         with ThreadPoolExecutor(4) as ex:
             for n, r in zip(T, ex.map(lambda n: subprocess.run([sys.executable, __file__, n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100), T)):
                 print(n + ':\n' + r.stdout.decode(), end='')

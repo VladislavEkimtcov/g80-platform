@@ -82,19 +82,25 @@ static int ask(const char *path, const char *q, char *out, int n)
     return rc;
 }
 
-static void look(void)
+static int look(void)                                     /* 0: somebody is writing, ask again */
 {
     char v[16];
     int n = ask(db_car, "SELECT value FROM settings_screen_app WHERE key='mSoundSurround'", v, sizeof v), c = ALL;
-    if (n < 0) return;
+    if (n < 0) return 0;
     if (n > 0 && v[0] != 0 && v[0] != '0') c = CAR;
     else {
-        if ((n = ask(db_choice, "SELECT v FROM c WHERE k='choice'", v, sizeof v)) < 0) return;
+        if ((n = ask(db_choice, "SELECT v FROM c WHERE k='choice'", v, sizeof v)) < 0) return 0;
         for (int i = FRONT; i < CHOICES; i++) if ((int)strlen(C[i].id) == n && !memcmp(C[i].id, v, (size_t)n)) c = i;
     }
     if (c != choice) { choice = c; say("choice %s", C[c].id); }
+    return 1;
 }
 
+#ifdef __APPLE__
+#define NSEC(s) (s).st_mtimespec.tv_nsec
+#else
+#define NSEC(s) (s).st_mtim.tv_nsec                        /* two turns of the wheel fit into one second */
+#endif
 static void *looker(void *arg)
 {
     struct stat o[2], s[2];
@@ -105,10 +111,9 @@ static void *looker(void *arg)
         if (stat(db_car, &s[0])) s[0].st_ino = 0;
         if (stat(db_choice, &s[1])) s[1].st_ino = 0;
         int same = n % 10 != 0;                            /* every 3 s in any case: the clock of the unit jumps */
-        for (int i = 0; i < 2; i++) same &= s[i].st_mtime == o[i].st_mtime && s[i].st_ino == o[i].st_ino && s[i].st_size == o[i].st_size;
+        for (int i = 0; i < 2; i++) same &= s[i].st_mtime == o[i].st_mtime && NSEC(s[i]) == NSEC(o[i]) && s[i].st_ino == o[i].st_ino && s[i].st_size == o[i].st_size;
         if (same) continue;
-        memcpy(o, s, sizeof o);
-        look();
+        if (look()) memcpy(o, s, sizeof o);
     }
     return NULL;
 }
