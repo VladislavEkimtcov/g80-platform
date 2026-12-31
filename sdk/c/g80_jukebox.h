@@ -55,11 +55,17 @@ typedef struct g80_jb_space {
 typedef int (*g80_jb_progress_fn)(uint64_t bytes_done, uint64_t bytes_total,
                                   const char *current_rel, void *ud);
 
+/* copy_dir: called once, when every file is in the staging folder and before it gets its name: the app may add files of its
+ * own there (stage_dfd: openat) or set the folder's times. They appear with the copy, or not at all. Must fsync what it
+ * writes. Not G80_JB_OK: the copy is given up, and copy_dir returns that. */
+typedef int (*g80_jb_prepare_fn)(int stage_dfd, void *ud);
+
 typedef struct g80_jb_copy_opts {
     unsigned           flags;           /* bitmask of G80_JB_OPT_* */
     uint64_t           reserve_bytes;   /* 0 => G80_JUKEBOX_RESERVE_BYTES unless G80_JB_OPT_EXACT_RESERVE */
     g80_jb_progress_fn progress;        /* optional */
-    void              *ud;              /* passed to progress */
+    void              *ud;              /* passed to progress and prepare */
+    g80_jb_prepare_fn  prepare;         /* optional; copy_dir only */
 } g80_jb_copy_opts;
 
 /* Listing callback for g80_jukebox_list.
@@ -101,8 +107,9 @@ int g80_jukebox_copy_file(const char *app_id, const char *src_path, const char *
 
 /* Atomically copy a directory tree into <store>/<name> via .tmp-<name>-<pid>.
  * Same safety guarantees as g80_jukebox_copy_file. When replacing an existing directory, the old
- * directory stays intact until the entire new directory is written and fsynced; only then is the
- * old directory moved to .trash-<name>-<pid>, swapped out, and safely removed.
+ * directory stays intact until the entire new directory is written and fsynced; only then is it moved
+ * to .old-<pid>/<name>, the new one renamed into place, and the old one removed. Cut between the two
+ * renames, the next g80_jukebox_cleanup() puts the old one back.
  * Returns G80_JB_OK or negative G80_JB_*. */
 int g80_jukebox_copy_dir(const char *app_id, const char *src_dir, const char *name,
                          const g80_jb_copy_opts *opts);
@@ -112,7 +119,9 @@ int g80_jukebox_copy_dir(const char *app_id, const char *src_dir, const char *na
  * If <name> itself is a symlink, unlinks only the symlink. Returns G80_JB_OK or negative G80_JB_*. */
 int g80_jukebox_remove(const char *app_id, const char *name);
 
-/* Remove leftover .tmp-* and .trash-* entries directly inside <store> using the safe remover.
+/* Remove leftover .tmp-*, .trash-* and .old-* entries directly inside <store> using the safe remover. An
+ * entry in .old-* whose name is free is put back first (see g80_jukebox_copy_dir). While a copy or a removal
+ * of any process is under way (flock on the store) nothing is touched, and 0 is returned.
  * Normal entries and other dot-prefixed entries are untouched. Missing store returns 0.
  * Returns number of removed orphan entries (>= 0) or negative G80_JB_*. */
 int g80_jukebox_cleanup(const char *app_id);

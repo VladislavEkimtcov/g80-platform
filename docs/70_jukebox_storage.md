@@ -237,7 +237,9 @@ Jukebox Info screen because `statfs` counts the whole `/usr_data` partition.
 | **`/usr_data/g80/store/<app-id>/`** | **Yes** (`meego:meego 755`) | **No** | **No** | **No** | **Yes** | Yes |
 | `/usr_data/g80/apps/surround/` | Yes | No | No | No | Yes (deprecated legacy path, Spec 70 §7) | Yes |
 
-## 7. Design notes for "Store to Jukebox" in `g80-app-surround`
+## 7. "Store in Jukebox" in `g80-app-surround`
+
+Built in Surround 0.12.0 (emulator-tested; not yet in a car). 7.1 to 7.3 are the protocol, 7.4 what the app does.
 
 The platform provides a reusable C SDK implementation of these protocols in `sdk/c/g80_jukebox.h` /
 `sdk/c/g80_jukebox.c` (see `specs/20_sdk.md` §10).
@@ -272,10 +274,10 @@ Unlike OEM `CopyFile_Impl` (which calls `rename()` before `flush()`/`close()` an
    leaving room for `/usr_data/g80/log/` and launcher state).
 2. **Stage in a hidden directory:** copy into `/usr_data/g80/store/surround/.tmp-<sanitized-name>-<pid>/`.
    `sr_lib.c` ignores entries starting with `.`, so a power cut or card pull never exposes a partial album.
-   Delete any leftover `.tmp-*` and `.trash-*` directories on startup/idle (`g80_jukebox_cleanup`).
-3. **Chunked background copy:** copy files in 256 KB chunks inside `surroundd.py` (or a child worker) so the
-   UI stays responsive; optionally pause/throttle (e.g. small sleep per chunk) while audio is playing, and
-   run unthrottled while paused/stopped.
+   `g80_jukebox_cleanup` deletes what is left of `.tmp-*`, `.trash-*` and `.old-*`, but not while another process
+   of the app copies (a lock on the store folder), and first puts back an album whose replacement was cut short.
+3. **Chunked background copy:** 256 KB chunks in a process of its own, at the lowest CPU and disk priority, 100 ms
+   apart while music plays and 4 ms otherwise. In the emulator an album of 133 MB took 55 s and 5 s.
 4. **Durability order:** verify byte count == source `st_size`, call `os.fsync(dst_fd)`, close, then after
    all files in the album succeed, `fsync` the staging directory, atomically `os.rename()` the staging
    directory to `<Artist> - <Album>`, and `fsync` `/usr_data/g80/store/surround/`.
@@ -294,16 +296,20 @@ Mirror `core/launcher/appop.c` (implemented by `g80_jukebox_remove`):
 
 ### 7.4 Integration points in `g80-app-surround`
 
-* **Root list (`surround.c`):** add `/usr_data/g80/store/surround` to the `roots[]` array passed to `sr_lib_load()`
-  alongside `/navi/Surround` and `/rw_data/media/*/Surround`.
-* **Deduplication & provenance:** track whether each album comes from the card, Jukebox, or both (so an
-  album present in both places appears once, preferring the Jukebox copy or showing a badge such as
-  `On Jukebox`, and the side menu flips between **Store to Jukebox** and **Remove from Jukebox**).
-* **"New" sort order (`sr_lib.c:added()`):** on `ext4` (kernel 2.6.37), `st_ctime` updates on `chmod`,
-  `rename`, and file metadata edits rather than staying pinned to creation time like on FAT. Preserve the
-  source album's `added` timestamp (e.g., via `G80_JB_OPT_PRESERVE_MTIME` / `futimens` / `utimensat` or an
-  optional field in `album.json`) when copying to Jukebox so copying an old album does not falsely push it
-  to the top of **New** — or intentionally use copy time if the desired semantics is "recently added to this car".
+* **Who copies:** the small C program `bin/surround-store` (it uses the SDK), one job at a time, started by the
+  service (`sr_store.py`), so a copy goes on when the screen is closed. The end of its stdin means cancel, so it
+  also stops, and cleans up, when the service dies or the card is pulled.
+* **One album, two places:** an album on the card and in the Jukebox is shown once, and the **card's copy** is
+  used: it is the one with the newest tags. The list, the album page and the side menu say what is in the
+  Jukebox. A song missing at the place it was listed is looked for in the other places by folder and file name,
+  so a queue survives a change of cards.
+* **Removing** an album that is not on the card in the slot asks twice.
+* **"New" sort order:** `st_ctime` on ext4 changes with every rename, so the stored folder's **mtime** is set to the
+  time the album was put on the card. An old album does not come to the top of New by being stored.
+* **Tags:** the card's `Surround/tags.json` stays with the card, so the album's part of it is written into the
+  stored folder as `tags.json`, in the staging folder (`prepare` in the SDK).
+* **File names** on the card are cp949 bytes, not always UTF-8. The stored folder has the clean UTF-8 name, the files
+  keep the bytes `readdir` gives, and a file the mount cannot open by its name is opened by its short name.
 * **Card-pull behavior:** while playing a file under `/usr_data/g80/store/surround/`, audio reads no longer touch
   the SD card, though the launcher still stops the app and its service when the card hosting
   `g80apps/surround` is removed (Spec 30 §5 / §10). Swapping to a smaller card that still carries

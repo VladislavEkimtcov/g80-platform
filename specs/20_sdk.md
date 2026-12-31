@@ -192,14 +192,22 @@ linked in `libg80app.a` with zero extra external dependencies.
      `fsync()` every written file and staging directory, atomically `renameat()` into `<name>`, and
      `fsync()` the parent store directory.
   7. When replacing an existing directory (`G80_JB_OPT_REPLACE`), move the old directory to
-     `.trash-<name>-<pid>` only after the new copy is completely `fsync()`ed, rename the new copy into
+     `.old-<pid>/<name>` only after the new copy is completely `fsync()`ed, rename the new copy into
      place (rolling back the old directory if that rename fails), `fsync()` parent, then safely remove
-     `.trash-*`.
+     `.old-*`. A power cut between the two renames loses nothing: the next cleanup puts the old one back.
+  8. `prepare` (optional, `copy_dir` only) is called with the staging folder before the last `fsync()` and
+     the rename: files the app adds there, or times it sets, appear with the copy or not at all.
+  9. On the unit's FAT cards a name with characters outside the mount's code page reads with `?` and does not
+     open: such a file is opened by its short name (as `g80_find_file` does) and keeps the name `readdir` gave.
 * **Safe atomic removal (`g80_jukebox_remove`):** rename `<name>` to `.trash-<name>-<pid>`, `fsync()`
   parent, recursively delete using `openat`/`fstatat(AT_SYMLINK_NOFOLLOW)`/`unlinkat` with `O_NOFOLLOW`
   (never following symlinks outside the directory, matching `core/launcher/appop.c`), `fsync()` parent.
-* **Startup orphan cleanup (`g80_jukebox_cleanup`):** delete leftover `.tmp-*` and `.trash-*` entries
-  directly inside `<root>/<app-id>/` using the same safe remover; leave all other entries untouched.
+* **Startup orphan cleanup (`g80_jukebox_cleanup`):** put back what a cut replace left in `.old-*` if its name
+  is free, then delete leftover `.tmp-*`, `.trash-*` and `.old-*` entries directly inside `<root>/<app-id>/`
+  using the same safe remover; leave all other entries untouched.
+* **Several processes of one app:** a copy or removal holds a shared `flock()` on the store folder (it ends with
+  the process, also by a crash). Cleanup needs the exclusive one; if it cannot have it, it does nothing and
+  returns 0. So a screen that starts while the service copies does not delete the copy.
 * **Helpers:** `g80_jukebox_strerror`, `g80_jukebox_valid_app_id`, `g80_jukebox_valid_name`,
   `g80_jukebox_root`, `g80_jukebox_space`, `g80_jukebox_dir_size`, `g80_jukebox_exists`,
   `g80_jukebox_copy_file`, `g80_jukebox_copy_dir`, `g80_jukebox_remove`, `g80_jukebox_cleanup`,

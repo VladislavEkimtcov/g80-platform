@@ -3,10 +3,13 @@
  * All writes stage into .tmp-<name>-<pid> inside <root>/<app_id>/, copy in 256 KiB chunks with
  * optional progress/throttle/cancel callback, verify written size, optionally preserve mtime via
  * futimens/utimensat, fsync every file and directory, and atomically rename into place.
+ * While at work on the store a process holds a shared flock on it; cleanup needs the exclusive one.
  * Removals rename to .trash-<name>-<pid> and recursively unlink using openat/fstatat/unlinkat
  * with O_NOFOLLOW / AT_SYMLINK_NOFOLLOW (never following symlinks, matching core/launcher/appop.c).
  */
+#define _FILE_OFFSET_BITS 64            /* i686: files over 2 GiB */
 #include "g80_jukebox.h"
+#include "g80app.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -15,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -26,6 +30,7 @@
 #define JB_PATH_MAX    2048
 #define JB_TMP_PREFIX  ".tmp-"
 #define JB_TRASH_PREFIX ".trash-"
+#define JB_OLD_PREFIX  ".old-"
 #define JB_CLEAN_BATCH 64
 
 typedef struct jb_copy_ctx {
@@ -239,6 +244,12 @@ static int open_store_dir(const char *app_id, int *out_dfd)
     return G80_JB_OK;
 }
 
+/* Until store_dfd is closed, also by a crash, cleanup leaves the store alone. Waits for a cleanup to end. */
+static void at_work(int store_dfd)
+{
+    while (flock(store_dfd, LOCK_SH) != 0 && errno == EINTR) { }
+}
+
 /* ---------------------------------------------------------------- timestamps */
 
 static void stat_times_to_timespec(const struct stat *st, struct timespec ts[2])
@@ -347,48 +358,28 @@ static int rm_at(int dfd, const char *name, int depth)
 
 /* ---------------------------------------------------------------- dir size / scan */
 
-static int scan_tree_fd(int dfd, int depth, uint64_t *out_bytes)
+/* fstatat for a name that readdir gave. On the unit's FAT cards a name with characters its code page does not have reads
+ * with '?' and does not open: then the short name does (g80_find_file). opens: the name to open it by. */
+static int stat_entry(int dfd, const char *name, struct stat *st, char *opens, size_t len)
 {
-    if (depth > G80_JUKEBOX_MAX_DEPTH) return G80_JB_ERANGE;
-    int dupfd = dup(dfd);
-    if (dupfd < 0) return errno_to_jb(errno);
-    lseek(dupfd, 0, SEEK_SET);
-    DIR *d = fdopendir(dupfd);
-    if (!d) { int e = errno; close(dupfd); return errno_to_jb(e); }
-    rewinddir(d);
-
-    int rc = G80_JB_OK;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        struct stat st;
-        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        if (fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-            rc = errno_to_jb(errno);
-            break;
-        }
-        if (S_ISLNK(st.st_mode)) {
-            rc = G80_JB_ELOOP;
-            break;
-        } else if (S_ISDIR(st.st_mode)) {
-            int sfd = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            if (sfd < 0) { rc = errno_to_jb(errno); break; }
-            rc = scan_tree_fd(sfd, depth + 1, out_bytes);
-            close(sfd);
-            if (rc != G80_JB_OK) break;
-        } else if (S_ISREG(st.st_mode)) {
-            uint64_t sz = (uint64_t)st.st_size;
-            if (UINT64_MAX - *out_bytes < sz) { rc = G80_JB_ERANGE; break; }
-            *out_bytes += sz;
-        } else {
-            rc = G80_JB_EINVAL;
-            break;
-        }
+    if ((size_t)snprintf(opens, len, "%s", name) >= len) return G80_JB_ENAMETOOLONG;
+    if (fstatat(dfd, name, st, AT_SYMLINK_NOFOLLOW) == 0) return G80_JB_OK;
+    int rc = errno_to_jb(errno);
+#ifdef __linux__
+    if (rc == G80_JB_ENOENT) {
+        char dir[40];
+        snprintf(dir, sizeof dir, "/proc/self/fd/%d", dfd);
+        char *p = g80_find_file(dir, name);
+        const char *base = p ? strrchr(p, '/') : NULL;
+        if (base && (size_t)snprintf(opens, len, "%s", base + 1) < len && fstatat(dfd, opens, st, AT_SYMLINK_NOFOLLOW) == 0) rc = G80_JB_OK;
+        free(p);
     }
-    closedir(d);
+#endif
     return rc;
 }
 
-static int dir_size_at(int dfd, int depth, uint64_t *out_bytes)
+/* strict: what cannot be copied (symlinks, devices) is an error; else it is passed over */
+static int scan_tree_fd(int dfd, int depth, int strict, uint64_t *out_bytes)
 {
     if (depth > G80_JUKEBOX_MAX_DEPTH) return G80_JB_ERANGE;
     int dupfd = dup(dfd);
@@ -403,22 +394,25 @@ static int dir_size_at(int dfd, int depth, uint64_t *out_bytes)
     while ((de = readdir(d)) != NULL) {
         struct stat st;
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        if (fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-            rc = errno_to_jb(errno);
-            break;
-        }
+        char opens[G80_JUKEBOX_NAME_MAX + 1];
+        if ((rc = stat_entry(dirfd(d), de->d_name, &st, opens, sizeof opens)) != G80_JB_OK) break;
         if (S_ISLNK(st.st_mode)) {
-            continue;  /* never follow symlinks when accounting size */
+            if (!strict) continue;
+            rc = G80_JB_ELOOP;
+            break;
         } else if (S_ISDIR(st.st_mode)) {
-            int sfd = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int sfd = openat(dirfd(d), opens, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (sfd < 0) { rc = errno_to_jb(errno); break; }
-            rc = dir_size_at(sfd, depth + 1, out_bytes);
+            rc = scan_tree_fd(sfd, depth + 1, strict, out_bytes);
             close(sfd);
             if (rc != G80_JB_OK) break;
         } else if (S_ISREG(st.st_mode)) {
             uint64_t sz = (uint64_t)st.st_size;
             if (UINT64_MAX - *out_bytes < sz) { rc = G80_JB_ERANGE; break; }
             *out_bytes += sz;
+        } else if (strict) {
+            rc = G80_JB_EINVAL;
+            break;
         }
     }
     closedir(d);
@@ -439,7 +433,7 @@ int g80_jukebox_dir_size(const char *path, uint64_t *out_bytes)
     if (!S_ISDIR(st.st_mode)) return G80_JB_EINVAL;
     int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dfd < 0) return errno_to_jb(errno);
-    int rc = dir_size_at(dfd, 0, out_bytes);
+    int rc = scan_tree_fd(dfd, 0, 0, out_bytes);
     close(dfd);
     return rc;
 }
@@ -542,10 +536,8 @@ static int copy_dir_at(int src_dfd, int dst_dfd, const char *rel_prefix,
             if (n < 0 || (size_t)n >= sizeof rel) { rc = G80_JB_ENAMETOOLONG; break; }
         }
 
-        if (fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-            rc = errno_to_jb(errno);
-            break;
-        }
+        char opens[G80_JUKEBOX_NAME_MAX + 1];
+        if ((rc = stat_entry(dirfd(d), de->d_name, &st, opens, sizeof opens)) != G80_JB_OK) break;
         if (S_ISLNK(st.st_mode)) {
             rc = G80_JB_ELOOP;
             break;
@@ -554,7 +546,7 @@ static int copy_dir_at(int src_dfd, int dst_dfd, const char *rel_prefix,
                 rc = errno_to_jb(errno);
                 break;
             }
-            int sub_src = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int sub_src = openat(dirfd(d), opens, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (sub_src < 0) { rc = errno_to_jb(errno); break; }
             int sub_dst = openat(dst_dfd, de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (sub_dst < 0) { rc = errno_to_jb(errno); close(sub_src); break; }
@@ -570,7 +562,7 @@ static int copy_dir_at(int src_dfd, int dst_dfd, const char *rel_prefix,
             close(sub_src);
             if (rc != G80_JB_OK) break;
         } else if (S_ISREG(st.st_mode)) {
-            int f_src = openat(dirfd(d), de->d_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            int f_src = openat(dirfd(d), opens, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
             if (f_src < 0) { rc = errno_to_jb(errno); break; }
             struct stat open_st;
             if (fstat(f_src, &open_st) != 0 || !S_ISREG(open_st.st_mode)) {
@@ -616,6 +608,7 @@ int g80_jukebox_copy_file(const char *app_id, const char *src_path, const char *
 
     rc = ensure_store_dir(app_id, store, sizeof store, &store_dfd);
     if (rc != G80_JB_OK) goto out;
+    at_work(store_dfd);
 
     if (fstatat(store_dfd, name, &dst_st, AT_SYMLINK_NOFOLLOW) == 0) {
         if (S_ISLNK(dst_st.st_mode)) { rc = G80_JB_ELOOP; goto out; }
@@ -666,9 +659,9 @@ out:
 int g80_jukebox_copy_dir(const char *app_id, const char *src_dir, const char *name,
                          const g80_jb_copy_opts *opts)
 {
-    char store[JB_PATH_MAX], tmp_name[G80_JUKEBOX_NAME_MAX + 32], trash_name[G80_JUKEBOX_NAME_MAX + 32];
+    char store[JB_PATH_MAX], tmp_name[G80_JUKEBOX_NAME_MAX + 32], old_name[G80_JUKEBOX_NAME_MAX + 32];
     struct stat src_st, dst_st;
-    int store_dfd = -1, src_dfd = -1, stage_dfd = -1;
+    int store_dfd = -1, src_dfd = -1, stage_dfd = -1, old_dfd = -1;
     int rc, replace = opts && (opts->flags & G80_JB_OPT_REPLACE);
     int preserve = opts && (opts->flags & G80_JB_OPT_PRESERVE_MTIME);
     int dst_exists = 0, tmp_created = 0;
@@ -685,11 +678,12 @@ int g80_jukebox_copy_dir(const char *app_id, const char *src_dir, const char *na
     src_dfd = open(src_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (src_dfd < 0) return errno_to_jb(errno);
 
-    rc = scan_tree_fd(src_dfd, 0, &total_bytes);
+    rc = scan_tree_fd(src_dfd, 0, 1, &total_bytes);
     if (rc != G80_JB_OK) goto out;
 
     rc = ensure_store_dir(app_id, store, sizeof store, &store_dfd);
     if (rc != G80_JB_OK) goto out;
+    at_work(store_dfd);
 
     if (fstatat(store_dfd, name, &dst_st, AT_SYMLINK_NOFOLLOW) == 0) {
         if (S_ISLNK(dst_st.st_mode)) { rc = G80_JB_ELOOP; goto out; }
@@ -725,28 +719,32 @@ int g80_jukebox_copy_dir(const char *app_id, const char *src_dir, const char *na
         stat_times_to_timespec(&src_st, ts);
         if (futimens(stage_dfd, ts) != 0) { rc = errno_to_jb(errno); goto out; }
     }
+    if (opts && opts->prepare && (rc = opts->prepare(stage_dfd, opts->ud)) != G80_JB_OK) goto out;
     if (fsync(stage_dfd) != 0) { rc = errno_to_jb(errno); goto out; }
     close(stage_dfd);
     stage_dfd = -1;
 
     if (dst_exists) {
-        /* Old directory stays intact until the new staging directory is completely fsynced. */
-        rc = make_unique_hidden_name(store_dfd, JB_TRASH_PREFIX, name, trash_name, sizeof trash_name);
+        /* The old one waits under its own name in .old-<pid>/ until the new one is in place: cut in between, cleanup finds
+         * it there and puts it back. In .trash-* it would be deleted, and the new one in .tmp-* with it. */
+        rc = make_unique_hidden_name(store_dfd, JB_OLD_PREFIX, "", old_name, sizeof old_name);
         if (rc != G80_JB_OK) goto out;
-        if (renameat(store_dfd, name, store_dfd, trash_name) != 0) {
+        if (mkdirat(store_dfd, old_name, 0755) != 0) { rc = errno_to_jb(errno); goto out; }
+        old_dfd = openat(store_dfd, old_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (old_dfd < 0 || fsync(store_dfd) != 0 || renameat(store_dfd, name, old_dfd, name) != 0) {
             rc = errno_to_jb(errno);
+            (void)unlinkat(store_dfd, old_name, AT_REMOVEDIR);
             goto out;
         }
         if (renameat(store_dfd, tmp_name, store_dfd, name) != 0) {
-            int e = errno;
-            (void)renameat(store_dfd, trash_name, store_dfd, name);  /* best-effort rollback */
-            rc = errno_to_jb(e);
-            goto out;
+            rc = errno_to_jb(errno);
+            if (renameat(old_dfd, name, store_dfd, name) == 0) (void)unlinkat(store_dfd, old_name, AT_REMOVEDIR);
+            goto out;                                   /* not back: cleanup tries again */
         }
         tmp_created = 0;
+        if (fsync(store_dfd) != 0) { rc = errno_to_jb(errno); goto out; }
+        (void)rm_at(store_dfd, old_name, 0);
         (void)fsync(store_dfd);
-        (void)rm_at(store_dfd, trash_name, 0);
-        if (fsync(store_dfd) != 0) rc = errno_to_jb(errno);
     } else {
         if (renameat(store_dfd, tmp_name, store_dfd, name) != 0) {
             rc = errno_to_jb(errno);
@@ -758,6 +756,7 @@ int g80_jukebox_copy_dir(const char *app_id, const char *src_dir, const char *na
 
 out:
     if (stage_dfd >= 0) close(stage_dfd);
+    if (old_dfd >= 0) close(old_dfd);
     if (tmp_created && store_dfd >= 0) (void)rm_at(store_dfd, tmp_name, 0);
     if (store_dfd >= 0) close(store_dfd);
     if (src_dfd >= 0) close(src_dfd);
@@ -778,6 +777,7 @@ int g80_jukebox_remove(const char *app_id, const char *name)
 
     rc = open_store_dir(app_id, &store_dfd);
     if (rc != G80_JB_OK) return rc;
+    at_work(store_dfd);
 
     if (fstatat(store_dfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
         rc = errno_to_jb(errno);
@@ -811,7 +811,29 @@ int g80_jukebox_remove(const char *app_id, const char *name)
 static int is_orphan_name(const char *name)
 {
     return strncmp(name, JB_TMP_PREFIX, sizeof JB_TMP_PREFIX - 1) == 0 ||
-           strncmp(name, JB_TRASH_PREFIX, sizeof JB_TRASH_PREFIX - 1) == 0;
+           strncmp(name, JB_TRASH_PREFIX, sizeof JB_TRASH_PREFIX - 1) == 0 ||
+           strncmp(name, JB_OLD_PREFIX, sizeof JB_OLD_PREFIX - 1) == 0;
+}
+
+/* .old-<pid>/<name>: a replace was cut. Back with it, if its name is free. */
+static int put_back(int store_dfd, const char *old_name)
+{
+    if (strncmp(old_name, JB_OLD_PREFIX, sizeof JB_OLD_PREFIX - 1) != 0) return G80_JB_OK;
+    int fd = openat(store_dfd, old_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return G80_JB_OK;                       /* not ours: a file, a symlink */
+    DIR *d = fdopendir(fd);
+    if (!d) { int e = errno; close(fd); return errno_to_jb(e); }
+    int rc = G80_JB_OK;
+    struct dirent *de;
+    while (rc == G80_JB_OK && (de = readdir(d)) != NULL) {
+        struct stat st;
+        if (!g80_jukebox_valid_name(de->d_name)) continue;
+        if (fstatat(store_dfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0) continue;
+        if (errno != ENOENT || renameat(dirfd(d), de->d_name, store_dfd, de->d_name) != 0) rc = errno_to_jb(errno);
+    }
+    closedir(d);
+    if (rc == G80_JB_OK && fsync(store_dfd) != 0) rc = errno_to_jb(errno);
+    return rc;                                          /* not G80_JB_OK: it must not be deleted */
 }
 
 int g80_jukebox_cleanup(const char *app_id)
@@ -822,6 +844,7 @@ int g80_jukebox_cleanup(const char *app_id)
     rc = open_store_dir(app_id, &store_dfd);
     if (rc == G80_JB_ENOENT) return 0;
     if (rc != G80_JB_OK) return rc;
+    if (flock(store_dfd, LOCK_EX | LOCK_NB) != 0) { close(store_dfd); return 0; }      /* somebody is at work: the next start does it */
 
     int first_err = G80_JB_OK;
     for (;;) {
@@ -845,7 +868,8 @@ int g80_jukebox_cleanup(const char *app_id)
 
         if (n == 0) break;
         for (int i = 0; i < n; i++) {
-            rc = rm_at(store_dfd, names[i], 0);
+            rc = put_back(store_dfd, names[i]);
+            if (rc == G80_JB_OK) rc = rm_at(store_dfd, names[i], 0);
             if (rc != G80_JB_OK) { first_err = rc; break; }
             removed++;
         }

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -366,11 +367,93 @@ static void test_all(const char *scratch)
     unsetenv(G80_JUKEBOX_ENV_ROOT);
 }
 
+/* The power goes, or another process is at work: what is on the disk then, and what cleanup makes of it. */
+static int cleaned;
+static int clean_meanwhile(uint64_t done, uint64_t total, const char *rel, void *ud)
+{
+    (void)done; (void)total; (void)rel;
+    pid_t pid = fork();                                 /* another process of the same app starts */
+    if (!pid) _exit(g80_jukebox_cleanup(ud) == 0 ? 0 : 1);
+    int st = -1;
+    waitpid(pid, &st, 0);
+    if (st == 0) cleaned++;
+    return 0;
+}
+static int add_note(int dfd, void *ud)
+{
+    int fd = openat(dfd, "note.txt", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return G80_JB_EIO;
+    ssize_t n = write(fd, ud, strlen(ud));
+    close(fd);
+    return n == (ssize_t)strlen(ud) ? G80_JB_OK : G80_JB_EIO;
+}
+static int refuse(int dfd, void *ud) { (void)dfd; (void)ud; return G80_JB_EIO; }
+
+static void test_interrupted(const char *scratch)
+{
+    char root[300], src[300], store[400], p[600], q[600];
+    snprintf(root, sizeof root, "%s/cut", scratch);
+    snprintf(src, sizeof src, "%s/cut_src", scratch);
+    snprintf(store, sizeof store, "%s/surround", root);
+    setenv(G80_JUKEBOX_ENV_ROOT, root, 1);
+    mkdir(src, 0755);
+    snprintf(p, sizeof p, "%s/01.ac3", src);
+    write_file_bytes(p, 700000, 1, 0);
+    g80_jb_copy_opts o = { .flags = G80_JB_OPT_EXACT_RESERVE };
+    CHECK(g80_jukebox_copy_dir("surround", src, "Album", &o) == G80_JB_OK);
+
+    /* a replace that was cut between its two renames: the old copy was moved away, the new one is not in place */
+    snprintf(p, sizeof p, "%s/.old-77", store);
+    CHECK(mkdir(p, 0755) == 0);
+    snprintf(p, sizeof p, "%s/Album", store);
+    snprintf(q, sizeof q, "%s/.old-77/Album", store);
+    CHECK(rename(p, q) == 0);
+    CHECK(g80_jukebox_exists("surround", "Album") == 0);
+    CHECK(g80_jukebox_cleanup("surround") >= 0);
+    CHECK(g80_jukebox_exists("surround", "Album") == 1);
+    CHECK(count_prefix(store, ".old-") == 0);
+
+    /* cut after the second rename: the new copy counts */
+    snprintf(p, sizeof p, "%s/.old-78", store);
+    CHECK(mkdir(p, 0755) == 0);
+    snprintf(q, sizeof q, "%s/.old-78/Album", store);
+    CHECK(mkdir(q, 0755) == 0);
+    CHECK(g80_jukebox_cleanup("surround") == 1);
+    snprintf(p, sizeof p, "%s/Album/01.ac3", store);
+    CHECK(access(p, F_OK) == 0);
+    CHECK(count_prefix(store, ".old-") == 0);
+
+    /* a replace that goes through leaves nothing behind */
+    o.flags |= G80_JB_OPT_REPLACE;
+    CHECK(g80_jukebox_copy_dir("surround", src, "Album", &o) == G80_JB_OK);
+    CHECK(count_prefix(store, ".") == 2);               /* "." and ".." */
+
+    /* cleanup in another process does not take the staging folder from under a copy */
+    o.progress = clean_meanwhile; o.ud = (void *)"surround";
+    CHECK(g80_jukebox_copy_dir("surround", src, "Album Two", &o) == G80_JB_OK);
+    CHECK(cleaned > 0);
+    snprintf(p, sizeof p, "%s/01.ac3", src);
+    snprintf(q, sizeof q, "%s/Album Two/01.ac3", store);
+    CHECK(file_eq(p, q));
+
+    /* prepare: something of the app's own comes with the copy, or the copy does not come */
+    o.progress = NULL; o.prepare = add_note; o.ud = (void *)"hello";
+    CHECK(g80_jukebox_copy_dir("surround", src, "Noted", &o) == G80_JB_OK);
+    snprintf(p, sizeof p, "%s/Noted/note.txt", store);
+    CHECK(access(p, F_OK) == 0);
+    o.prepare = refuse;
+    CHECK(g80_jukebox_copy_dir("surround", src, "Refused", &o) == G80_JB_EIO);
+    CHECK(g80_jukebox_exists("surround", "Refused") == 0);
+    CHECK(count_prefix(store, ".tmp-") == 0);
+    unsetenv(G80_JUKEBOX_ENV_ROOT);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: t_jukebox <scratch dir>\n"); return 2; }
     test_validation();
     test_all(argv[1]);
+    test_interrupted(argv[1]);
     printf("t_jukebox: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }
