@@ -1,7 +1,8 @@
 // The right side of the car's own Sound > Premium Sound > Surround Sound: ways of playing stereo, each with a picture of who plays what.
 // Takes the place of the factory's one text there (DHAVN_AppSettings_Sound_Surround.qml); the menu around it stays the factory's.
 // Written for this project. The cabin picture is the unit's own (Balance screen), used in place, not shipped.
-// QtQuick 1.1, Qt 4.7. PROTOTYPE: entries with engine != "" only show; the sound helper behind them is not built.
+// QtQuick 1.1, Qt 4.8. The car's own switch does the first two; for the others the choice is kept in this app's own small database
+// (table c, key "choice"), and core/sound/g80-sound, the player of the apps that take part, reads it there (spec 30 section 14).
 import QtQuick 1.1
 import com.settings.variables 1.0
 
@@ -18,19 +19,41 @@ DHAVN_AppSettings_FocusedItem {
 
     // fl/fr, c, rl/rr: how loud (0..1); late: the rear comes later
     property variant modes: [
-        { title: "Car Surround", fl: 0.8, c: 0.55, r: 0.6, late: true, car: true, engine: "",
+        { id: "car", title: "Car Surround", fl: 0.8, c: 0.55, r: 0.6, late: true, car: true,
           text: "The car's own surround. Wide,\nwith an echo from behind." },
-        { title: "All Speakers", fl: 0.7, c: 0.35, r: 0.7, late: false, car: false, engine: "",
+        { id: "all", title: "All Speakers", fl: 0.7, c: 0.35, r: 0.7, late: false, car: false,
           text: "Front and rear play\nthe same, together." },
-        { title: "Front Stage", fl: 1.0, c: 0, r: 0, late: false, car: false, engine: "front",
-          text: "Plain stereo, only in front.\nCarPlay and card music only." },
-        { title: "Light Room", fl: 0.9, c: 0.5, r: 0.25, late: false, car: false, engine: "dry",
-          text: "Voices in the center, little behind.\nCarPlay and card music only." },
-        { title: "Studio 5.1", fl: 0.8, c: 0.4, r: 0.6, late: false, car: false, engine: "house",
-          text: "Mixed like a typical 5.1 album.\nCarPlay and card music only." }
+        { id: "front", title: "Front Stage", fl: 1.0, c: 0, r: 0, late: false, car: false,
+          text: "Plain stereo, only in front.\nCarPlay music only." },
+        { id: "dry", title: "Light Room", fl: 0.9, c: 0.5, r: 0.25, late: false, car: false,
+          text: "Voices in the center, little behind.\nCarPlay music only." },
+        { id: "house", title: "Studio 5.1", fl: 0.8, c: 0.4, r: 0.6, late: false, car: false,
+          text: "Mixed like a typical 5.1 album.\nCarPlay music only." }
     ]
-    property int at: SettingsStorage.surround ? 0 : 1
+    property int at: 1
     property variant m: modes[at]
+
+    // The driver's choice. A unit without storage shows the menu all the same and forgets the last three.
+    function db(work) {
+        try { openDatabaseSync("g80sound", "", "G80 sound", 1000).transaction(work) } catch (e) { EngineListener.printLogMessage("SurroundPane: " + e) }
+    }
+    function keep() {
+        db(function(t) {
+            t.executeSql("CREATE TABLE IF NOT EXISTS c(k TEXT PRIMARY KEY, v TEXT)")
+            t.executeSql("INSERT OR REPLACE INTO c VALUES('choice', ?)", [pane.modes[pane.at].id])
+        })
+    }
+    function kept() {               // the car's switch comes first: on = Car Surround, whatever was kept
+        if (SettingsStorage.surround) return 0
+        var at = 1
+        db(function(t) {
+            t.executeSql("CREATE TABLE IF NOT EXISTS c(k TEXT PRIMARY KEY, v TEXT)")
+            var r = t.executeSql("SELECT v FROM c WHERE k='choice'")
+            for (var i = 1; r.rows.length && i < pane.modes.length; i++) if (pane.modes[i].id == r.rows.item(0).v) at = i
+        })
+        return at
+    }
+    Component.onCompleted: at = kept()
 
     function turn(d) {
         at = (at + d + modes.length) % modes.length
@@ -44,6 +67,7 @@ DHAVN_AppSettings_FocusedItem {
         id: apply
         interval: 400
         onTriggered: {
+            pane.keep()
             if (pane.modes[pane.at].car == SettingsStorage.surround) return
             SettingsStorage.surround = pane.modes[pane.at].car
             SettingsStorage.SaveSetting(SettingsStorage.surround, Settings.DB_KEY_SOUND_SURROUND)
@@ -52,7 +76,10 @@ DHAVN_AppSettings_FocusedItem {
     }
     Connections {           // the line on the left, a reset, or another program changed it
         target: SettingsStorage
-        onSurroundChanged: if (!apply.running && pane.modes[pane.at].car != SettingsStorage.surround) pane.at = SettingsStorage.surround ? 0 : 1
+        onSurroundChanged: if (!apply.running && pane.modes[pane.at].car != SettingsStorage.surround) {
+            pane.at = SettingsStorage.surround ? 0 : 1
+            pane.keep()
+        }
     }
 
     Text {

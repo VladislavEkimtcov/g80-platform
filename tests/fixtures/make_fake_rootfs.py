@@ -206,6 +206,10 @@ def generate(out_dir, kv_src=KV_SRC):
         files[rel] = png_bytes
         _write_bytes(os.path.join(rootfs, IMG_REL, 'ico_home_180_sxmdata_%s.png' % suffix), png_bytes, mode=0o644)
 
+    rel = '/app/share/AppSettings/qml/DHAVN_AppSettings_Sound_Surround.qml'
+    files[rel] = b'import QtQuick 1.1\nItem {}\n'
+    _write_bytes(os.path.join(rootfs, *rel.split('/')[1:]), files[rel], mode=0o755)
+
     out_kv = []
     for line in kv_lines:
         stripped = line.strip()

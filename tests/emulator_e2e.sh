@@ -16,7 +16,7 @@
 # g80card and turned into a FAT image. Images (not folders) go into the slot, so what the car
 # writes (the disarm, Documents/) survives an eject and a re-insert, and is read back on the Mac (mtools).
 #
-#   E0 (always)  preflight: overlay gopro boots with the armed card in the slot, the 7 targets are factory
+#   E0 (always)  preflight: overlay gopro boots with the armed card in the slot, the 8 targets are factory
 #   E1  check (G80CP_ACTION=check): CHECK ONLY, nothing changes, the card stays armed
 #   E2  start screen, nobody taps: "Canceled - nothing was changed", installer never ran, card armed
 #   E3  install the owner's way: UISM popup OK -> start screen -> tap "Install Apps launcher" ->
@@ -402,7 +402,7 @@ boot_log() {   # this boot's lines of log.log: after LOGBASE, from the last "Lau
     # (syslogd sometimes misses the start of a boot, SHIMS 5.3: then everything after LOGBASE)
     gx "awk -v b=$LOGBASE 'NR>b {l[NR]=\$0; if (/Launch MOSTMANAGER/) n=NR} END{if(!n) n=b+1; for(i=n;i<=NR;i++) if (i in l) print l[i]}' /log_data/log/log.log | grep -a -E '(Launch|Register) [A-Z_-]+ |OnXMDataAppFinished|AbnormalTermination|Forcibly' | grep -v MOSTDriver" 40
 }
-factory_same() {   # all seven targets are the factory files
+factory_same() {   # all eight targets are the factory files
     local got
     got=$(gx "sha256sum $TARGETS" 40)
     [ "$(printf '%s\n' "$got" | sort)" = "$(printf '%s\n' "$FACT" | sort)" ]
@@ -525,7 +525,7 @@ gx 'pidof UIStateManagerDaemon' | grep -q '[0-9]' && ok "UISM running" || { bad 
 # on a busy host log.log runs minutes behind (2026-12-22: written 4 min after the event): look for up to 5 min
 for _ in $(seq 150); do boot_log | grep -q 'Register XMDATA' && break; sleep 2; done
 boot_log | grep -q 'Register XMDATA' && ok "factory app 25 registered at boot" || bad "no Register XMDATA this boot" "$(boot_log)"
-factory_same && ok "the seven target files are factory" || { bad "targets are not factory (revert the overlay)" "$(gx "sha256sum $TARGETS")"; exit 1; }
+factory_same && ok "the eight target files are factory" || { bad "targets are not factory (revert the overlay)" "$(gx "sha256sum $TARGETS")"; exit 1; }
 # an unpatched DIS: the snapshot may hold /usr_data/g80 from an older run (the old restore card leaves it in
 # place); a factory unit has none
 if gx '[ -e /usr_data/g80 ] && echo Y' | grep -q Y; then
