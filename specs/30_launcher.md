@@ -124,7 +124,7 @@ Open (tap / push on a tile):
 Lines L→A: `hello …`, `fg`, `bg`, `key <name> <status> [n]`, `lang <code>`, `parked <0|1|?>` (launcher 1.8.0: `1` = in P, `0` = not in P, `?` = unknown; sent right after `hello` and on change, and resent on `fg`), `ping <n>`, `quit`, `menu <id>` (§5.2,
 launcher 1.5.0; only to an app whose `app.json` declares that item).
 Lines A→L: `ready`, `back-handled`, `back-unhandled`, `title <text>` (≤ 60 chars), `want-fg`, `log <text>`,
-`pong <n>`, `park` (§5.1, launcher 1.2.0). Both ways: `bt …` (§13, launcher 1.16.0).
+`pong <n>`, `park` (§5.1, launcher 1.2.0), `home` (launcher 1.24.0: app has `G80_HOME=1` in env; while in front and not parked/under a menu or pop-up, forwards `home` to the shell so UISM switches to the car's home screen and sends `BG` back through the normal path without changing launcher state locally). Both ways: `bt …` (§13, launcher 1.16.0).
 
 Keys while an app is open: forward every key line from the shell. BACK: forward `key back press`, then wait
 ≤ 150 ms for `back-handled` / `back-unhandled`; unhandled or no answer → **close** the app. The header BACK

@@ -187,6 +187,7 @@ a longer line is discarded up to the next `\n` and logged)
 | L→S | `ready` | launcher window exists; until then keys are handled by the shell |
 | L→S | `drawn` | first frame after `fg` is on screen (shell sends `EVT_RESPONSE_FG`) |
 | L→S | `back` | leave Apps: shell sends `EVT_KEY_SOFT_BACK` to UISM |
+| L→S | `home` | go to the car's home screen (shell 1.3.0): shell sends `EVT_KEY_SOFT_HOME` (61) to UISM; state stays foreground until UISM sends `EVT_REQUEST_BG` |
 | L→S | `want-fg` | shell sends event 136 `(136, 25, 1, -1, 20 zero bytes)` (M0 d: UISM then sends FG) |
 | L→S | `popup-answer <seq> <button> <value>` | the person's choice (§3.1): button 0-9, value 0/1 |
 | L→S | `pong <n>` | liveness |

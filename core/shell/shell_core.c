@@ -90,6 +90,13 @@ static void soft_back(shell_core *c, const char *why)
     clog(c, "SOFT_BACK sent (%s)", why);
 }
 
+/* EVT_KEY_SOFT_HOME (61): UISM goes to the car's home screen and sends BG, the same as a HOME press. */
+static void soft_home(shell_core *c, const char *why)
+{
+    c->a.send_uism(c->a.ctx, EVT_KEY_SOFT_HOME, SHELL_APP_ID, 0, -1, NULL, 0, SHELL_DISPLAY);
+    clog(c, "SOFT_HOME sent (%s)", why);
+}
+
 /* ---- tables ---------------------------------------------------------------------------------------- */
 
 const char *shell_key_name(int id, int *kind)
@@ -689,6 +696,8 @@ void shell_on_launcher_line(shell_core *c, const char *line)
         if (c->fg_pending) respond_fg(c);
     } else if (strcmp(line, "back") == 0) {
         soft_back(c, "launcher");
+    } else if (strcmp(line, "home") == 0) {
+        soft_home(c, "launcher");
     } else if (strcmp(line, "want-fg") == 0) {
         uint8_t z[20];
         memset(z, 0, sizeof z);

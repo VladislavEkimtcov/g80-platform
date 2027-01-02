@@ -328,7 +328,7 @@ int host_spawn(const manifest *m)
     snprintf(e_home, sizeof e_home, "HOME=%s", datadir);
     snprintf(e_tmp, sizeof e_tmp, "TMPDIR=%s", datadir);
     envp[ne++] = e_id; envp[ne++] = e_dir; envp[ne++] = e_data; envp[ne++] = e_lang; envp[ne++] = e_log;
-    envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_AUDIO=1"; envp[ne++] = "G80_KEYS=1"; envp[ne++] = "G80_BT=1";      /* spec 30 §11, §12, §13 */
+    envp[ne++] = e_home; envp[ne++] = e_tmp; envp[ne++] = "G80_AUDIO=1"; envp[ne++] = "G80_KEYS=1"; envp[ne++] = "G80_BT=1"; envp[ne++] = "G80_HOME=1";      /* spec 30 §11, §12, §13, home */
     if (G.font_dir[0]) { snprintf(e_font, sizeof e_font, "G80_FONT_DIR=%s", G.font_dir); envp[ne++] = e_font; }
     for (i = 0; i < m->nenv; i++) {
         char *kv;
@@ -781,6 +781,10 @@ static void on_app_line(void *ud, const char *line)
         a->back_wait = 0;
     } else if (!strcmp(line, "park")) {
         host_park("app asked");
+    } else if (!strcmp(line, "home")) {
+        /* Go to the car's home screen the same way a physical HOME press does: ask the shell to send
+         * EVT_KEY_SOFT_HOME to UISM and leave G.fg / window / parked untouched until UISM sends BG back. */
+        if (G.fg && !a->parked && !a->menu && !a->pop) shell_send("home");
     } else if (!strcmp(line, "back-unhandled")) {
         a->back_wait = 0;
         host_close("back-unhandled", 0, 2000, 4000);

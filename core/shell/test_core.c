@@ -739,10 +739,24 @@ static void t15_popup(void)
     CHECK(C.pop.up == 0);
 }
 
+static void t16_home(void)
+{
+    boot_ready();
+    ev(2, 25, 0, -1);
+    shell_on_launcher_line(&C, "drawn");
+    clr();
+    shell_on_launcher_line(&C, "home");
+    CHECK(count("uism 61 25 0 -1 len=0") == 1);
+    /* State stays fg=1 until UISM replies with EVT_REQUEST_BG, same as a physical HOME press. */
+    CHECK(C.fg == 1);
+    ev(1, 25, 0, -1);
+    CHECK(C.fg == 0 && count("lsend bg") == 1);
+}
+
 int main(void)
 {
     t1_boot(); t2_fg(); t3_bg_back(); t4_deaths(); t5_ping(); t6_marker(); t7_lang(); t8_exit();
-    t9_malformed(); t10_keys(); t11_name(); t12_killswitch(); t13_ready(); t14_park(); t15_popup();
+    t9_malformed(); t10_keys(); t11_name(); t12_killswitch(); t13_ready(); t14_park(); t15_popup(); t16_home();
     if (fails) { fprintf(stderr, "test_core: %d FAILED\n", fails); return 1; }
     printf("test_core: all scenarios passed\n");
     return 0;

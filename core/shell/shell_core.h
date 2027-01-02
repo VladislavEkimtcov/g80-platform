@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SHELL_VERSION "1.2.0"
+#define SHELL_VERSION "1.3.0"
 
 #define SHELL_APP_ID    25
 #define SHELL_UISM_ID   1
@@ -22,6 +22,7 @@
 #define EVT_SHOW_POPUP        9              /* the car's own pop-up: the app in front draws it (spec 10 §3.1) */
 #define EVT_HIDE_POPUP        10
 #define EVT_KEY_SOFT_BACK     60
+#define EVT_KEY_SOFT_HOME     61
 #define EVT_POPUP_RESPONSE    128            /* our answer to a pop-up */
 #define EVT_REQUEST_PRE_FG    129
 #define EVT_SOFT_XM_DATA      136
