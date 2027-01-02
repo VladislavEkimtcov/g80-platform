@@ -12,7 +12,7 @@ No Hyundai or LG files are in this repository — no firmware, no decrypted imag
 |---|---|---|
 | Genesis G80 2017, 9.2" (US) | `DH17MY.USA.SOP.04.031` | the development car |
 | Hyundai Genesis 3.8 Ultimate 2016, AWD (HTRAC), 9.2" (US) | `DH16MY.USA.SOP.11.031`, model `DHAS.P2ALC.NA` | works, [reported by an owner](https://github.com/VladislavEkimtcov/g80-platform/issues/1#issuecomment-8223490413) on 2026-12-30: system 1.18.0 and CarPlay 1.11.1, put on the map SD card with the Windows installer 0.7.0, no changes needed |
-| Hyundai Genesis 2015, 9.2" (US) | `DH.USA.SOP.10.031` | **not yet road-tested with G80 Apps**; its official `boot.raw` and `rootfs.raw` images are byte-for-byte identical to the 2017 G80's (`DH.USA.SOP.10.031`) |
+| Hyundai Genesis 2015, 9.2" (US) | `DH.USA.SOP.10.031` | theoretically supported (**not yet road-tested with G80 Apps**): its official `boot.raw` and `rootfs.raw` images are byte-for-byte identical to the 2017 G80's (`DH.USA.SOP.10.031`), and the same hardware/OS base runs daily in the parallel project [OpenDH](https://github.com/Open-DH) |
 
 Both owners give `DH.USA.SOP.10.031` as the software build. A second 2016 owner [road tested](https://github.com/VladislavEkimtcov/g80-platform/issues/1) system 1.21.1 and CarPlay 1.12.1 on 2026-12-30.
 
