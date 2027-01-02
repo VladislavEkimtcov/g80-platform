@@ -1,6 +1,8 @@
 # g80-platform
 
-The platform under the G80 Apps installer: the C and Python SDKs, the shell (`AppXMData`), the "Apps" launcher (`g80launcher`) that replaces the SiriusXM Data app on the 2017–2020 Genesis G80 9.2" head unit, the on-car installer, card format tools, specs, and the QEMU emulator.
+The platform under the G80 Apps installer: the C and Python SDKs, the shell (`AppXMData`), the "Apps" launcher (`g80launcher`) that replaces the SiriusXM Data app on the 2015–2020 Genesis / G80 9.2" head unit, the on-car installer, card format tools, specs, and the QEMU emulator.
+
+**100% native — no dongle, no extra hardware, no dash teardown.** CarPlay and Android Auto (beta) run directly on the factory head unit over the factory USB port, alongside native apps (5.1 Surround, OBD2 Diagnostics, SoundLab, Voice Memo, and more). Install straight to the map SD card in minutes — **manually** with the native macOS or Windows app ([G80 Apps Installer](https://github.com/VladislavEkimtcov/g80-installer)), or **agentically** via the scriptable Python CLI (`python3 -m g80installer install ... --yes`).
 
 No Hyundai or LG files are in this repository — no firmware, no decrypted images, and no OEM keys. Running the emulator (`emulator/g80emu`) requires your own firmware dump, decrypted from an update you are entitled to run on your own vehicle. The decryption key is **not** shipped here; the official updater that comes with that update carries it (and reconstructs it locally, with no online secret — also recoverable from the updater on your own car), so you recover it from your own copy. See [docs/10 §2a](docs/10_firmware_emulation_guide.md#2a-getting-your-own-firmware-dump) for the legal basis (DMCA § 1201 vehicle-repair / interoperability exemption) and the steps.
 
@@ -10,6 +12,7 @@ No Hyundai or LG files are in this repository — no firmware, no decrypted imag
 |---|---|---|
 | Genesis G80 2017, 9.2" (US) | `DH17MY.USA.SOP.04.031` | the development car |
 | Hyundai Genesis 3.8 Ultimate 2016, AWD (HTRAC), 9.2" (US) | `DH16MY.USA.SOP.11.031`, model `DHAS.P2ALC.NA` | works, [reported by an owner](https://github.com/VladislavEkimtcov/g80-platform/issues/1#issuecomment-8223490413) on 2026-12-30: system 1.18.0 and CarPlay 1.11.1, put on the map SD card with the Windows installer 0.7.0, no changes needed |
+| Hyundai Genesis 2015, 9.2" (US) | `DH.USA.SOP.10.031` | **not yet road-tested with G80 Apps**; its official `boot.raw` and `rootfs.raw` images are byte-for-byte identical to the 2017 G80's (`DH.USA.SOP.10.031`) |
 
 Both owners give `DH.USA.SOP.10.031` as the software build. A second 2016 owner [road tested](https://github.com/VladislavEkimtcov/g80-platform/issues/1) system 1.21.1 and CarPlay 1.12.1 on 2026-12-30.
 
